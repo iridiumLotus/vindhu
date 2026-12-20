@@ -115,6 +115,11 @@ check("unmatched user cannot invite", stranger.status === 403, `status ${strange
 
 const room = await createRoom(ahmed, aisha);
 check("matched user can open a room", room.status === 200, `status ${room.status} ${JSON.stringify(room.body)}`);
+// A second room opened before the chat is recorded (both phones opening chat at once does this):
+// it must not outlive a block either.
+const extra = await createRoom(ahmed, aisha);
+const extraId = extra.body?.room_id;
+if (extraId) await json("POST", `${MX}/_matrix/client/v3/join/${encodeURIComponent(extraId)}`, { token: aisha.mxToken, body: {} });
 
 if (room.status === 200) {
   const roomId = room.body.room_id;
@@ -131,6 +136,19 @@ if (room.status === 200) {
 await json("POST", `${API}/v1/blocks/${ahmed.id}`, { token: aisha.token });
 const afterBlock = await createRoom(ahmed, aisha);
 check("blocked user cannot invite again", afterBlock.status === 403, `status ${afterBlock.status}`);
+// Synapse deletes rooms in the background: wait until neither of them can still post there.
+async function stillIn(user, roomId) {
+  const r = await json("GET", `${MX}/_matrix/client/v3/rooms/${encodeURIComponent(roomId)}/joined_members`, { token: user.mxToken });
+  return r.status === 200 && Object.keys(r.body?.joined ?? {}).includes(user.mxid);
+}
+for (const [label, id] of [["recorded room", room.body?.room_id], ["room opened before recording", extraId]]) {
+  let gone = false;
+  for (let i = 0; i < 40 && id && !gone; i++) {
+    gone = !(await stillIn(ahmed, id)) && !(await stillIn(aisha, id));
+    if (!gone) await new Promise((r) => setTimeout(r, 500));
+  }
+  check(`block ends the ${label}`, gone, id ? "" : "no room");
+}
 
 // New phone: a fresh sign-in may reset the chat account, which signs out the old device.
 const again = await json("POST", `${API}/v1/auth/email/request`, { body: { email: hassan.email } });
