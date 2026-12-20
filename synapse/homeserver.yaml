@@ -1,0 +1,62 @@
+# Synapse config for LOCAL DEVELOPMENT. Every secret below is a public dev value.
+# For production, copy this file, replace every "dev-" secret, switch to Postgres
+# and put Synapse behind HTTPS. See docs/SELF_HOSTING.md.
+
+server_name: "vindhu.local"
+public_baseurl: "http://localhost:8008/"
+pid_file: /data/homeserver.pid
+signing_key_path: "/data/vindhu.local.signing.key"
+media_store_path: /data/media_store
+report_stats: false
+suppress_key_server_warning: true
+
+listeners:
+  - port: 8008
+    type: http
+    tls: false
+    x_forwarded: true
+    bind_addresses: ["0.0.0.0"]
+    resources:
+      - names: [client]
+        compress: false
+
+database:
+  name: sqlite3
+  args:
+    database: /data/homeserver.db
+
+# Accounts are created only by the Vindhu API (shared-secret registration).
+enable_registration: false
+registration_shared_secret: "dev-registration-secret"
+macaroon_secret_key: "dev-macaroon-secret"
+form_secret: "dev-form-secret"
+
+# Closed server: no federation, no public rooms, no user directory.
+federation_domain_whitelist: []
+trusted_key_servers: []
+allow_public_rooms_without_auth: false
+allow_public_rooms_over_federation: false
+user_directory:
+  enabled: false
+
+# Nothing is ever public, and other people's chat profiles are visible only to someone who
+# shares a chat with them.
+room_list_publication_rules:
+  - action: deny
+require_auth_for_profile_requests: true
+limit_profile_requests_to_users_who_share_rooms: true
+# No lookups on outside identity servers.
+enable_3pid_lookup: false
+
+# Every room is end-to-end encrypted from the moment it is created.
+encryption_enabled_by_default_for_room_type: all
+
+# Media in chats is encrypted by the apps before upload; keep the size modest.
+max_upload_size: 20M
+
+modules:
+  - module: vindhu_match_gate.VindhuMatchGate
+    config:
+      api_url: "http://api:8080"
+      internal_token: "dev-internal-token"
+      admin_users: ["@vindhu-admin:vindhu.local"]

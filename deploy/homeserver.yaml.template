@@ -1,0 +1,71 @@
+# Rendered by deploy/setup.sh into deploy/generated/homeserver.yaml. Don't edit the generated file.
+
+server_name: "${DOMAIN}"
+public_baseurl: "https://api.${DOMAIN}/"
+pid_file: /data/homeserver.pid
+signing_key_path: "/data/${DOMAIN}.signing.key"
+media_store_path: /data/media_store
+report_stats: false
+suppress_key_server_warning: true
+
+listeners:
+  - port: 8008
+    type: http
+    tls: false
+    x_forwarded: true
+    bind_addresses: ["0.0.0.0"]
+    resources:
+      - names: [client]
+        compress: false
+
+database:
+  name: psycopg2
+  args:
+    user: vindhu
+    password: "${POSTGRES_PASSWORD}"
+    database: synapse
+    host: db
+    cp_min: 2
+    cp_max: 10
+
+# Accounts are created only by the Vindhu API (shared-secret registration).
+enable_registration: false
+registration_shared_secret: "${MATRIX_REGISTRATION_SHARED_SECRET}"
+macaroon_secret_key: "${MACAROON_SECRET}"
+form_secret: "${FORM_SECRET}"
+
+# Closed server: no federation, no public rooms, no user directory.
+federation_domain_whitelist: []
+trusted_key_servers: []
+allow_public_rooms_without_auth: false
+allow_public_rooms_over_federation: false
+user_directory:
+  enabled: false
+
+# Nothing is ever public, and other people's chat profiles are visible only to someone who
+# shares a chat with them.
+room_list_publication_rules:
+  - action: deny
+require_auth_for_profile_requests: true
+limit_profile_requests_to_users_who_share_rooms: true
+# No lookups on outside identity servers.
+enable_3pid_lookup: false
+
+# Every room is end-to-end encrypted from the moment it is created.
+encryption_enabled_by_default_for_room_type: all
+
+# Chat photos are re-encoded by the apps to well under 1 MB. These caps keep any one account
+# (whatever client it uses) from filling the disk.
+max_upload_size: 5M
+media_upload_limits:
+  - time_period: 1d
+    max_size: 50M
+  - time_period: 1w
+    max_size: 200M
+
+modules:
+  - module: vindhu_match_gate.VindhuMatchGate
+    config:
+      api_url: "http://api:8080"
+      internal_token: "${INTERNAL_TOKEN}"
+      admin_users: ["@vindhu-admin:${DOMAIN}"]

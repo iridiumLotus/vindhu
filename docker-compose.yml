@@ -1,0 +1,63 @@
+# Local development stack: Postgres + Vindhu API + Synapse (Matrix) with the match gate.
+#   docker compose up --build
+# API on http://localhost:8080, Matrix on http://localhost:8008.
+# DEV_OTP=true returns sign-in codes in the API response, so never expose this stack publicly.
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: vindhu
+      POSTGRES_PASSWORD: vindhu
+      POSTGRES_DB: vindhu
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U vindhu"]
+      interval: 2s
+      retries: 30
+
+  api:
+    build: ./backend
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PORT: "8080"
+      DATABASE_URL: postgres://vindhu:vindhu@db:5432/vindhu
+      DEV_OTP: "true"
+      JWT_SECRET: dev-jwt-secret-change-me
+      OTP_PEPPER: dev-otp-pepper
+      MATRIX_INTERNAL_URL: http://synapse:8008
+      MATRIX_PUBLIC_URL: ${MATRIX_PUBLIC_URL:-http://localhost:8008}
+      MATRIX_SERVER_NAME: vindhu.local
+      MATRIX_REGISTRATION_SHARED_SECRET: dev-registration-secret
+      MATRIX_PASSWORD_PEPPER: dev-matrix-password-pepper
+      INTERNAL_TOKEN: dev-internal-token
+    ports:
+      - "8080:8080"
+
+  synapse:
+    image: matrixdotorg/synapse:v1.166.0
+    entrypoint:
+      - /bin/sh
+      - -c
+      - >
+        python -m synapse.app.homeserver -c /config/homeserver.yaml --generate-keys &&
+        exec python -m synapse.app.homeserver -c /config/homeserver.yaml
+    environment:
+      PYTHONPATH: /modules
+    volumes:
+      - synapse-data:/data
+      - ./synapse/homeserver.yaml:/config/homeserver.yaml:ro
+      - ./synapse/modules:/modules:ro
+    ports:
+      - "8008:8008"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8008/health"]
+      interval: 3s
+      retries: 40
+
+volumes:
+  db-data:
+  synapse-data:

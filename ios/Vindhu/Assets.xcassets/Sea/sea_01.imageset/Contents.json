@@ -1,0 +1,12 @@
+{
+  "images" : [
+    {
+      "filename" : "sea_01.jpg",
+      "idiom" : "universal"
+    }
+  ],
+  "info" : {
+    "author" : "xcode",
+    "version" : 1
+  }
+}

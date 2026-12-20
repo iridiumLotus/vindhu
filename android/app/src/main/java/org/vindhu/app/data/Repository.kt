@@ -1,0 +1,142 @@
+package org.vindhu.app.data
+
+import kotlinx.coroutines.delay
+
+/** Everything the screens need. The live app talks to the API; demo mode runs on sample data. */
+interface VindhuRepository {
+    suspend fun me(): Me
+    suspend fun saveProfile(input: ProfileInput): Profile
+    /** One page of people; pass the page's [DiscoverPage.nextCursor] back for the next one. */
+    suspend fun discover(filter: DiscoverFilter, cursor: String? = null): DiscoverPage
+    suspend fun sendInterest(userId: String): InterestResult
+    suspend fun interests(box: InterestBox): List<Interest>
+    suspend fun accept(userId: String): InterestResult
+    suspend fun decline(userId: String)
+    /** Take back an interest I sent that hasn't been answered. */
+    suspend fun withdrawInterest(userId: String)
+    suspend fun setFavorite(userId: String, favorite: Boolean)
+    suspend fun favorites(): List<Profile>
+    suspend fun matches(): List<Match>
+    suspend fun unmatch(matchId: String)
+    /** Share my real name with this match (shown once they've shared theirs, or never hid it). */
+    suspend fun shareName(matchId: String)
+    suspend fun block(userId: String)
+    suspend fun report(userId: String, reason: ReportReason, details: String, evidence: List<ChatMessage>)
+    suspend fun deleteAccount()
+}
+
+class RemoteRepository(private val api: ApiClient) : VindhuRepository {
+    override suspend fun me() = api.me()
+    override suspend fun saveProfile(input: ProfileInput) = api.saveProfile(input)
+    override suspend fun discover(filter: DiscoverFilter, cursor: String?) = api.discover(filter, cursor)
+    override suspend fun sendInterest(userId: String) = api.sendInterest(userId)
+    override suspend fun interests(box: InterestBox) = api.interests(box)
+    override suspend fun accept(userId: String) = api.accept(userId)
+    override suspend fun decline(userId: String) = api.decline(userId)
+    override suspend fun withdrawInterest(userId: String) = api.withdrawInterest(userId)
+    override suspend fun setFavorite(userId: String, favorite: Boolean) = api.setFavorite(userId, favorite)
+    override suspend fun favorites() = api.favorites()
+    override suspend fun matches() = api.matches()
+    override suspend fun unmatch(matchId: String) = api.unmatch(matchId)
+    override suspend fun shareName(matchId: String) = api.shareName(matchId)
+    override suspend fun block(userId: String) = api.block(userId)
+    override suspend fun report(userId: String, reason: ReportReason, details: String, evidence: List<ChatMessage>) =
+        api.report(
+            userId, reason, details,
+            evidence.takeIf { it.isNotEmpty() }?.map {
+                ApiClient.Evidence(if (it.isOwn) "me" else "them", it.body, it.timestamp)
+            },
+        )
+    override suspend fun deleteAccount() = api.deleteAccount()
+}
+
+class DemoRepository : VindhuRepository {
+    private var myProfile: Profile? = DemoData.me
+    private val profiles = DemoData.profiles.toMutableList()
+    private val favorites = mutableSetOf(DemoData.profiles[1].id)
+    private val sent = mutableSetOf<String>()
+    private val received = DemoData.received.toMutableList()
+    private val matches = DemoData.matches.toMutableList()
+
+    private suspend fun pause() = delay(250)
+
+    override suspend fun me(): Me { pause(); return Me("demo-me", myProfile, "@demo:vindhu.local") }
+
+    override suspend fun saveProfile(input: ProfileInput): Profile {
+        pause()
+        val p = Profile(
+            id = "demo-me", displayName = input.displayName, gender = input.gender,
+            age = DemoData.ageFrom(input.birthDate), atoll = input.atoll, island = input.island,
+            job = input.job, education = input.education, heightCm = input.heightCm,
+            maritalStatus = input.maritalStatus, about = input.about, birthDate = input.birthDate,
+            lookingFor = input.lookingFor, nameHidden = input.nameHidden, art = input.art, artHue = input.artHue,
+            details = input.details ?: myProfile?.details.orEmpty(), interests = input.interests ?: myProfile?.interests.orEmpty(),
+        )
+        myProfile = p
+        return p
+    }
+
+    override suspend fun discover(filter: DiscoverFilter, cursor: String?): DiscoverPage {
+        pause()
+        val matched = matches.map { it.profile.id }.toSet()
+        return DiscoverPage(
+            profiles
+                .filter { it.id !in sent && it.id !in matched && it.age in filter.minAge..filter.maxAge }
+                .filter { filter.atoll == null || it.atoll == filter.atoll }
+                .map { it.copy(favorite = it.id in favorites) },
+            nextCursor = null,
+        )
+    }
+
+    override suspend fun sendInterest(userId: String): InterestResult {
+        pause()
+        sent += userId
+        return InterestResult("sent")
+    }
+
+    override suspend fun interests(box: InterestBox): List<Interest> {
+        pause()
+        return when (box) {
+            InterestBox.Received -> received.toList()
+            InterestBox.Sent -> profiles.filter { it.id in sent }.map { Interest(it, "pending", "2026-11-28T10:00:00Z") }
+        }
+    }
+
+    override suspend fun accept(userId: String): InterestResult {
+        pause()
+        val interest = received.firstOrNull { it.profile.id == userId } ?: return InterestResult("declined")
+        received.remove(interest)
+        val match = Match("m-$userId", interest.profile, "@demo-$userId:vindhu.local", null, "2026-11-29T09:00:00Z")
+        matches.add(0, match)
+        return InterestResult("matched", match.id)
+    }
+
+    override suspend fun decline(userId: String) { pause(); received.removeAll { it.profile.id == userId } }
+
+    override suspend fun withdrawInterest(userId: String) { pause(); sent -= userId }
+
+    override suspend fun setFavorite(userId: String, favorite: Boolean) {
+        if (favorite) favorites += userId else favorites -= userId
+    }
+
+    override suspend fun favorites(): List<Profile> = profiles.filter { it.id in favorites }
+
+    override suspend fun matches(): List<Match> { pause(); return matches.toList() }
+
+    override suspend fun unmatch(matchId: String) { matches.removeAll { it.id == matchId } }
+
+    override suspend fun shareName(matchId: String) {
+        val i = matches.indexOfFirst { it.id == matchId }
+        if (i >= 0) matches[i] = matches[i].copy(nameSharedByMe = true)
+    }
+
+    override suspend fun block(userId: String) {
+        matches.removeAll { it.profile.id == userId }
+        profiles.removeAll { it.id == userId }
+        received.removeAll { it.profile.id == userId }
+    }
+
+    override suspend fun report(userId: String, reason: ReportReason, details: String, evidence: List<ChatMessage>) = pause()
+
+    override suspend fun deleteAccount() { myProfile = null }
+}

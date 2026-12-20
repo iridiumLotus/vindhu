@@ -1,0 +1,95 @@
+export interface Config {
+  port: number;
+  databaseUrl: string;
+  jwtSecret: string;
+  /** Prints OTP codes to the log and returns them in the API response. Never enable in production. */
+  devOtp: boolean;
+  /** Pepper for hashing OTP codes at rest. */
+  otpPepper: string;
+  matrix: {
+    /** URL the API uses to reach Synapse (inside the compose network). */
+    internalUrl: string;
+    /** URL the apps use to reach Synapse. */
+    publicUrl: string;
+    serverName: string;
+    registrationSharedSecret: string;
+    /** Secret for the internal admin bot's password. Users' chat passwords never derive from it. */
+    passwordPepper: string;
+  };
+  /** Shared token the Synapse match-gate module uses to call /internal endpoints. */
+  internalToken: string;
+  /** Shown on the privacy and account-deletion pages. */
+  contactEmail: string;
+  /** The public website, for links in emails (e.g. https://example.com, no trailing slash). */
+  siteUrl: string;
+  /**
+   * SMTP server for emailed sign-in codes, as one URL (e.g. Gmail with an app password:
+   * smtps://user%40gmail.com:APP_PASSWORD@smtp.gmail.com:465). Unset = codes are only logged.
+   */
+  smtpUrl: string | null;
+  /** Sender shown on sign-in emails, e.g. "Vindhu <noreply@example.com>". */
+  mailFrom: string;
+  /**
+   * App-store review account: signing in with this email accepts this fixed 6-digit code and
+   * sends no email, because reviewers can't read our inbox. Both must be set to take effect.
+   */
+  reviewEmail: string | null;
+  reviewCode: string | null;
+  /**
+   * Cloudflare Turnstile secret key. When set, the website's "notify me" sign-up needs a passed
+   * Turnstile check, so scripts can't make us email strangers. Unset = no check.
+   */
+  turnstileSecret?: string | null;
+  /**
+   * Test accounts for our own end-to-end testing: these emails get their sign-in code back in the
+   * API response (and the apps fill it in) instead of by email. Leave empty in normal operation.
+   */
+  testEmails: string[];
+  /** Who may sign in to the moderation dashboard (/admin) with an emailed code. Empty = dashboard off. */
+  adminEmails: string[];
+  /**
+   * The dashboard only answers requests from the server's own network (LAN, Docker, loopback) and
+   * never through Cloudflare, unless this is true. Default false.
+   */
+  adminPublic?: boolean;
+  /** Dashboard link in report emails. Defaults to the API's public URL + /admin. */
+  adminUrl?: string | null;
+}
+
+function required(name: string, fallback?: string): string {
+  const v = process.env[name] ?? fallback;
+  if (!v) throw new Error(`Missing required environment variable ${name}`);
+  return v;
+}
+
+export function loadConfig(): Config {
+  const devOtp = process.env.DEV_OTP === "true";
+  // Dev defaults only apply when DEV_OTP is on, so a production deploy fails fast on missing secrets.
+  const dev = (v: string) => (devOtp ? v : undefined);
+  return {
+    port: Number(process.env.PORT ?? 8080),
+    databaseUrl: required("DATABASE_URL", dev("postgres://vindhu:vindhu@localhost:5432/vindhu")),
+    jwtSecret: required("JWT_SECRET", dev("dev-jwt-secret-change-me")),
+    devOtp,
+    otpPepper: required("OTP_PEPPER", dev("dev-otp-pepper")),
+    matrix: {
+      internalUrl: required("MATRIX_INTERNAL_URL", dev("http://localhost:8008")),
+      publicUrl: required("MATRIX_PUBLIC_URL", dev("http://localhost:8008")),
+      serverName: required("MATRIX_SERVER_NAME", dev("vindhu.local")),
+      registrationSharedSecret: required("MATRIX_REGISTRATION_SHARED_SECRET", dev("dev-registration-secret")),
+      passwordPepper: required("MATRIX_PASSWORD_PEPPER", dev("dev-matrix-password-pepper")),
+    },
+    internalToken: required("INTERNAL_TOKEN", dev("dev-internal-token")),
+    contactEmail: process.env.CONTACT_EMAIL ?? "privacy@example.com",
+    siteUrl: (process.env.SITE_URL ?? "https://vindhu.date").replace(/\/+$/, ""),
+    smtpUrl: process.env.SMTP_URL || null,
+    mailFrom: process.env.MAIL_FROM ?? `Vindhu <${process.env.CONTACT_EMAIL ?? "noreply@example.com"}>`,
+    reviewEmail: process.env.REVIEW_EMAIL?.trim().toLowerCase() || null,
+    reviewCode: /^\d{6}$/.test(process.env.REVIEW_CODE ?? "") ? process.env.REVIEW_CODE! : null,
+    turnstileSecret: process.env.TURNSTILE_SECRET?.trim() || null,
+    testEmails: (process.env.TEST_EMAILS ?? "").split(",").map((e) => e.trim().toLowerCase()).filter(Boolean),
+    adminEmails: (process.env.ADMIN_EMAILS ?? "").split(",").map((e) => e.trim().toLowerCase()).filter(Boolean),
+    adminPublic: process.env.ADMIN_PUBLIC === "true",
+    adminUrl: process.env.ADMIN_URL || null,
+  };
+}

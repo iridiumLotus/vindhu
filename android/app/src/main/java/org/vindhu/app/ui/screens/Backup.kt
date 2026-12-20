@@ -1,0 +1,291 @@
+package org.vindhu.app.ui.screens
+
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
+import android.content.Context
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.PersistableBundle
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
+import androidx.credentials.CreatePasswordRequest
+import androidx.credentials.CredentialManager
+import androidx.credentials.GetCredentialRequest
+import androidx.credentials.GetPasswordOption
+import androidx.credentials.PasswordCredential
+import kotlinx.coroutines.launch
+import org.vindhu.app.chat.BackupStatus
+import org.vindhu.app.chat.ChatService
+import org.vindhu.app.data.userMessage
+import org.vindhu.app.ui.components.SecureWindow
+import org.vindhu.app.ui.glass.Panel
+import org.vindhu.app.ui.glass.ActionButton
+import org.vindhu.app.ui.glass.TextInput
+import org.vindhu.app.ui.theme.LocalPalette
+
+/** Keeps the recovery key in Google Password Manager, which syncs it to the user's new phone. */
+object RecoveryKeyVault {
+    private const val ID = "Vindhu chat recovery key"
+
+    suspend fun save(context: Context, key: String): Boolean = runCatching {
+        CredentialManager.create(context).createCredential(context, CreatePasswordRequest(ID, key))
+        true
+    }.getOrDefault(false)
+
+    /** Asks the user to pick the saved key. Null if there's none or they cancel. */
+    suspend fun load(context: Context): String? = runCatching {
+        val result = CredentialManager.create(context).getCredential(context, GetCredentialRequest(listOf(GetPasswordOption())))
+        (result.credential as? PasswordCredential)?.takeIf { it.id == ID }?.password
+    }.getOrNull()
+}
+
+private const val KEY_CLIP_LABEL = "Vindhu recovery key"
+
+/** Copies the key, and clears it from the clipboard a minute later. */
+private fun copyKey(context: Context, key: String) {
+    val clipboard = context.applicationContext.getSystemService(ClipboardManager::class.java)
+    val clip = ClipData.newPlainText(KEY_CLIP_LABEL, key)
+    // Keeps the key out of the clipboard preview and suggestions on Android 13+.
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        clip.description.extras = PersistableBundle().apply { putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true) }
+    }
+    clipboard.setPrimaryClip(clip)
+    Handler(Looper.getMainLooper()).postDelayed({
+        // In the background Android hides the clipboard (null here), so clear it then too;
+        // only leave it if we can see the user has copied something else since.
+        val label = runCatching { clipboard.primaryClipDescription?.label }.getOrNull()
+        if (label == null || label == KEY_CLIP_LABEL) {
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) clipboard.clearPrimaryClip()
+                else clipboard.setPrimaryClip(ClipData.newPlainText("", ""))
+            }
+        }
+    }, 60_000)
+}
+
+/** Dialogs get their own window, so they need FLAG_SECURE separately from the screen. */
+private val SecureDialog = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn)
+
+/** Shown over every screen: offer to save a new recovery key, or ask for it on a new phone. */
+@Composable
+fun BackupPrompts(chat: ChatService) {
+    val keyToSave by chat.recoveryKeyToSave.collectAsState()
+    val status by chat.backup.collectAsState()
+    var restoreDismissed by remember { mutableStateOf(false) }
+
+    keyToSave?.let { key -> SaveKeyDialog(key, onDone = chat::recoveryKeySaveHandled) }
+    if (status == BackupStatus.NeedsKey && !restoreDismissed) {
+        RestoreDialog(chat, onDismiss = { restoreDismissed = true })
+    }
+}
+
+@Composable
+private fun SaveKeyDialog(key: String, onDone: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var note by remember { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = {},
+        properties = SecureDialog,
+        title = { Text("Your chats are backed up") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "Vindhu keeps an encrypted backup of your chats so a new phone can read them. " +
+                        "Only your recovery key unlocks it. Save it to Google Password Manager and Vindhu will find it for you on a new phone.",
+                )
+                Text(key, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                note?.let { Text(it, style = MaterialTheme.typography.labelMedium) }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                scope.launch {
+                    if (RecoveryKeyVault.save(context, key)) {
+                        onDone()
+                    } else {
+                        copyKey(context, key)
+                        note = "Couldn't save it to Google. The key is copied: keep it somewhere safe."
+                    }
+                }
+            }) { Text("Save to Google Password Manager") }
+        },
+        dismissButton = {
+            TextButton(onClick = { copyKey(context, key); onDone() }) { Text("Copy key") }
+        },
+    )
+}
+
+@Composable
+fun RestoreDialog(chat: ChatService, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var typing by remember { mutableStateOf(false) }
+    var typed by remember { mutableStateOf("") }
+    var confirmFresh by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    fun restore(key: String) {
+        busy = true
+        error = null
+        scope.launch {
+            runCatching { chat.restoreBackup(key) }
+                .onSuccess { onDismiss() }
+                .onFailure { error = it.userMessage("Couldn't restore your chats.") }
+            busy = false
+        }
+    }
+
+    if (confirmFresh) {
+        AlertDialog(
+            onDismissRequest = { confirmFresh = false },
+            title = { Text("Start over without old chats?") },
+            text = {
+                Text(
+                    "Your earlier messages stay unreadable on this phone. Your matches will see that your security key " +
+                        "changed and should check with you by call or in person.",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmFresh = false
+                    busy = true
+                    scope.launch {
+                        runCatching { chat.startFresh() }
+                            .onSuccess { onDismiss() }
+                            .onFailure { error = it.userMessage("Couldn't start over.") }
+                        busy = false
+                    }
+                }) { Text("Start over") }
+            },
+            dismissButton = { TextButton(onClick = { confirmFresh = false }) { Text("Cancel") } },
+        )
+        return
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        properties = SecureDialog,
+        title = { Text("Restore your chats") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("This phone needs your recovery key to read your earlier chats and to show your matches it's still you.")
+                if (typing) {
+                    TextInput(typed, { typed = it }, "Recovery key", singleLine = false, minLines = 2)
+                }
+                error?.let { Text(it, color = LocalPalette.current.danger, style = MaterialTheme.typography.bodySmall) }
+                if (busy) Text("Restoring…", style = MaterialTheme.typography.labelMedium)
+            }
+        },
+        confirmButton = {
+            if (typing) {
+                TextButton(enabled = !busy && typed.isNotBlank(), onClick = { restore(typed) }) { Text("Restore") }
+            } else {
+                TextButton(enabled = !busy, onClick = {
+                    scope.launch {
+                        val saved = RecoveryKeyVault.load(context)
+                        if (saved != null) restore(saved) else typing = true
+                    }
+                }) { Text("Use saved key") }
+            }
+        },
+        dismissButton = {
+            Row {
+                if (!typing) TextButton(enabled = !busy, onClick = { typing = true }) { Text("Type key") }
+                TextButton(enabled = !busy, onClick = { confirmFresh = true }) { Text("Start over") }
+            }
+        },
+    )
+}
+
+/** The "Chat backup" card on the Privacy & security screen. */
+@Composable
+fun BackupSection(chat: ChatService) {
+    val palette = LocalPalette.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val status by chat.backup.collectAsState()
+    var shown by remember { mutableStateOf<String?>(null) }
+    var restoring by remember { mutableStateOf(false) }
+    var note by remember { mutableStateOf<String?>(null) }
+    // The recovery key can be shown here: keep it out of screenshots and the recent-apps preview.
+    SecureWindow()
+
+    Panel(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.CloudDone, contentDescription = null, tint = palette.accent)
+                Spacer(Modifier.width(10.dp))
+                Text("Chat backup", style = MaterialTheme.typography.titleMedium, color = palette.text)
+            }
+            Text(
+                when (val s = status) {
+                    BackupStatus.On -> "On. Your chats are backed up, encrypted with a recovery key only you have, so a new phone can read them."
+                    BackupStatus.SettingUp -> "Setting up…"
+                    BackupStatus.NeedsKey -> "This phone needs your recovery key to read your earlier chats."
+                    BackupStatus.Off -> "Turns on the first time you open a chat."
+                    is BackupStatus.Failed -> s.message
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = palette.textMuted,
+            )
+            shown?.let { Text(it, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall, color = palette.text) }
+            note?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = palette.textMuted) }
+            when (status) {
+                BackupStatus.On -> {
+                    ActionButton(if (shown == null) "Show recovery key" else "Copy recovery key", {
+                        scope.launch {
+                            val key = chat.recoveryKey()
+                            if (key == null) note = "This phone doesn't have the key. Use the copy you saved."
+                            else if (shown == null) shown = key
+                            else { copyKey(context, key); note = "Copied." }
+                        }
+                    }, Modifier.fillMaxWidth())
+                    ActionButton("Save to Google Password Manager", {
+                        scope.launch {
+                            val key = chat.recoveryKey()
+                            note = when {
+                                key == null -> "This phone doesn't have the key. Use the copy you saved."
+                                RecoveryKeyVault.save(context, key) -> "Saved to Google Password Manager."
+                                else -> "Couldn't save it. Copy the key and keep it somewhere safe."
+                            }
+                        }
+                    }, Modifier.fillMaxWidth())
+                }
+                BackupStatus.NeedsKey -> ActionButton("Restore chats", { restoring = true }, Modifier.fillMaxWidth(), prominent = true)
+                else -> Unit
+            }
+        }
+    }
+    if (restoring) RestoreDialog(chat, onDismiss = { restoring = false })
+}

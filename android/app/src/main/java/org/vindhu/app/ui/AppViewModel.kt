@@ -1,0 +1,133 @@
+package org.vindhu.app.ui
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import org.vindhu.app.AppContainer
+import org.vindhu.app.data.ApiException
+import org.vindhu.app.data.Profile
+import org.vindhu.app.data.userMessage
+
+sealed interface AppState {
+    data object Loading : AppState
+    data object SignedOut : AppState
+    data object NeedsProfile : AppState
+    data class Ready(val me: Profile) : AppState
+    /**
+     * Signed in, but the account couldn't be loaded (no connection, or the server is down). Never
+     * shown as signed out, so nobody is sent to sign-up and makes a second account by mistake.
+     */
+    data class CantConnect(val message: String) : AppState
+}
+
+/** Screens a demo launch can open on (used for store screenshots: `adb shell am start -e demo chats ...`). */
+enum class DemoStart { Discover, Detail, Interests, Chats, Chat, Verify, Me, Welcome, Profile }
+
+class AppViewModel(val container: AppContainer, launchDemo: DemoStart? = null) : ViewModel() {
+    var state by mutableStateOf<AppState>(AppState.Loading)
+        private set
+
+    var demoStart by mutableStateOf<DemoStart?>(null)
+        private set
+
+    var error by mutableStateOf<String?>(null)
+
+    /** Set when signed-out screens should open straight on the email step (see [signInAgain]). */
+    var openSignIn by mutableStateOf(false)
+
+    init {
+        if (launchDemo != null) {
+            startDemo(launchDemo)
+        } else {
+            viewModelScope.launch {
+                state = if (container.store.apiToken() == null) AppState.SignedOut else loadMe()
+            }
+        }
+        // Try again by itself when the connection comes back.
+        viewModelScope.launch {
+            container.connectivity.online.collect { online ->
+                if (online && state is AppState.CantConnect) retry()
+            }
+        }
+    }
+
+    private suspend fun loadMe(): AppState = try {
+        val me = container.repository.me()
+        container.signedInAs(me.matrixUserId)
+        me.profile?.let { AppState.Ready(it) } ?: AppState.NeedsProfile
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        // Only a rejected token signs out. Anything else (offline, server down) keeps the session.
+        if (e is ApiException && e.status == 401) {
+            container.sessionExpired()
+            AppState.SignedOut
+        } else {
+            AppState.CantConnect(e.userMessage("Couldn't reach Vindhu. Check your connection."))
+        }
+    }
+
+    /** Loads the account again after [AppState.CantConnect]. */
+    fun retry() {
+        if (state !is AppState.CantConnect) return
+        state = AppState.Loading
+        viewModelScope.launch { state = loadMe() }
+    }
+
+    fun startDemo(start: DemoStart = DemoStart.Discover) {
+        container.enterDemo()
+        demoStart = start
+        viewModelScope.launch {
+            state = when (start) {
+                DemoStart.Welcome -> AppState.SignedOut
+                DemoStart.Profile -> AppState.NeedsProfile
+                else -> loadMe()
+            }
+        }
+    }
+
+    fun onSignedIn(token: String) {
+        viewModelScope.launch {
+            container.store.setApiToken(token)
+            state = loadMe()
+        }
+    }
+
+    fun onProfileSaved(profile: Profile) {
+        state = AppState.Ready(profile)
+    }
+
+    /**
+     * A fresh sign-in is needed (e.g. to move chats to this phone). Only the API token is
+     * forgotten: chats and their keys stay on this phone.
+     */
+    fun signInAgain() {
+        viewModelScope.launch {
+            container.sessionExpired()
+            demoStart = null
+            openSignIn = true
+            state = AppState.SignedOut
+        }
+    }
+
+    /** [wipe] (account deletion) also removes the chats kept on this phone. */
+    fun signOut(wipe: Boolean = false) {
+        viewModelScope.launch {
+            if (wipe) container.wipe() else container.signOut()
+            demoStart = null
+            state = AppState.SignedOut
+        }
+    }
+
+    fun deleteAccount() {
+        viewModelScope.launch {
+            runCatching { container.repository.deleteAccount() }
+                .onFailure { error = it.userMessage("Couldn't delete your account. Try again.") }
+                .onSuccess { signOut(wipe = true) }
+        }
+    }
+}

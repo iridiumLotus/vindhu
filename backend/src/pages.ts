@@ -1,0 +1,144 @@
+/** Public pages linked from the App Store and Google Play listings. */
+
+export function escapeHtml(s: string): string {
+  return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+}
+
+/** Our public pages: the same header, type and colours as the website. */
+export function page(title: string, body: string): string {
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>${title} · Vindhu</title>
+<link rel="icon" type="image/png" href="https://vindhu.date/img/favicon.png">
+<link rel="apple-touch-icon" href="https://vindhu.date/img/apple-touch-icon.png">
+<style>
+  /* Same look as the website (web/index.html): neutrals tinted toward plum, the brand purple as the one accent.
+     web/child-safety/index.html carries a copy of these rules. */
+  :root {
+    --page: #F8F5F7; --text: #1F1724; --text-2: #5B5160; --muted: #74697A;
+    --line: rgba(31, 23, 36, .08); --accent: #6E2FA6; --primary: #6E2FA6; --on-primary: #FFFFFF;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --page: #141016; --text: #EFE9F1; --text-2: #AAA1AE; --muted: #8C8391;
+      --line: rgba(239, 233, 241, .08); --accent: #CDA4F2; --primary: #EFE9F1; --on-primary: #1A141D;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--page); color: var(--text-2); font: 400 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", "Noto Sans Thaana", sans-serif; }
+  .dv { font-family: "Noto Sans Thaana", "MV Boli", "Faruma", system-ui, sans-serif; font-weight: 400; }
+  .wrap { max-width: 720px; margin: 0 auto; padding: 0 24px; }
+  header { display: flex; align-items: center; height: 64px; margin-top: env(safe-area-inset-top); }
+  .brand { display: inline-flex; align-items: center; gap: 8px; font-size: 17px; font-weight: 600; line-height: 1; color: var(--text); text-decoration: none; }
+  .brand img { width: 28px; height: 28px; border-radius: 8px; }
+  .brand .dv { color: var(--muted); font-size: 16px; margin-left: 4px; }
+  main.wrap { padding-top: 40px; padding-bottom: 80px; }
+  h1 { color: var(--text); font-size: 36px; line-height: 1.15; font-weight: 500; letter-spacing: -.02em; margin: 0 0 8px; }
+  h2 { color: var(--text); font-size: 18px; line-height: 28px; font-weight: 500; margin: 40px 0 8px; }
+  strong { color: var(--text); font-weight: 500; }
+  p.meta { color: var(--muted); font-size: 14px; margin: 0 0 32px; }
+  a { color: var(--accent); text-underline-offset: 3px; }
+  ul, ol { padding-left: 20px; } li { margin: 4px 0; }
+  table { border-collapse: collapse; width: 100%; margin: 16px 0; font-size: 15px; line-height: 1.5; }
+  td, th { text-align: left; vertical-align: top; padding: 12px 16px 12px 0; border-bottom: 1px solid var(--line); }
+  th { color: var(--muted); font-size: 13px; font-weight: 500; }
+  td:first-child { color: var(--text); width: 40%; }
+  button.primary { height: 44px; margin-top: 8px; padding: 0 20px; border: 0; border-radius: 10px; cursor: pointer; font: 500 15px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: var(--on-primary); background: var(--primary); }
+  button.primary:hover { opacity: .9; }
+  button.primary:active { transform: scale(.98); }
+  button.primary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  footer.wrap { border-top: 1px solid var(--line); padding-top: 32px; padding-bottom: calc(40px + env(safe-area-inset-bottom)); color: var(--muted); font-size: 14px; }
+  @media (min-width: 880px) { main.wrap { padding-top: 64px; padding-bottom: 96px; } h1 { font-size: 44px; } }
+</style>
+</head>
+<body>
+<header class="wrap"><a class="brand" href="https://vindhu.date/"><img src="https://vindhu.date/img/favicon.png" alt="" width="28" height="28">Vindhu<span class="dv" lang="dv" dir="rtl">ވިންދު</span></a></header>
+<main class="wrap">${body}</main>
+<footer class="wrap">© Vindhu · <span class="dv" lang="dv" dir="rtl">ވިންދު</span> · Find a life partner, privately</footer>
+</body>
+</html>`;
+}
+
+export function privacyPage(contactEmail: string): string {
+  const email = escapeHtml(contactEmail);
+  return page(
+    "Privacy policy",
+    `<h1>Privacy policy</h1>
+<p class="meta">Last updated 2 December 2026</p>
+
+<p>Vindhu is an app for adults who are looking for marriage. This policy explains what we collect, why, and what we can't see. Vindhu is open source, so anyone can check that it does what this page says.</p>
+
+<h2>Your chats are end-to-end encrypted</h2>
+<p>Messages and photos are encrypted on your phone and can only be decrypted on your match's phone (using the Matrix protocol). Our servers store only encrypted data and <strong>cannot read your messages or see your photos</strong>. Before a photo is sent, the app makes a resized copy, which removes location, camera and other details stored in the photo. So a new phone can read your old chats, the app keeps an encrypted backup of your message keys on our server; only your recovery key can unlock it, and we never see that key.</p>
+
+<h2>What we collect</h2>
+<table>
+<tr><th>Data</th><th>Why</th></tr>
+<tr><td>Your email address</td><td>To sign you in with a one-time code. It is never shown to other users.</td></tr>
+<tr><td>Your profile: name, gender, date of birth (shown as age), marital status, what you are looking for, and, if you add them, atoll and island, job, education, height, the "about you" text, lifestyle answers (such as smoking or wanting children) and interests</td><td>To show your profile to possible matches and to filter who you see. Your exact birth date is never shown to others. You can hide your name: others then see "Anonymous" until you both choose to share names in a chat.</td></tr>
+<tr><td>Interests, favourites, matches and blocks, with timestamps</td><td>To run matching, and so blocked people can't contact you.</td></tr>
+<tr><td>Chat metadata: that a chat exists between two matches, when encrypted messages are sent, and the size of encrypted photo files</td><td>Needed to deliver messages and photos. We can't see what they say or show.</td></tr>
+<tr><td>Your email address, if you ask on our website to hear when the app opens</td><td>To send one email to confirm it is yours and one email when the app opens on the platform you picked. It is deleted after that email, when you remove yourself (every email has a link), or after 7 days if you never confirm.</td></tr>
+<tr><td>Reports you send, including any messages you choose to attach</td><td>To keep people safe. Messages are only included if you pick them. Photos are never attached: we only see that a photo was sent.</td></tr>
+<tr><td>Technical data: your IP address and the requests your app makes (in server logs), and the IP address, device type and app version of each phone signed in to chat</td><td>To keep the service working and secure and to stop abuse such as spam and repeated sign-in attempts. Server logs are rotated automatically and are not used for anything else.</td></tr>
+</table>
+
+<h2>What we don't do</h2>
+<ul>
+<li>No ads and no ad tracking.</li>
+<li>We don't sell or rent your data, and we don't share it with data brokers.</li>
+<li>We don't access your contacts or location, or your photo library. The app only gets a photo you pick to send in a chat, using your phone's own photo picker.</li>
+</ul>
+
+<h2>Who processes data for us</h2>
+<p>We run our own servers, so the data above is stored by us. Two providers help us deliver the service, and may use the data only for that:</p>
+<ul>
+<li><strong>Cloudflare</strong> carries all connections between the app and our servers and protects them from attacks. Your connection is encrypted up to Cloudflare, which passes it on to us; it sees the same data our servers receive, except your messages, which stay end-to-end encrypted. On our website's sign-up form, Cloudflare Turnstile checks that you're a person and not a script, using information about your browser and connection.</li>
+<li><strong>Proton Mail</strong> sends our emails (sign-in codes, and the website sign-up emails), so it receives your email address and what the email says.</li>
+</ul>
+
+<h2>Keeping and deleting your data</h2>
+<p>We keep your data while your account exists. You can delete your account at any time in the app (<strong>Me → Delete account</strong>). That permanently deletes your profile, interests, favourites, matches and blocks, the encrypted photo files you sent, and erases your chat account. See <a href="/delete-account">how to delete your account</a>. Reports you sent about others may be kept to protect other users, without your name attached.</p>
+
+<h2>Age</h2>
+<p>Vindhu is only for adults aged 18 and over. We don't knowingly collect data from anyone younger, and accounts found to belong to minors are removed.</p>
+
+<h2>Security</h2>
+<p>Connections use HTTPS. Sign-in codes are stored hashed, expire after 5 minutes, are deleted soon after, and are limited to a few attempts. Chat encryption keys are kept in your phone's secure storage (Keychain on iOS, Keystore on Android).</p>
+
+<h2>Changes</h2>
+<p>If we change this policy, we'll update this page and the date above, and tell you in the app if the change is significant.</p>
+
+<h2>Contact</h2>
+<p>Questions or requests about your data: <a href="mailto:${email}">${email}</a></p>`,
+  );
+}
+
+export function deleteAccountPage(contactEmail: string): string {
+  const email = escapeHtml(contactEmail);
+  return page(
+    "Delete your account",
+    `<h1>Delete your Vindhu account</h1>
+
+<h2>In the app</h2>
+<ol>
+<li>Open Vindhu and go to the <strong>Me</strong> tab.</li>
+<li>Tap <strong>Delete account</strong> and confirm.</li>
+</ol>
+
+<h2>Without the app</h2>
+<p>Email <a href="mailto:${email}?subject=Delete%20my%20Vindhu%20account">${email}</a> with the subject "Delete my Vindhu account" from the email address you signed up with. We'll confirm it's you with a one-time code, then delete the account within 7 days.</p>
+
+<h2>What gets deleted</h2>
+<ul>
+<li>Your email address and your profile</li>
+<li>Your interests, favourites, matches and blocks</li>
+<li>Your chat account, which is erased from the chat server, and the encrypted photo files you sent. Messages and photos were end-to-end encrypted and only ever readable on the phones in the chat.</li>
+</ul>
+<p>Reports you sent about others may be kept to protect other users, without your name attached. Server backups are overwritten within 30 days.</p>`,
+  );
+}

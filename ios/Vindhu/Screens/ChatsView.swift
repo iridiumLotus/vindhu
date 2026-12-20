@@ -1,0 +1,79 @@
+import SwiftUI
+
+struct ChatsView: View {
+    @Environment(AppModel.self) private var model
+    var autoOpenFirst: Bool
+
+    @State private var matches: [Match]?
+    /// Loading failed (offline, server down): shown with Try again, not as "No matches yet".
+    @State private var loadError: String?
+    @State private var open: Match?
+    @State private var didAutoOpen = false
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                EncryptedBadge(text: "Every chat is end-to-end encrypted").padding(.horizontal, 6)
+                if let loadError, matches == nil {
+                    ErrorRetryView(message: loadError, onRetry: { Task { await load() } })
+                } else if let matches {
+                    if matches.isEmpty {
+                        EmptyStateView(title: "No matches yet", message: "When an interest is accepted, you can chat here for free.",
+                                       systemImage: "bubble.left.and.bubble.right")
+                    }
+                    ForEach(matches) { m in
+                        Button { open = m } label: {
+                            CardRow {
+                                HStack(spacing: 12) {
+                                    Avatar(seed: m.profile.id, art: m.profile.art, hue: m.profile.artHue)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(m.profile.displayName).font(.headline)
+                                        Text(m.roomId == nil ? "New match · say salaam" : subtitle(m.profile))
+                                            .font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+                                }
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                } else {
+                    ProgressView().frame(maxWidth: .infinity).padding(40)
+                }
+            }
+            .padding(.horizontal, 16)
+        }
+        .tabScreen("Chats")
+        .appBackground()
+        .navigationDestination(item: $open) { ChatView(match: $0, autoVerify: model.demoStart == .verify) }
+        .task {
+            await load()
+            if autoOpenFirst, !didAutoOpen, let first = matches?.first {
+                didAutoOpen = true
+                open = first
+            }
+        }
+        // Loads again by itself when the connection comes back.
+        .onChange(of: NetworkMonitor.shared.isOnline) { _, online in
+            if online && loadError != nil { Task { await load() } }
+        }
+    }
+
+    private func load() async {
+        do {
+            matches = try await model.repository.matches()
+            loadError = nil
+        } catch {
+            // A failed refresh keeps the list already shown.
+            if matches == nil { loadError = friendlyMessage(error, fallback: "Couldn't load your chats. Try again.") }
+        }
+    }
+
+    /// "28 · Malé", skipping an empty island.
+    private func subtitle(_ p: Profile) -> String {
+        ["\(p.age)", p.island]
+            .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .joined(separator: " · ")
+    }
+}

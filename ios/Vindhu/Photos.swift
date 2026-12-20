@@ -1,0 +1,71 @@
+import Foundation
+import ImageIO
+import UIKit
+
+/// Longest side of a sent photo, and of its thumbnail, in pixels.
+private let photoMaxPx = 1600
+private let thumbMaxPx = 480
+
+enum PhotoError: FriendlyError {
+    case unreadable
+
+    var errorDescription: String? { "Couldn't open that photo. Try another one." }
+}
+
+/// Turns a picked image into a photo to send: upright, at most `photoMaxPx` on its longest side,
+/// re-encoded as JPEG. Re-encoding drops all metadata, so the photo carries no location, camera or
+/// date. A small thumbnail goes with it so chats show photos quickly.
+func preparePhoto(_ data: Data) async throws -> PreparedPhoto {
+    try await Task.detached(priority: .userInitiated) {
+        guard let full = downscaled(data, maxPx: photoMaxPx), let thumb = downscaled(data, maxPx: thumbMaxPx),
+              let fullJpeg = jpeg(full, quality: 0.82), let thumbJpeg = jpeg(thumb, quality: 0.7)
+        else { throw PhotoError.unreadable }
+        return PreparedPhoto(
+            jpeg: fullJpeg, width: full.width, height: full.height,
+            thumb: thumbJpeg, thumbWidth: thumb.width, thumbHeight: thumb.height
+        )
+    }.value
+}
+
+/// Decodes straight to the target size (never the whole camera image), turned upright.
+private func downscaled(_ data: Data, maxPx: Int) -> CGImage? {
+    guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+    let options: [CFString: Any] = [
+        kCGImageSourceCreateThumbnailFromImageAlways: true,
+        kCGImageSourceCreateThumbnailWithTransform: true,
+        kCGImageSourceShouldCacheImmediately: true,
+        kCGImageSourceThumbnailMaxPixelSize: maxPx,
+    ]
+    return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+}
+
+/// JPEG has no transparency: the image is drawn on white first, so transparent parts don't turn black.
+private func jpeg(_ image: CGImage, quality: CGFloat) -> Data? {
+    let size = CGSize(width: image.width, height: image.height)
+    let format = UIGraphicsImageRendererFormat()
+    format.scale = 1
+    format.opaque = true
+    let flat = UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+        UIColor.white.setFill()
+        ctx.fill(CGRect(origin: .zero, size: size))
+        UIImage(cgImage: image).draw(in: CGRect(origin: .zero, size: size))
+    }
+    return flat.jpegData(compressionQuality: quality)
+}
+
+/// Decrypted photos kept in memory while the app runs (never written to storage), so scrolling
+/// back doesn't fetch and decrypt them again. NSCache is safe to use from any thread.
+enum PhotoMemory {
+    private static let cache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.totalCostLimit = 64 * 1024 * 1024
+        return c
+    }()
+
+    static func get(_ key: String) -> UIImage? { cache.object(forKey: key as NSString) }
+
+    static func set(_ key: String, _ image: UIImage) {
+        let cost = Int(image.size.width * image.size.height * image.scale * image.scale * 4)
+        cache.setObject(image, forKey: key as NSString, cost: cost)
+    }
+}

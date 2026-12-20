@@ -1,0 +1,71 @@
+name: backend
+
+on:
+  push:
+    branches: [main]
+    paths: ['backend/**', 'synapse/**', 'deploy/**', 'docker-compose.yml', '.github/workflows/backend.yml']
+  pull_request:
+    paths: ['backend/**', 'synapse/**', 'deploy/**', 'docker-compose.yml', '.github/workflows/backend.yml']
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+
+  # Brings up Postgres + API + Synapse and checks the real E2E plumbing:
+  # Matrix login with API-issued credentials, encrypted rooms by default,
+  # and the match gate refusing invites between people who haven't matched.
+  stack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Start stack
+        run: docker compose up -d --build
+      - name: Smoke test
+        run: node backend/scripts/smoke.mjs
+      - name: Logs
+        if: always()
+        run: docker compose logs --no-color --tail=200
+
+  # The production kit in deploy/ can't run in CI (it needs DNS and real certificates),
+  # but its Compose file, Caddyfile and Synapse template can be checked.
+  production-config:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate deploy/ with throwaway values
+        working-directory: deploy
+        run: |
+          cat > .env <<ENV
+          DOMAIN=example.com
+          CONTACT_EMAIL=privacy@example.com
+          POSTGRES_PASSWORD=x
+          JWT_SECRET=x
+          OTP_PEPPER=x
+          MATRIX_REGISTRATION_SHARED_SECRET=x
+          MATRIX_PASSWORD_PEPPER=x
+          INTERNAL_TOKEN=x
+          MACAROON_SECRET=x
+          FORM_SECRET=x
+          ENV
+          docker compose config -q
+          docker run --rm -e DOMAIN=example.com -v "$PWD/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2-alpine caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+          set -a; . ./.env; set +a
+          envsubst < homeserver.yaml.template > /tmp/homeserver.yaml
+          python3 -c "import yaml; c=yaml.safe_load(open('/tmp/homeserver.yaml')); assert c['server_name']=='example.com'; print('homeserver ok')"

@@ -1,0 +1,81 @@
+package org.vindhu.app
+
+import android.app.Application
+import android.content.Context
+import org.vindhu.app.chat.ChatService
+import org.vindhu.app.chat.DemoChatService
+import org.vindhu.app.chat.MatrixChatService
+import org.vindhu.app.data.ApiClient
+import org.vindhu.app.data.Connectivity
+import org.vindhu.app.data.DemoRepository
+import org.vindhu.app.data.VindhuRepository
+import org.vindhu.app.data.RemoteRepository
+import org.vindhu.app.data.SessionStore
+import org.vindhu.app.data.ThemeSettings
+
+class VindhuApplication : Application() {
+    lateinit var container: AppContainer
+        private set
+
+    override fun onCreate() {
+        super.onCreate()
+        container = AppContainer(this)
+    }
+}
+
+class AppContainer(context: Context) {
+    val store = SessionStore(context)
+    val themeSettings = ThemeSettings(context)
+    val api = ApiClient(BuildConfig.API_URL) { store.apiToken() }
+    /** Online/offline, for retrying when the connection comes back. */
+    val connectivity = Connectivity(context)
+    private val remote = RemoteRepository(api)
+    private val matrixChat = MatrixChatService(context, api, store, connectivity.online)
+
+    private var demoRepo = DemoRepository()
+    private var demoChat = DemoChatService()
+
+    var demo: Boolean = false
+        private set
+
+    val repository: VindhuRepository get() = if (demo) demoRepo else remote
+    val chat: ChatService get() = if (demo) demoChat else matrixChat
+
+    fun enterDemo() {
+        demoRepo = DemoRepository()
+        demoChat = DemoChatService()
+        demo = true
+    }
+
+    /**
+     * Explicit sign-out: like [sessionExpired], chats stay on this phone for the same account.
+     * Signing in as someone else removes them (see [signedInAs]).
+     */
+    suspend fun signOut() = sessionExpired()
+
+    /** Account deletion: everything on this phone goes, chats included. */
+    suspend fun wipe() {
+        if (!demo) {
+            matrixChat.signOut()
+            store.clear()
+        }
+        demo = false
+    }
+
+    /**
+     * The API rejected the token (expired or revoked). Only the token is forgotten: chats, their
+     * keys and the recovery key stay, so signing in again restores everything.
+     */
+    suspend fun sessionExpired() {
+        if (!demo) {
+            matrixChat.pause()
+            store.setApiToken(null)
+        }
+        demo = false
+    }
+
+    /** Signed in as [matrixUserId]: chats kept from a different account are removed. */
+    suspend fun signedInAs(matrixUserId: String) {
+        if (!demo) matrixChat.forgetOtherAccount(matrixUserId)
+    }
+}

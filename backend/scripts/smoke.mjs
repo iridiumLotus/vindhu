@@ -1,0 +1,146 @@
+// End-to-end check of the running stack (docker compose up): API + Synapse + match gate.
+// Signs up three people, matches two of them, logs both into Matrix, and checks that
+// only the matched pair can open an encrypted room together.
+//   node scripts/smoke.mjs [apiUrl] [matrixUrl]
+
+const API = process.argv[2] ?? "http://localhost:8080";
+const MX = process.argv[3] ?? "http://localhost:8008";
+
+let failures = 0;
+function check(label, ok, extra = "") {
+  console.log(`${ok ? "PASS" : "FAIL"}  ${label}${extra ? "  " + extra : ""}`);
+  if (!ok) failures++;
+}
+
+async function json(method, url, { token, body } = {}) {
+  const res = await fetch(url, {
+    method,
+    headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  const text = await res.text();
+  return { status: res.status, body: text ? JSON.parse(text) : null };
+}
+
+async function waitFor(url, label) {
+  for (let i = 0; i < 90; i++) {
+    try {
+      if ((await fetch(url)).ok) return;
+    } catch {}
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+  throw new Error(`${label} did not come up at ${url}`);
+}
+
+const suffix = String(Date.now()).slice(-5);
+async function signUp(name, profile) {
+  const email = `${name}${suffix}@smoke.test`;
+  const code = await json("POST", `${API}/v1/auth/email/request`, { body: { email } });
+  const ver = await json("POST", `${API}/v1/auth/email/verify`, { body: { email, code: code.body.devCode } });
+  const token = ver.body.token;
+  await json("PUT", `${API}/v1/me/profile`, {
+    token,
+    body: { atoll: "Kaafu", island: "Malé", maritalStatus: "never_married", ...profile },
+  });
+  const creds = await json("POST", `${API}/v1/me/matrix-credentials`, { token, body: {} });
+  const login = await matrixLogin(creds.body.username, creds.body.password);
+  // What the apps do next: replace the API-issued password with one only the phone knows.
+  const devicePassword = "device-only-" + Math.random().toString(36).slice(2) + Date.now();
+  const rotated = await json("POST", `${MX}/_matrix/client/v3/account/password`, {
+    token: login.body?.access_token,
+    body: {
+      new_password: devicePassword,
+      logout_devices: false,
+      auth: { type: "m.login.password", identifier: { type: "m.id.user", user: creds.body.userId }, password: creds.body.password },
+    },
+  });
+  const claimed = await json("POST", `${API}/v1/me/matrix-claimed`, { token, body: {} });
+  return {
+    token,
+    id: ver.body.userId,
+    mxid: creds.body.userId,
+    username: creds.body.username,
+    apiPassword: creds.body.password,
+    devicePassword,
+    mxToken: login.body?.access_token,
+    loginStatus: login.status,
+    rotateStatus: rotated.status,
+    claimed: claimed.body?.claimed === true,
+    email,
+  };
+}
+
+// Synapse rate-limits logins per IP; this script logs in many times in a few seconds,
+// so honour its retry_after_ms instead of loosening the server's limits.
+async function matrixLogin(user, password) {
+  for (let attempt = 0; ; attempt++) {
+    const res = await json("POST", `${MX}/_matrix/client/v3/login`, {
+      body: { type: "m.login.password", identifier: { type: "m.id.user", user }, password },
+    });
+    if (res.status !== 429 || attempt >= 5) return res;
+    await new Promise((r) => setTimeout(r, (res.body?.retry_after_ms ?? 2000) + 250));
+  }
+}
+
+function createRoom(user, invitee) {
+  return json("POST", `${MX}/_matrix/client/v3/createRoom`, {
+    token: user.mxToken,
+    body: { preset: "trusted_private_chat", is_direct: true, invite: [invitee.mxid] },
+  });
+}
+
+await waitFor(`${API}/health`, "API");
+await waitFor(`${MX}/health`, "Synapse");
+
+const aisha = await signUp("aisha", { displayName: "Aisha", gender: "female", birthDate: "1998-03-10" });
+const ahmed = await signUp("ahmed", { displayName: "Ahmed", gender: "male", birthDate: "1995-07-01" });
+const hassan = await signUp("hassan", { displayName: "Hassan", gender: "male", birthDate: "1993-01-20" });
+check("users can log in to Matrix with API-issued credentials", [aisha, ahmed, hassan].every((u) => u.loginStatus === 200));
+check("apps can replace the password and claim the account", [aisha, ahmed, hassan].every((u) => u.rotateStatus === 200 && u.claimed));
+
+// The API's one-time password is dead, and the API won't issue another for a claimed account.
+const oldLogin = await matrixLogin(aisha.username, aisha.apiPassword);
+check("API-issued password no longer logs in", oldLogin.status === 403, `status ${oldLogin.status}`);
+const deviceLogin = await matrixLogin(aisha.username, aisha.devicePassword);
+check("only the phone's own password logs in", deviceLogin.status === 200, `status ${deviceLogin.status}`);
+const reissue = await json("POST", `${API}/v1/me/matrix-credentials`, { token: aisha.token, body: {} });
+check("API refuses to issue credentials for a claimed account", reissue.status === 409, `status ${reissue.status}`);
+
+await json("POST", `${API}/v1/interests/${aisha.id}`, { token: ahmed.token });
+const acc = await json("POST", `${API}/v1/interests/${ahmed.id}/accept`, { token: aisha.token });
+check("interest + accept creates a match", acc.body?.status === "matched");
+
+const stranger = await createRoom(hassan, aisha);
+check("unmatched user cannot invite", stranger.status === 403, `status ${stranger.status}`);
+
+const room = await createRoom(ahmed, aisha);
+check("matched user can open a room", room.status === 200, `status ${room.status} ${JSON.stringify(room.body)}`);
+
+if (room.status === 200) {
+  const roomId = room.body.room_id;
+  const state = await json("GET", `${MX}/_matrix/client/v3/rooms/${encodeURIComponent(roomId)}/state/m.room.encryption/`, {
+    token: ahmed.mxToken,
+  });
+  check("room is end-to-end encrypted by default", state.body?.algorithm === "m.megolm.v1.aes-sha2", JSON.stringify(state.body));
+  const join = await json("POST", `${MX}/_matrix/client/v3/join/${encodeURIComponent(roomId)}`, { token: aisha.mxToken, body: {} });
+  check("invitee can join", join.status === 200);
+  const rec = await json("PUT", `${API}/v1/matches/${acc.body.matchId}/room`, { token: ahmed.token, body: { roomId } });
+  check("room recorded on the match", rec.body?.roomId === roomId);
+}
+
+await json("POST", `${API}/v1/blocks/${ahmed.id}`, { token: aisha.token });
+const afterBlock = await createRoom(ahmed, aisha);
+check("blocked user cannot invite again", afterBlock.status === 403, `status ${afterBlock.status}`);
+
+// New phone: a fresh sign-in may reset the chat account, which signs out the old device.
+const again = await json("POST", `${API}/v1/auth/email/request`, { body: { email: hassan.email } });
+const fresh = await json("POST", `${API}/v1/auth/email/verify`, { body: { email: hassan.email, code: again.body.devCode } });
+const reset = await json("POST", `${API}/v1/me/matrix-credentials`, { token: fresh.body.token, body: { reset: true } });
+check("fresh sign-in can reset the chat account", reset.status === 200, `status ${reset.status}`);
+const oldDevice = await json("GET", `${MX}/_matrix/client/v3/account/whoami`, { token: hassan.mxToken });
+check("reset signs out the old device", oldDevice.status === 401, `status ${oldDevice.status}`);
+const newPhone = await matrixLogin(reset.body.username, reset.body.password);
+check("new phone can log in after reset", newPhone.status === 200, `status ${newPhone.status}`);
+
+console.log(failures === 0 ? "\nAll smoke checks passed." : `\n${failures} smoke check(s) failed.`);
+process.exit(failures === 0 ? 0 : 1);

@@ -1,0 +1,95 @@
+# Vindhu · ވިންދު
+
+A free, open-source marriage app with end-to-end encrypted chat, for Android and iPhone.
+
+- **Free to talk once you match.** No coins and no paywall on conversations. Spam is kept down by mutual interest, rate limits and blocking instead.
+- **Chats are end-to-end encrypted.** Messages are encrypted on the phone with the [Matrix](https://matrix.org) protocol. The server only ever stores ciphertext.
+- **Share only what you want.** Only name, gender, age and marital status are required. Your birth date is never shown, and you can hide your name until you and a match both choose to share.
+- **No photos before a match.** Everyone customizes their card with a flower or sea scene and a colour instead. After a match, photos can be sent in the encrypted chat.
+
+> **Status:** beta. Android is in Google Play closed testing, and the iPhone app is on its way. Join at [vindhu.date](https://vindhu.date).
+
+## How it works
+
+1. **Sign in with email.** The API emails a one-time code. Codes are stored hashed, expire after 5 minutes, and both guesses and emails are rate limited per address.
+2. **Create a profile.** Required: name, gender, birth date and marital status. Optional: atoll and island, job, education, height, what you're looking for (marriage, not sure yet, friendship) and an "about you". After sign-up, Edit profile offers more optional answers (smoking, children, moving islands, who you live with, exercise, early bird or night owl, personality) and up to five interests. There is no completion meter.
+3. **Discover** people of the opposite gender, **send an interest**, or save them as a favourite.
+4. When an interest is accepted, or both people send one, it's a **match**.
+5. The first person to open the chat creates an **encrypted Matrix room** and invites the other. A Synapse module ([`synapse/modules/vindhu_match_gate.py`](synapse/modules/vindhu_match_gate.py)) only allows invites between matched, unblocked people, one room per match, and refuses joins without an invite or any change that would open a room up. Unmatching or blocking deletes the room.
+6. **Hidden names:** someone who hides their name shows as "Anonymous". In a chat, either person can tap *Share my name*. A hidden name appears once the other person has shared theirs too, or never hid it.
+7. **Photos** go in the chat like messages: resized and re-encoded on the phone first (so no location or camera data is left), then encrypted by the Matrix SDK before upload. The server stores only the encrypted file. Photos are decrypted on the phone for viewing, and the app has no save or share button.
+8. **Verify** a match by comparing 7 emoji on a call or in person, and **back up** your chats with a recovery key so a new phone gets your history.
+
+What the server can and can't see is in [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md).
+
+## Repository
+
+| Path | What |
+|---|---|
+| `backend/` | API (Fastify, TypeScript, Postgres). Tests run on PGlite. |
+| `synapse/` | Synapse config for local development, and the match-gate module |
+| `android/` | Android app (Kotlin, Jetpack Compose, Matrix Rust SDK) |
+| `ios/` | iOS app (SwiftUI, Matrix Rust SDK), project generated with XcodeGen |
+| `web/` | The website at vindhu.date |
+| `deploy/` | Production kit (Caddy, API, Synapse, Postgres) |
+| `docs/` | Releasing, threat model, self-hosting |
+| `ci/` | Screenshot scripts used by CI |
+
+## Run it locally
+
+```bash
+docker compose up --build          # API :8080, Matrix :8008, Postgres
+node backend/scripts/smoke.mjs     # end-to-end checks against the running stack
+```
+
+The dev stack returns sign-in codes in the API response (`DEV_OTP=true`) and the apps fill them in, so no email setup is needed.
+
+**Backend tests:** `cd backend && npm ci && npm test` (Node 22.12+; on older 22.x set `NODE_OPTIONS=--experimental-require-module`).
+
+**Android:** open `android/` in Android Studio, or run `./gradlew installDebug`. Debug builds reach the host at `10.0.2.2:8080`. Release builds need `VINDHU_API_URL` and an upload key (see [docs/RELEASING.md](docs/RELEASING.md)).
+
+**iOS** (needs Xcode 26):
+
+```bash
+cd ios && brew install xcodegen && xcodegen generate && open Vindhu.xcodeproj
+```
+
+**Demo mode** runs debug builds on sample data with no server (release builds don't include it):
+
+```bash
+adb shell am start -n org.vindhu.app/.MainActivity -e demo chats -e theme dark
+xcrun simctl launch booted org.vindhu.app -demo chats -theme dark
+```
+
+Screens: `welcome`, `discover`, `interests`, `chats`, `chat`, `verify`, `me`, `profile`.
+
+## Running your own server
+
+See [docs/SELF_HOSTING.md](docs/SELF_HOSTING.md). Besides the database, Matrix and secret settings:
+
+| Variable | What |
+|---|---|
+| `SMTP_URL` | Where sign-in emails are sent from, as one URL, e.g. `smtp://user%40example.com:TOKEN@smtp.example.com:587`. Unset = codes are only logged. |
+| `MAIL_FROM` | Sender shown on sign-in emails, e.g. `Vindhu <noreply@example.com>` |
+| `CONTACT_EMAIL` | Shown on the privacy and account-deletion pages (`/privacy`, `/delete-account`) |
+| `REVIEW_EMAIL`, `REVIEW_CODE` | Optional app-store review login: that email accepts that fixed 6-digit code and no email is sent |
+| `ADMIN_EMAILS` | Comma-separated moderator emails. They sign in to the moderation dashboard at `/admin` on the API host (from the server's own network only; see `ADMIN_PUBLIC`) with an emailed code, and get an email when a report comes in. Unset = no dashboard. |
+| `ADMIN_PUBLIC` | `true` opens `/admin` to the internet. Then an address that gets 5 wrong emails or codes in a day can't sign in for 7 days. Default: only the server's own network (LAN, Docker, loopback) can reach it, and never through Cloudflare. |
+| `ADMIN_URL` | Dashboard link in report emails, e.g. `http://192.168.1.10:8480/admin`. Default: the API's public URL + `/admin`. |
+| `SITE_URL` | The public website, for links in the "notify me" emails (default `https://vindhu.date`) |
+
+The apps only accept a chat server on the same HTTPS host as the API, so serve the Matrix client API from the API's host (the deploy kit does).
+
+## CI
+
+GitHub Actions cover the backend (typecheck, tests, the full Docker stack plus `smoke.mjs`), Android (debug build and screenshots on an emulator, and a signed bundle when the upload key is configured) and iOS (simulator build and screenshots, and TestFlight uploads on manual runs).
+
+## Roadmap
+
+- [ ] Push notifications, with no message content in the push
+- [ ] Profile verification without uploading an ID card
+- [ ] Passkey sign-in
+
+## License
+
+AGPL-3.0-or-later. If you run a modified Vindhu as a service, you must publish your changes.

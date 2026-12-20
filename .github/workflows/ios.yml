@@ -1,0 +1,172 @@
+name: ios
+
+on:
+  push:
+    branches: [main]
+    paths: ['ios/**', '.github/workflows/ios.yml', 'ci/ios-screens.sh']
+  pull_request:
+    paths: ['ios/**', '.github/workflows/ios.yml', 'ci/ios-screens.sh']
+  workflow_dispatch:
+    inputs:
+      testflight:
+        description: Upload the App Store build to TestFlight
+        type: boolean
+        default: false
+      adhoc:
+        description: Also export an Ad Hoc .ipa (installs on registered devices, no TestFlight)
+        type: boolean
+        default: false
+
+jobs:
+  build:
+    # Apple Silicon image with macOS 27 and Xcode 27 (the iOS 27 SDK), required for
+    # App Store uploads from April 2027. Keeps the deployment target at iOS 26.0.
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select the newest Xcode 27
+        run: |
+          XC=$(ls -d /Applications/Xcode_27*.app | sort -V | tail -1)
+          sudo xcode-select -s "$XC"
+          xcodebuild -version
+      - name: Generate project
+        working-directory: ios
+        run: |
+          brew install xcodegen
+          xcodegen generate
+      - uses: actions/cache@v4
+        with:
+          path: ios/build/SourcePackages
+          key: spm-${{ hashFiles('ios/project.yml') }}
+      - name: Build for simulator
+        working-directory: ios
+        run: |
+          mkdir -p build
+          xcodebuild -project Vindhu.xcodeproj -scheme Vindhu -configuration Debug \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' ARCHS=arm64 \
+            -derivedDataPath build -clonedSourcePackagesDirPath build/SourcePackages \
+            CODE_SIGNING_ALLOWED=NO build > build/xcodebuild.log 2>&1 || true
+          grep -E -A3 'error:|Undefined symbols|ld: |BUILD (SUCCEEDED|FAILED)' build/xcodebuild.log | head -150 || true
+          # A failed build can still leave a partial Vindhu.app behind, so check the result itself.
+          grep -q 'BUILD SUCCEEDED' build/xcodebuild.log
+          test -d build/Build/Products/Debug-iphonesimulator/Vindhu.app
+      - name: Screenshots (demo mode)
+        run: bash ci/ios-screens.sh ios/build/Build/Products/Debug-iphonesimulator/Vindhu.app build/shots/ios
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vindhu-ios-screenshots
+          path: build/shots/ios
+
+      # App Store build. The export is signed manually with our Apple Distribution certificate
+      # (IOS_DIST_P12_* secrets) and an App Store profile that .github/scripts/asc_profile.py
+      # finds or creates through the App Store Connect API key. (An App Manager key can't use
+      # Apple's cloud signing.) Runs once the ASC_* secrets and APPLE_TEAM_ID exist (see docs/RELEASING.md).
+      # Manual runs with "testflight" ticked also upload the build to TestFlight.
+      - name: Archive and export for the App Store
+        if: env.HAS_ASC_KEY == 'true' && github.event_name == 'workflow_dispatch'
+        working-directory: ios
+        env:
+          HAS_ASC_KEY: ${{ secrets.ASC_KEY_P8_B64 != '' }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+          API_URL: ${{ vars.VINDHU_API_URL }}
+          DESTINATION: ${{ github.event.inputs.testflight == 'true' && 'upload' || 'export' }}
+          ADHOC: ${{ github.event.inputs.adhoc }}
+          P12_B64: ${{ secrets.IOS_DIST_P12_B64 }}
+          P12_PASSWORD: ${{ secrets.IOS_DIST_P12_PASSWORD }}
+        run: |
+          # Temporary keychain holding only the distribution certificate; deleted when the job ends.
+          KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
+          KC_PASS=$(openssl rand -base64 24)
+          echo "$P12_B64" | base64 --decode > "$RUNNER_TEMP/dist.p12"
+          security create-keychain -p "$KC_PASS" "$KEYCHAIN"
+          security set-keychain-settings -lut 3600 "$KEYCHAIN"
+          security unlock-keychain -p "$KC_PASS" "$KEYCHAIN"
+          security import "$RUNNER_TEMP/dist.p12" -k "$KEYCHAIN" -P "$P12_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KC_PASS" "$KEYCHAIN" > /dev/null
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+          openssl pkcs12 -in "$RUNNER_TEMP/dist.p12" -clcerts -nokeys -passin env:P12_PASSWORD -out "$RUNNER_TEMP/dist.pem"
+          rm -f "$RUNNER_TEMP/dist.p12"
+          # Count only: the identity line would print the certificate holder's legal name in public logs.
+          security find-identity -v -p codesigning "$KEYCHAIN" | grep -c "valid identities found" || true
+
+          KEY="$RUNNER_TEMP/AuthKey_$ASC_KEY_ID.p8"
+          echo "${{ secrets.ASC_KEY_P8_B64 }}" | base64 --decode > "$KEY"
+
+          # App Store profile for our certificate, created through the API key if missing.
+          python3 -m pip install --quiet --break-system-packages "pyjwt[crypto]==2.10.1"
+          PROFILE=$(ASC_KEY_PATH="$KEY" python3 ../.github/scripts/asc_profile.py org.vindhu.app "Vindhu App Store CI" "$RUNNER_TEMP/dist.pem")
+          echo "Provisioning profile: $PROFILE"
+
+          # Build numbers continue from the old repository's last TestFlight build (15), since this
+          # repository's run numbers started again at 1.
+          AUTH=(-allowProvisioningUpdates -authenticationKeyPath "$KEY" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID")
+          xcodebuild -project Vindhu.xcodeproj -scheme Vindhu -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath build/Vindhu.xcarchive \
+            -clonedSourcePackagesDirPath build/SourcePackages \
+            DEVELOPMENT_TEAM="$TEAM_ID" CODE_SIGN_STYLE=Automatic \
+            CURRENT_PROJECT_VERSION="$(( ${{ github.run_number }} + 15 ))" \
+            ${API_URL:+VINDHU_API_URL="$API_URL"} \
+            "${AUTH[@]}" archive > build/archive.log 2>&1 || { grep -E 'error:' build/archive.log | head -40; exit 1; }
+          cat > build/ExportOptions.plist <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>$DESTINATION</string>
+            <key>teamID</key><string>$TEAM_ID</string>
+            <key>signingStyle</key><string>manual</string>
+            <key>signingCertificate</key><string>Apple Distribution</string>
+            <key>provisioningProfiles</key><dict><key>org.vindhu.app</key><string>$PROFILE</string></dict>
+          </dict></plist>
+          EOF
+          # Every @rpath library the app links must be inside the bundle, or it crashes at launch
+          # on a real device (the simulator resolves them from the build folder instead).
+          APP=build/Vindhu.xcarchive/Products/Applications/Vindhu.app
+          MISSING=0
+          for lib in $(otool -L "$APP/Vindhu" | awk '/@rpath\//{print $1}'); do
+            rel=${lib#@rpath/}
+            if [ -e "$APP/Frameworks/$rel" ]; then echo "bundled: $rel"; else echo "::error::not bundled: $rel"; MISSING=1; fi
+          done
+          [ "$MISSING" = 0 ] || exit 1
+
+          xcodebuild -exportArchive -archivePath build/Vindhu.xcarchive -exportPath build/export \
+            -exportOptionsPlist build/ExportOptions.plist "${AUTH[@]}"
+
+          # Ad Hoc (Release Testing) .ipa from the same archive: an IOS_APP_ADHOC profile embeds every
+          # registered device so a signed-in Apple ID and beta review are not needed. Install over USB.
+          if [ "$ADHOC" = "true" ]; then
+            ADHOC_PROFILE=$(ASC_KEY_PATH="$KEY" python3 ../.github/scripts/asc_profile.py org.vindhu.app "Vindhu Ad Hoc CI" "$RUNNER_TEMP/dist.pem" IOS_APP_ADHOC)
+            echo "Ad Hoc profile: $ADHOC_PROFILE"
+            cat > build/ExportOptionsAdHoc.plist <<EOF2
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>method</key><string>release-testing</string>
+            <key>teamID</key><string>$TEAM_ID</string>
+            <key>signingStyle</key><string>manual</string>
+            <key>signingCertificate</key><string>Apple Distribution</string>
+            <key>provisioningProfiles</key><dict><key>org.vindhu.app</key><string>$ADHOC_PROFILE</string></dict>
+          </dict></plist>
+          EOF2
+            xcodebuild -exportArchive -archivePath build/Vindhu.xcarchive -exportPath build/export-adhoc \
+              -exportOptionsPlist build/ExportOptionsAdHoc.plist "${AUTH[@]}"
+          fi
+          rm -f "$KEY"
+          security delete-keychain "$KEYCHAIN"
+      # Signed builds carry the signing team's details (and an Ad Hoc build the registered device IDs),
+      # so the App Store build is not kept and the Ad Hoc one only for a day.
+      - uses: actions/upload-artifact@v4
+        if: hashFiles('ios/build/export-adhoc/*.ipa') != ''
+        with:
+          name: vindhu-ios-adhoc
+          path: ios/build/export-adhoc/*.ipa
+          retention-days: 1
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: xcodebuild-log
+          path: ios/build/xcodebuild.log
+          retention-days: 3

@@ -1,0 +1,798 @@
+import { PGlite } from "@electric-sql/pglite";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { buildApp, rateLimitKey } from "../src/app.js";
+import type { Config } from "../src/config.js";
+import { migrate, type Db } from "../src/db.js";
+import { matrixLocalpart, matrixUserId, roomProblem, userIdFromMxid, type MatrixAdmin, type StateEvent } from "../src/matrix.js";
+import { normalizeEmail } from "../src/mail.js";
+
+const config: Config = {
+  port: 0,
+  databaseUrl: "",
+  jwtSecret: "test-secret",
+  devOtp: true,
+  otpPepper: "pepper",
+  matrix: {
+    internalUrl: "http://synapse",
+    publicUrl: "https://matrix.example",
+    serverName: "vindhu.test",
+    registrationSharedSecret: "s",
+    passwordPepper: "p",
+  },
+  internalToken: "internal",
+  contactEmail: "privacy@vindhu.test",
+  siteUrl: "https://vindhu.test",
+  smtpUrl: null,
+  mailFrom: "Vindhu <privacy@vindhu.test>",
+  reviewEmail: null,
+  reviewCode: null,
+  testEmails: [],
+  adminEmails: [],
+};
+
+function pgliteDb(pg: PGlite): Db {
+  return {
+    async query(sql, params = []) {
+      return (await pg.query(sql, params as unknown[])).rows as never;
+    },
+    async exec(sql) {
+      await pg.exec(sql);
+    },
+    async close() {
+      await pg.close();
+    },
+  };
+}
+
+const matrixAccounts = new Map<string, string>(); // localpart -> current password
+const fakeMatrix: MatrixAdmin = {
+  async setPassword(localpart, password) {
+    const existed = matrixAccounts.has(localpart);
+    matrixAccounts.set(localpart, password);
+    return existed ? "reset" : "created";
+  },
+  async deactivateUser() {},
+  async setLocked() {},
+  async roomState(roomId) {
+    return fakeRooms.get(roomId) ?? null;
+  },
+  async deleteRoom(roomId) {
+    deletedRooms.push(roomId);
+  },
+};
+const fakeRooms = new Map<string, StateEvent[]>();
+const deletedRooms: string[] = [];
+
+/** State of a proper match room: created by `creator`, invite-only, encrypted, `others` invited. */
+function goodRoom(creator: string, ...others: string[]): StateEvent[] {
+  const ev = (type: string, content: Record<string, unknown>, state_key = "", sender = creator) => ({ type, state_key, sender, content });
+  return [
+    ev("m.room.create", { room_version: "11" }),
+    ev("m.room.join_rules", { join_rule: "invite" }),
+    ev("m.room.encryption", { algorithm: "m.megolm.v1.aes-sha2" }),
+    ev("m.room.history_visibility", { history_visibility: "shared" }),
+    ev("m.room.member", { membership: "join" }, creator),
+    ...others.map((o) => ev("m.room.member", { membership: "invite" }, o)),
+  ];
+}
+
+let app: Awaited<ReturnType<typeof buildApp>>;
+let db: Db;
+
+async function call(method: string, url: string, token?: string, body?: unknown) {
+  const res = await app.inject({
+    method: method as "GET",
+    url,
+    headers: token ? { authorization: `Bearer ${token}` } : {},
+    ...(body === undefined ? {} : { payload: body as object }),
+  });
+  return { status: res.statusCode, body: res.body ? res.json() : null };
+}
+
+/** Signs up "<name>@test.vindhu" with the dev code the test server returns. */
+async function signUp(name: string, profile: Record<string, unknown>) {
+  const email = `${name}@test.vindhu`;
+  const req = await call("POST", "/v1/auth/email/request", undefined, { email });
+  expect(req.status).toBe(200);
+  const ver = await call("POST", "/v1/auth/email/verify", undefined, { email, code: req.body.devCode });
+  expect(ver.status).toBe(200);
+  const token = ver.body.token as string;
+  const put = await call("PUT", "/v1/me/profile", token, profile);
+  expect(put.status, JSON.stringify(put.body)).toBe(200);
+  return { token, id: ver.body.userId as string };
+}
+
+const base = {
+  atoll: "Kaafu",
+  island: "Malé",
+  job: "Civil servant",
+  education: "Degree",
+  heightCm: 160,
+  maritalStatus: "never_married",
+  about: "I value honesty.",
+};
+
+beforeAll(async () => {
+  db = pgliteDb(new PGlite());
+  await migrate(db);
+  app = await buildApp({ db, config, matrix: fakeMatrix, });
+});
+
+afterAll(async () => {
+  await app.close();
+  await db.close();
+});
+
+describe("rate limit keys", () => {
+  it("groups IPv6 addresses by /64 and keeps IPv4 as is", () => {
+    expect(rateLimitKey("203.0.113.9")).toBe("203.0.113.9");
+    expect(rateLimitKey("::ffff:203.0.113.9")).toBe("203.0.113.9");
+    expect(rateLimitKey("2404:ab80:2:cfe5:7156:7a04:73c9:4dd")).toBe("2404:ab80:2:cfe5::/64");
+    expect(rateLimitKey("2404:ab80:2:cfe5::1")).toBe("2404:ab80:2:cfe5::/64");
+    expect(rateLimitKey("2404:ab80::1")).toBe("2404:ab80:0:0::/64");
+  });
+});
+
+describe("match rooms", () => {
+  it("accepts only a private encrypted room of the two people, created by the caller", () => {
+    expect(roomProblem(goodRoom("@a:x", "@b:x"), "@a:x", "@b:x")).toBeNull();
+    expect(roomProblem(goodRoom("@a:x"), "@a:x", "@b:x")).toBeNull();
+    expect(roomProblem(goodRoom("@b:x", "@a:x"), "@a:x", "@b:x")).toBe("not_creator");
+    expect(roomProblem(goodRoom("@a:x", "@b:x", "@c:x"), "@a:x", "@b:x")).toBe("other_members");
+    expect(roomProblem(goodRoom("@a:x", "@b:x").filter((e) => e.type !== "m.room.encryption"), "@a:x", "@b:x")).toBe("not_encrypted");
+  });
+});
+
+describe("matrix ids", () => {
+  it("round-trips our user ids", () => {
+    const id = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    expect(userIdFromMxid(matrixUserId(id, "vindhu.test"), "vindhu.test")).toBe(id);
+    expect(userIdFromMxid(matrixUserId(id, "vindhu.test"), "evil.test")).toBeNull();
+  });
+});
+
+describe("api flow", () => {
+  let aisha: { token: string; id: string };
+  let ahmed: { token: string; id: string };
+  let hassan: { token: string; id: string };
+  let matchId: string;
+
+  it("rejects a wrong code and locks after repeated failures", async () => {
+    const email = "locked@test.vindhu";
+    const req = await call("POST", "/v1/auth/email/request", undefined, { email });
+    const wrong = req.body.devCode === "000000" ? "111111" : "000000";
+    for (let i = 0; i < 5; i++) {
+      expect((await call("POST", "/v1/auth/email/verify", undefined, { email, code: wrong })).status).toBe(401);
+    }
+    // Even the right code is refused once the attempts are used up.
+    expect((await call("POST", "/v1/auth/email/verify", undefined, { email, code: req.body.devCode })).status).toBe(401);
+  });
+
+  it("refuses under-18 profiles", async () => {
+    const req = await call("POST", "/v1/auth/email/request", undefined, { email: "young@test.vindhu" });
+    const ver = await call("POST", "/v1/auth/email/verify", undefined, { email: "young@test.vindhu", code: req.body.devCode });
+    const young = new Date();
+    young.setUTCFullYear(young.getUTCFullYear() - 17);
+    const put = await call("PUT", "/v1/me/profile", ver.body.token, {
+      ...base,
+      displayName: "Too young",
+      gender: "female",
+      birthDate: young.toISOString().slice(0, 10),
+    });
+    expect(put.status).toBe(400);
+  });
+
+  it("signs people up", async () => {
+    aisha = await signUp("7771111", { ...base, displayName: "Aisha", gender: "female", birthDate: "1998-03-10" });
+    ahmed = await signUp("7772222", { ...base, displayName: "Ahmed", gender: "male", birthDate: "1995-07-01", heightCm: 175 });
+    hassan = await signUp("9773333", { ...base, displayName: "Hassan", gender: "male", birthDate: "1993-01-20" });
+    const me = await call("GET", "/v1/me", aisha.token);
+    expect(me.body.profile.displayName).toBe("Aisha");
+    expect(me.body.profile.age).toBeGreaterThanOrEqual(27);
+  });
+
+  it("shows only the opposite gender in discover", async () => {
+    const d = await call("GET", "/v1/discover", aisha.token);
+    expect(d.body.profiles.map((p: { displayName: string }) => p.displayName).sort()).toEqual(["Ahmed", "Hassan"]);
+    const d2 = await call("GET", "/v1/discover", ahmed.token);
+    expect(d2.body.profiles.map((p: { displayName: string }) => p.displayName)).toEqual(["Aisha"]);
+  });
+
+  it("filters discover by age", async () => {
+    const d = await call("GET", "/v1/discover?minAge=18&maxAge=31", aisha.token);
+    expect(d.body.profiles.map((p: { displayName: string }) => p.displayName)).toEqual(["Ahmed"]);
+  });
+
+  it("favorites", async () => {
+    expect((await call("PUT", `/v1/favorites/${ahmed.id}`, aisha.token)).status).toBe(200);
+    const f = await call("GET", "/v1/favorites", aisha.token);
+    expect(f.body.profiles[0].displayName).toBe("Ahmed");
+    const d = await call("GET", "/v1/discover", aisha.token);
+    expect(d.body.profiles.find((p: { id: string }) => p.id === ahmed.id).favorite).toBe(true);
+  });
+
+  it("sends an interest, then matches on accept", async () => {
+    const s = await call("POST", `/v1/interests/${aisha.id}`, ahmed.token);
+    expect(s.body.status).toBe("sent");
+    const received = await call("GET", "/v1/interests?box=received", aisha.token);
+    expect(received.body.interests[0].profile.displayName).toBe("Ahmed");
+    const sent = await call("GET", "/v1/interests?box=sent", ahmed.token);
+    expect(sent.body.interests).toHaveLength(1);
+    // Aisha no longer sees Ahmed in discover while his interest is pending.
+    const d = await call("GET", "/v1/discover", aisha.token);
+    expect(d.body.profiles.map((p: { id: string }) => p.id)).not.toContain(ahmed.id);
+
+    const acc = await call("POST", `/v1/interests/${ahmed.id}/accept`, aisha.token);
+    expect(acc.body.status).toBe("matched");
+    matchId = acc.body.matchId;
+    const m = await call("GET", "/v1/matches", ahmed.token);
+    expect(m.body.matches[0]).toMatchObject({ id: matchId, roomId: null, matrixUserId: matrixUserId(aisha.id, "vindhu.test") });
+  });
+
+  it("matches straight away when interest is mutual", async () => {
+    const h1 = await call("POST", `/v1/interests/${aisha.id}`, hassan.token);
+    expect(h1.body.status).toBe("sent");
+    const h2 = await call("POST", `/v1/interests/${hassan.id}`, aisha.token);
+    expect(h2.body.status).toBe("matched");
+  });
+
+  it("records the first room and keeps it", async () => {
+    const mx = (id: string) => matrixUserId(id, "vindhu.test");
+    fakeRooms.set("!first:vindhu.test", goodRoom(mx(ahmed.id), mx(aisha.id)));
+    // Rooms that aren't a private, encrypted room of the two of them are refused.
+    fakeRooms.set("!theirs:vindhu.test", goodRoom(mx(hassan.id), mx(aisha.id)));
+    fakeRooms.set("!crowded:vindhu.test", goodRoom(mx(ahmed.id), mx(aisha.id), mx(hassan.id)));
+    const open = goodRoom(mx(ahmed.id), mx(aisha.id));
+    open[1] = { ...open[1], content: { join_rule: "public" } };
+    fakeRooms.set("!open:vindhu.test", open);
+    for (const bad of ["!theirs:vindhu.test", "!crowded:vindhu.test", "!open:vindhu.test", "!missing:vindhu.test"]) {
+      const r = await call("PUT", `/v1/matches/${matchId}/room`, ahmed.token, { roomId: bad });
+      expect(r.status, bad).toBe(409);
+      expect(r.body.error).toBe("bad_room");
+    }
+    const r1 = await call("PUT", `/v1/matches/${matchId}/room`, ahmed.token, { roomId: "!first:vindhu.test" });
+    expect(r1.body.roomId).toBe("!first:vindhu.test");
+    const r2 = await call("PUT", `/v1/matches/${matchId}/room`, aisha.token, { roomId: "!second:vindhu.test" });
+    expect(r2.body.roomId).toBe("!first:vindhu.test");
+    expect((await call("PUT", `/v1/matches/${matchId}/room`, hassan.token, { roomId: "!x:vindhu.test" })).status).toBe(404);
+  });
+
+  it("issues random one-time matrix credentials until the app claims the account", async () => {
+    const c1 = await call("POST", "/v1/me/matrix-credentials", aisha.token);
+    expect(c1.body.userId).toBe(matrixUserId(aisha.id, "vindhu.test"));
+    expect(c1.body.password).toHaveLength(43);
+    expect(matrixAccounts.get(c1.body.username)).toBe(c1.body.password);
+    // Before claiming (e.g. the app crashed mid-setup) it can ask again and gets a different password.
+    const c2 = await call("POST", "/v1/me/matrix-credentials", aisha.token);
+    expect(c2.body.password).not.toBe(c1.body.password);
+
+    expect((await call("POST", "/v1/me/matrix-claimed", aisha.token)).body.claimed).toBe(true);
+    const again = await call("POST", "/v1/me/matrix-credentials", aisha.token);
+    expect(again.status).toBe(409);
+    expect(again.body.error).toBe("chat_already_set_up");
+  });
+
+  it("only resets a claimed chat account right after a fresh sign-in", async () => {
+    const stale = app.jwt.sign({ sub: aisha.id, iat: Math.floor(Date.now() / 1000) - 3600 } as { sub: string });
+    const refused = await call("POST", "/v1/me/matrix-credentials", stale, { reset: true });
+    expect(refused.status).toBe(403);
+    expect(refused.body.error).toBe("fresh_sign_in_required");
+
+    const before = matrixAccounts.get(matrixLocalpart(aisha.id));
+    const reset = await call("POST", "/v1/me/matrix-credentials", aisha.token, { reset: true });
+    expect(reset.status).toBe(200);
+    expect(reset.body.password).not.toBe(before);
+    // Reset puts the account back to unclaimed until the new phone takes it over.
+    const [row] = await db.query<{ matrix_claimed: boolean; matrix_reset_at: Date | null }>(
+      "SELECT matrix_claimed, matrix_reset_at FROM users WHERE id = $1",
+      [aisha.id],
+    );
+    expect(row.matrix_claimed).toBe(false);
+    expect(row.matrix_reset_at).not.toBeNull();
+  });
+
+  it("lets Synapse invite only matched pairs", async () => {
+    const may = (inviter: string, invitee: string, token = "internal") =>
+      app.inject({
+        method: "GET",
+        url: `/internal/may-invite?inviter=${encodeURIComponent(matrixUserId(inviter, "vindhu.test"))}&invitee=${encodeURIComponent(matrixUserId(invitee, "vindhu.test"))}`,
+        headers: { authorization: `Bearer ${token}` },
+      });
+    expect((await may(ahmed.id, aisha.id)).json().allowed).toBe(true);
+    expect((await may(ahmed.id, hassan.id)).json().allowed).toBe(false);
+    expect((await may(ahmed.id, aisha.id, "wrong")).statusCode).toBe(401);
+  });
+
+  it("blocking removes the match, ends its chat room and hides the profile", async () => {
+    await db.query(
+      "UPDATE matches SET room_id = '!hassan-aisha:vindhu.test' WHERE (user_a = $1 AND user_b = $2) OR (user_a = $2 AND user_b = $1)",
+      [hassan.id, aisha.id],
+    );
+    await call("POST", `/v1/blocks/${hassan.id}`, aisha.token);
+    expect(deletedRooms).toContain("!hassan-aisha:vindhu.test");
+    const m = await call("GET", "/v1/matches", aisha.token);
+    expect(m.body.matches.map((x: { profile: { id: string } }) => x.profile.id)).toEqual([ahmed.id]);
+    expect((await call("GET", `/v1/profiles/${aisha.id}`, hassan.token)).status).toBe(404);
+    expect((await call("POST", `/v1/interests/${aisha.id}`, hassan.token)).status).toBe(404);
+  });
+
+  it("accepts reports with evidence the reporter decrypted", async () => {
+    const r = await call("POST", "/v1/reports", aisha.token, {
+      userId: hassan.id,
+      reason: "harassment",
+      evidence: [{ sender: "@u_x:vindhu.test", body: "rude message", timestamp: 1 }],
+    });
+    expect(r.body.reported).toBe(true);
+  });
+
+  it("deletes the account", async () => {
+    expect((await call("DELETE", "/v1/me", hassan.token)).status).toBe(200);
+    expect((await call("GET", "/v1/me", hassan.token)).status).toBe(401);
+  });
+
+  it("treats an empty JSON body as {}", async () => {
+    const headers = { "content-type": "application/json", authorization: `Bearer ${aisha.token}` };
+    const url = `/v1/interests/${ahmed.id}/decline`;
+    // Reaches the handler (no pending interest -> 404) instead of failing in the JSON parser.
+    const res = await app.inject({ method: "POST", url, headers, payload: "" });
+    expect(res.statusCode).toBe(404);
+    const bad = await app.inject({ method: "POST", url, headers, payload: "{not json" });
+    expect(bad.statusCode).toBe(400);
+  });
+
+  it("requires auth", async () => {
+    expect((await call("GET", "/v1/discover")).status).toBe(401);
+  });
+});
+
+describe("public pages", () => {
+  it("serves the privacy policy and account deletion pages", async () => {
+    const privacy = await app.inject({ method: "GET", url: "/privacy" });
+    expect(privacy.statusCode).toBe(200);
+    expect(privacy.headers["content-type"]).toContain("text/html");
+    expect(privacy.body).toContain("cannot read your messages");
+    expect(privacy.body).toContain("privacy@vindhu.test");
+    const del = await app.inject({ method: "GET", url: "/delete-account" });
+    expect(del.statusCode).toBe(200);
+    expect(del.body).toContain("Delete account");
+  });
+});
+
+describe("email addresses", () => {
+  it("accepts plain addresses and lowercases them", () => {
+    expect(normalizeEmail("  Aisha.M+vindhu@Gmail.com ")).toBe("aisha.m+vindhu@gmail.com");
+    expect(normalizeEmail("someone@mail.example.com")).toBe("someone@mail.example.com");
+  });
+  it("rejects anything unusual", () => {
+    for (const bad of ["", "no-at-sign", "a@b", "a@b.c", '"quoted"@x.com', "a b@x.com", "a@x.com, b@y.com", "Name <a@x.com>", "a@x.com\r\nBcc: b@y.com", "a(comment)@x.com"]) {
+      expect(normalizeEmail(bad), bad).toBeNull();
+    }
+  });
+});
+
+describe("email sign-in", () => {
+  it("emails a code, signs in with it, and keeps the same account next time", async () => {
+    const sent: { to: string; subject: string; text: string; html?: string }[] = [];
+    const mailDb = pgliteDb(new PGlite());
+    await migrate(mailDb);
+    const mailApp = await buildApp({
+      db: mailDb,
+      config: { ...config, devOtp: false },
+      matrix: fakeMatrix,
+      mailer: { async send(to, subject, text, html) { sent.push({ to, subject, text, html }); } },
+    });
+    const post = async (url: string, payload: object) => {
+      const r = await mailApp.inject({ method: "POST", url, payload });
+      return { status: r.statusCode, body: r.json() };
+    };
+
+    const bad = await post("/v1/auth/email/request", { email: "not an email" });
+    expect(bad.status).toBe(400);
+    expect(bad.body.error).toBe("invalid_email");
+
+    const req = await post("/v1/auth/email/request", { email: "Mariyam@Example.com" });
+    expect(req.status).toBe(200);
+    expect(req.body.devCode).toBeUndefined();
+    expect(sent).toHaveLength(1);
+    expect(sent[0].to).toBe("mariyam@example.com");
+    const code = sent[0].subject.match(/\d{6}/)![0];
+    expect(sent[0].text).toContain(code);
+    expect(sent[0].html).toContain(code);
+    expect(sent[0].html).toContain("cid:logo@vindhu.date");
+
+    const wrong = await post("/v1/auth/email/verify", { email: "mariyam@example.com", code: code === "000000" ? "111111" : "000000" });
+    expect(wrong.status).toBe(401);
+
+    const ok = await post("/v1/auth/email/verify", { email: "MARIYAM@example.com", code });
+    expect(ok.status).toBe(200);
+    expect(ok.body.hasProfile).toBe(false);
+
+    const reused = await post("/v1/auth/email/verify", { email: "mariyam@example.com", code });
+    expect(reused.status).toBe(401);
+
+    // A new code at most every 30 seconds per address.
+    expect((await post("/v1/auth/email/request", { email: "mariyam@example.com" })).status).toBe(429);
+    await mailDb.query("UPDATE email_code_events SET at = at - interval '1 minute'");
+    expect((await post("/v1/auth/email/request", { email: "mariyam@example.com" })).status).toBe(200);
+    const again = await post("/v1/auth/email/verify", { email: "mariyam@example.com", code: sent[1].subject.match(/\d{6}/)![0] });
+    expect(again.body.userId).toBe(ok.body.userId);
+
+    await mailApp.close();
+    await mailDb.close();
+  });
+
+  it("returns the code to listed test emails instead of emailing it, and only to them", async () => {
+    const sent: string[] = [];
+    const mailDb = pgliteDb(new PGlite());
+    await migrate(mailDb);
+    const mailApp = await buildApp({
+      db: mailDb,
+      config: { ...config, devOtp: false, testEmails: ["tester-a@vindhu.test"] },
+      matrix: fakeMatrix,
+      mailer: { async send(to) { sent.push(to); } },
+    });
+    const post = async (url: string, payload: object) => {
+      const r = await mailApp.inject({ method: "POST", url, payload });
+      return { status: r.statusCode, body: r.json() };
+    };
+    const t = await post("/v1/auth/email/request", { email: "Tester-A@vindhu.test" });
+    expect(t.body.devCode).toMatch(/^\d{6}$/);
+    expect(sent).toHaveLength(0);
+    expect((await post("/v1/auth/email/verify", { email: "tester-a@vindhu.test", code: t.body.devCode })).status).toBe(200);
+
+    const other = await post("/v1/auth/email/request", { email: "someone@vindhu.test" });
+    expect(other.body.devCode).toBeUndefined();
+    expect(sent).toEqual(["someone@vindhu.test"]);
+    await mailApp.close();
+    await mailDb.close();
+  });
+
+  it("limits wrong guesses per code and per hour, even with parallel requests or new codes", async () => {
+    const codes: string[] = [];
+    const mailDb = pgliteDb(new PGlite());
+    await migrate(mailDb);
+    const mailApp = await buildApp({
+      db: mailDb,
+      config: { ...config, devOtp: false },
+      matrix: fakeMatrix,
+      mailer: { async send(_to, subject) { codes.push(subject.match(/\d{6}/)![0]); } },
+    });
+    const post = async (url: string, payload: object) => {
+      const r = await mailApp.inject({ method: "POST", url, payload, remoteAddress: `10.0.0.${Math.floor(Math.random() * 250)}` });
+      return { status: r.statusCode, body: r.json() };
+    };
+    const email = "zahir@example.com";
+    const wrong = (code: string) => (code === "000000" ? "111111" : "000000");
+    expect((await post("/v1/auth/email/request", { email })).status).toBe(200);
+    // Ten guesses at once: only five are counted against the code, the rest fail without checking.
+    const burst = await Promise.all(Array.from({ length: 10 }, () => post("/v1/auth/email/verify", { email, code: wrong(codes[0]) })));
+    expect(burst.every((r) => r.status === 401)).toBe(true);
+    const [row] = await mailDb.query<{ attempts: number }>("SELECT attempts FROM email_codes WHERE email = $1", [email]);
+    expect(row.attempts).toBe(5);
+    // The right code no longer works once the attempts are used up.
+    expect((await post("/v1/auth/email/verify", { email, code: codes[0] })).status).toBe(401);
+    // A new code doesn't reset the hourly count of wrong guesses.
+    await mailDb.query("UPDATE email_code_events SET at = at - interval '1 minute'");
+    expect((await post("/v1/auth/email/request", { email })).status).toBe(200);
+    for (let i = 0; i < 5; i++) await post("/v1/auth/email/verify", { email, code: wrong(codes[1]) });
+    const locked = await post("/v1/auth/email/verify", { email, code: codes[1] });
+    expect(locked.status).toBe(429);
+    await mailApp.close();
+    await mailDb.close();
+  });
+
+  it("tells people how long to wait, but stops telling someone who keeps retrying", async () => {
+    const mailDb = pgliteDb(new PGlite());
+    await migrate(mailDb);
+    const mailApp = await buildApp({ db: mailDb, config: { ...config, devOtp: false }, matrix: fakeMatrix, mailer: { async send() {} } });
+    const request = async () => {
+      const r = await mailApp.inject({ method: "POST", url: "/v1/auth/email/request", payload: { email: "hasty@example.com" }, remoteAddress: `10.2.0.${Math.floor(Math.random() * 250)}` });
+      return { status: r.statusCode, body: r.json() };
+    };
+    expect((await request()).status).toBe(200);
+    const early = await request();
+    expect(early.status).toBe(429);
+    expect(early.body.error).toBe("too_many_requests");
+    expect(early.body.retryAfter).toBeGreaterThan(0);
+    expect(early.body.retryAfter).toBeLessThanOrEqual(30);
+    // Three refusals with a time, then only "try later".
+    await request();
+    await request();
+    const silent = await request();
+    expect(silent.status).toBe(429);
+    expect(silent.body).toEqual({ error: "try_later" });
+    await mailApp.close();
+    await mailDb.close();
+  });
+
+  it("says when a code is used up or expired", async () => {
+    const codes: string[] = [];
+    const mailDb = pgliteDb(new PGlite());
+    await migrate(mailDb);
+    const mailApp = await buildApp({
+      db: mailDb,
+      config: { ...config, devOtp: false },
+      matrix: fakeMatrix,
+      mailer: { async send(_to, subject) { codes.push(subject.match(/\d{6}/)![0]); } },
+    });
+    const post = async (url: string, payload: object) => {
+      const r = await mailApp.inject({ method: "POST", url, payload, remoteAddress: `10.3.0.${Math.floor(Math.random() * 250)}` });
+      return { status: r.statusCode, body: r.json() };
+    };
+    const email = "typo@example.com";
+    await post("/v1/auth/email/request", { email });
+    const wrong = codes[0] === "000000" ? "111111" : "000000";
+    for (let i = 0; i < 5; i++) expect((await post("/v1/auth/email/verify", { email, code: wrong })).body.error).toBe("invalid_code");
+    expect((await post("/v1/auth/email/verify", { email, code: codes[0] })).body.error).toBe("code_used_up");
+    await mailDb.query("UPDATE email_codes SET expires_at = now() - interval '1 minute', attempts = 0");
+    expect((await post("/v1/auth/email/verify", { email, code: codes[0] })).body.error).toBe("code_expired");
+    await mailApp.close();
+    await mailDb.close();
+  });
+
+  it("caps codes per address per hour", async () => {
+    const mailDb = pgliteDb(new PGlite());
+    await migrate(mailDb);
+    const mailApp = await buildApp({ db: mailDb, config: { ...config, devOtp: false }, matrix: fakeMatrix, mailer: { async send() {} } });
+    const request = () =>
+      mailApp.inject({ method: "POST", url: "/v1/auth/email/request", payload: { email: "busy@example.com" }, remoteAddress: `10.1.0.${Math.floor(Math.random() * 250)}` });
+    for (let i = 0; i < 5; i++) {
+      expect((await request()).statusCode).toBe(200);
+      await mailDb.query("UPDATE email_code_events SET at = at - interval '1 minute'");
+    }
+    expect((await request()).statusCode).toBe(429);
+    await mailApp.close();
+    await mailDb.close();
+  });
+
+  it("reports a mail failure instead of pretending the code was sent", async () => {
+    const mailDb = pgliteDb(new PGlite());
+    await migrate(mailDb);
+    const mailApp = await buildApp({
+      db: mailDb,
+      config: { ...config, devOtp: false },
+      matrix: fakeMatrix,
+      mailer: { async send() { throw new Error("smtp down"); } },
+    });
+    const r = await mailApp.inject({ method: "POST", url: "/v1/auth/email/request", payload: { email: "a@example.com" } });
+    expect(r.statusCode).toBe(502);
+    expect(r.json().error).toBe("email_failed");
+    await mailApp.close();
+    await mailDb.close();
+  });
+});
+
+describe("optional profile fields, statuses and hidden names", () => {
+  // A fresh server per test: sign-ups are rate limited to 5 per 10 minutes per address.
+  let sharedApp: typeof app;
+  let ownDb: Db;
+  beforeEach(async () => {
+    sharedApp = app;
+    ownDb = pgliteDb(new PGlite());
+    await migrate(ownDb);
+    app = await buildApp({ db: ownDb, config, matrix: fakeMatrix, });
+  });
+  afterEach(async () => {
+    await app.close();
+    await ownDb.close();
+    app = sharedApp;
+  });
+  // Separate numbers from the "api flow" block so these tests don't change its discover counts.
+  const minimal = { displayName: "Zara", gender: "female", birthDate: "1999-05-05", maritalStatus: "never_married" };
+
+  it("accepts a profile with only name, gender, birth date and status", async () => {
+    const z = await signUp("7790001", minimal);
+    const me = await call("GET", "/v1/me", z.token);
+    expect(me.body.profile).toMatchObject({ atoll: "", island: "", job: "", education: "", heightCm: null, about: "", lookingFor: "marriage", nameHidden: false, art: null, artHue: null });
+  });
+
+  it("keeps the flower art someone picks, and rejects art that doesn't exist", async () => {
+    const z = await signUp("7790009", { ...minimal, art: 7 });
+    const viewer = await signUp("7790010", { ...minimal, displayName: "Ibrahim", gender: "male" });
+    expect((await call("GET", `/v1/profiles/${z.id}`, viewer.token)).body.art).toBe(7);
+    expect((await call("PUT", "/v1/me/profile", z.token, { ...minimal, art: 25 })).status).toBe(400);
+    await call("PUT", "/v1/me/profile", z.token, { ...minimal, art: 24 });
+    expect((await call("GET", `/v1/profiles/${z.id}`, viewer.token)).body.art).toBe(24);
+    await call("PUT", "/v1/me/profile", z.token, { ...minimal, art: 7, artHue: 135 });
+    expect((await call("GET", `/v1/profiles/${z.id}`, viewer.token)).body).toMatchObject({ art: 7, artHue: 135 });
+    expect((await call("PUT", "/v1/me/profile", z.token, { ...minimal, artHue: 360 })).status).toBe(400);
+    await call("PUT", "/v1/me/profile", z.token, { ...minimal, art: null });
+    expect((await call("GET", "/v1/me", z.token)).body.profile.art).toBeNull();
+  });
+
+  it("keeps optional details and interests, and only known answers", async () => {
+    const z = await signUp("7790030", minimal);
+    const viewer = await signUp("7790031", { ...minimal, displayName: "Ibrahim", gender: "male" });
+    expect((await call("GET", "/v1/me", z.token)).body.profile).toMatchObject({ details: {}, interests: [] });
+    const details = { smoking: "no", wantsChildren: "yes", moveIsland: "maybe" };
+    await call("PUT", "/v1/me/profile", z.token, { ...minimal, details, interests: ["diving", "reading", "diving"] });
+    expect((await call("GET", `/v1/profiles/${z.id}`, viewer.token)).body).toMatchObject({ details, interests: ["diving", "reading"] });
+    // Saving without them (the sign-up form, an older app) keeps them.
+    await call("PUT", "/v1/me/profile", z.token, { ...minimal, about: "Hi" });
+    expect((await call("GET", "/v1/me", z.token)).body.profile).toMatchObject({ details, interests: ["diving", "reading"] });
+    for (const bad of [
+      { details: { alcohol: "no" } },
+      { details: { smoking: "often" } },
+      { interests: ["astrology"] },
+      { interests: ["fishing", "diving", "reading", "cooking", "travel", "music"] },
+    ]) expect((await call("PUT", "/v1/me/profile", z.token, { ...minimal, ...bad })).status).toBe(400);
+    await call("PUT", "/v1/me/profile", z.token, { ...minimal, details: {}, interests: [] });
+    expect((await call("GET", "/v1/me", z.token)).body.profile).toMatchObject({ details: {}, interests: [] });
+  });
+
+  it("lets someone withdraw an unanswered interest", async () => {
+    const her = await signUp("7790020", minimal);
+    const him = await signUp("7790021", { ...minimal, displayName: "Ibrahim", gender: "male" });
+    expect((await call("POST", `/v1/interests/${her.id}`, him.token)).body.status).toBe("sent");
+    expect((await call("DELETE", `/v1/interests/${her.id}`, him.token)).status).toBe(200);
+    expect((await call("GET", "/v1/interests?box=received", her.token)).body.interests).toHaveLength(0);
+    expect((await call("DELETE", `/v1/interests/${her.id}`, him.token)).status).toBe(404);
+  });
+
+  it("keeps birth dates exactly as saved", async () => {
+    const z = await signUp("7790022", minimal);
+    const first = (await call("GET", "/v1/me", z.token)).body.profile.birthDate;
+    for (let i = 0; i < 3; i++) await call("PUT", "/v1/me/profile", z.token, { ...minimal, birthDate: first });
+    expect((await call("GET", "/v1/me", z.token)).body.profile.birthDate).toBe(first);
+  });
+
+  it("allows 'married' and wife options for men, but not wife options for women", async () => {
+    const man = await signUp("7790002", { ...minimal, displayName: "Ali", gender: "male", maritalStatus: "married", lookingFor: "second_wife" });
+    const me = await call("GET", "/v1/me", man.token);
+    expect(me.body.profile).toMatchObject({ maritalStatus: "married", lookingFor: "second_wife" });
+
+    const r = await call("POST", "/v1/auth/email/request", undefined, { email: "her@test.vindhu" });
+    const v = await call("POST", "/v1/auth/email/verify", undefined, { email: "her@test.vindhu", code: r.body.devCode });
+    const bad = await call("PUT", "/v1/me/profile", v.body.token, { ...minimal, lookingFor: "third_wife" });
+    expect(bad.status).toBe(400);
+  });
+
+  it("never sends the birth date to other people", async () => {
+    const a = await signUp("7790004", { ...minimal, displayName: "Nisha" });
+    const b = await signUp("7790005", { ...minimal, displayName: "Imran", gender: "male" });
+    const seen = await call("GET", `/v1/profiles/${a.id}`, b.token);
+    expect(seen.body.birthDate).toBeUndefined();
+    expect(seen.body.age).toBeGreaterThanOrEqual(18);
+  });
+
+  it("shows hidden names as Anonymous until both people share them in a match", async () => {
+    const she = await signUp("7790006", { ...minimal, displayName: "Mariyam", nameHidden: true });
+    const he = await signUp("7790007", { ...minimal, displayName: "Yoosuf", gender: "male", nameHidden: true });
+
+    const browsing = await call("GET", "/v1/discover", he.token);
+    const card = browsing.body.profiles.find((x: { id: string }) => x.id === she.id);
+    expect(card).toMatchObject({ displayName: "Anonymous", nameHidden: true });
+
+    await call("POST", `/v1/interests/${she.id}`, he.token);
+    const accept = await call("POST", `/v1/interests/${he.id}/accept`, she.token);
+    const matchId = accept.body.matchId as string;
+
+    // She shares first: he still sees "Anonymous" because he hasn't shared his.
+    expect((await call("POST", `/v1/matches/${matchId}/share-name`, she.token)).status).toBe(200);
+    let his = await call("GET", "/v1/matches", he.token);
+    expect(his.body.matches[0]).toMatchObject({ nameSharedByThem: true, nameSharedByMe: false });
+    expect(his.body.matches[0].profile.displayName).toBe("Anonymous");
+    expect((await call("GET", `/v1/profiles/${she.id}`, he.token)).body.displayName).toBe("Anonymous");
+
+    // He shares too: both names are now visible to each other.
+    await call("POST", `/v1/matches/${matchId}/share-name`, he.token);
+    his = await call("GET", "/v1/matches", he.token);
+    expect(his.body.matches[0].profile.displayName).toBe("Mariyam");
+    const hers = await call("GET", "/v1/matches", she.token);
+    expect(hers.body.matches[0].profile.displayName).toBe("Yoosuf");
+    expect((await call("GET", `/v1/profiles/${she.id}`, he.token)).body.displayName).toBe("Mariyam");
+
+    // The owner always sees their own name.
+    expect((await call("GET", "/v1/me", she.token)).body.profile.displayName).toBe("Mariyam");
+  });
+
+  it("lets a public-named match see a hidden name as soon as it is shared", async () => {
+    const hidden = await signUp("7790008", { ...minimal, displayName: "Shifa", nameHidden: true });
+    const open = await signUp("7790009", { ...minimal, displayName: "Hamid", gender: "male" });
+    await call("POST", `/v1/interests/${hidden.id}`, open.token);
+    const { body } = await call("POST", `/v1/interests/${open.id}/accept`, hidden.token);
+    await call("POST", `/v1/matches/${body.matchId}/share-name`, hidden.token);
+    const m = await call("GET", "/v1/matches", open.token);
+    expect(m.body.matches[0].profile.displayName).toBe("Shifa");
+  });
+
+  it("refuses to share a name into someone else's match", async () => {
+    const x = await signUp("7790010", { ...minimal, displayName: "X" });
+    const r = await call("POST", "/v1/matches/00000000-0000-4000-8000-000000000000/share-name", x.token);
+    expect(r.status).toBe(404);
+  });
+});
+
+describe("app-store review login", () => {
+  it("accepts the fixed review code without sending email, and only for the review address", async () => {
+    const sent: string[] = [];
+    const reviewDb = pgliteDb(new PGlite());
+    await migrate(reviewDb);
+    const reviewApp = await buildApp({
+      db: reviewDb,
+      config: { ...config, devOtp: false, reviewEmail: "review@vindhu.test", reviewCode: "246810" },
+      matrix: fakeMatrix,
+      mailer: { async send(to) { sent.push(to); } },
+    });
+    const post = async (url: string, payload: object) => {
+      const r = await reviewApp.inject({ method: "POST", url, payload });
+      return { status: r.statusCode, body: r.json() };
+    };
+    expect((await post("/v1/auth/email/request", { email: "Review@Vindhu.test" })).status).toBe(200);
+    expect(sent).toEqual([]);
+    const ok = await post("/v1/auth/email/verify", { email: "review@vindhu.test", code: "246810" });
+    expect(ok.status).toBe(200);
+
+    // Anyone else still gets a random emailed code; the review code doesn't work for them.
+    await post("/v1/auth/email/request", { email: "someone@example.com" });
+    expect(sent).toEqual(["someone@example.com"]);
+    const other = await post("/v1/auth/email/verify", { email: "someone@example.com", code: "246810" });
+    expect(other.status).toBe(401);
+
+    await reviewApp.close();
+    await reviewDb.close();
+  });
+});
+
+describe("audit fixes", () => {
+  // A fresh server per test, like the block above, so sign-up rate limits don't carry over.
+  let sharedApp: typeof app;
+  let ownDb: Db;
+  beforeEach(async () => {
+    sharedApp = app;
+    ownDb = pgliteDb(new PGlite());
+    await migrate(ownDb);
+    app = await buildApp({ db: ownDb, config, matrix: fakeMatrix });
+  });
+  afterEach(async () => {
+    await app.close();
+    await ownDb.close();
+    app = sharedApp;
+  });
+  const person = (displayName: string, gender: "male" | "female") => ({ ...base, displayName, gender, birthDate: "1995-01-01" });
+
+  it("ignores X-Forwarded-For addresses the client wrote itself", async () => {
+    const statuses: number[] = [];
+    for (let i = 0; i < 6; i++) {
+      const res = await app.inject({
+        method: "POST",
+        url: "/v1/auth/email/request",
+        headers: { "x-forwarded-for": `198.51.100.${i}, 203.0.113.7` },
+        payload: { email: `spoof${i}@test.vindhu` },
+      });
+      statuses.push(res.statusCode);
+    }
+    expect(statuses).toEqual([200, 200, 200, 200, 200, 429]);
+  });
+
+  it("pages through Discover without repeats or gaps", async () => {
+    const man = await signUp("pager", person("Pager", "male"));
+    const women = [await signUp("w1", person("W1", "female")), await signUp("w2", person("W2", "female")), await signUp("w3", person("W3", "female"))];
+    const first = await call("GET", "/v1/discover?limit=2", man.token);
+    expect(first.body.profiles).toHaveLength(2);
+    expect(first.body.nextCursor).toEqual(expect.any(String));
+    const second = await call("GET", `/v1/discover?limit=2&cursor=${encodeURIComponent(first.body.nextCursor)}`, man.token);
+    expect(second.body.profiles).toHaveLength(1);
+    expect(second.body.nextCursor).toBeNull();
+    const seen = [...first.body.profiles, ...second.body.profiles].map((p: { id: string }) => p.id).sort();
+    expect(seen).toEqual(women.map((w) => w.id).sort());
+    expect((await call("GET", "/v1/discover?cursor=nonsense", man.token)).status).toBe(400);
+  });
+
+  it("hides banned people from interests and favourites, and won't match them", async () => {
+    const him = await signUp("him", person("Him", "male"));
+    const her = await signUp("her", person("Her", "female"));
+    await call("POST", `/v1/interests/${him.id}`, her.token);
+    await call("PUT", `/v1/favorites/${her.id}`, him.token);
+    await ownDb.query("UPDATE users SET banned = true WHERE id = $1", [her.id]);
+    expect((await call("GET", "/v1/interests?box=received", him.token)).body.interests).toHaveLength(0);
+    expect((await call("GET", "/v1/favorites", him.token)).body.profiles).toHaveLength(0);
+    expect((await call("POST", `/v1/interests/${her.id}/accept`, him.token)).status).toBe(404);
+  });
+
+  it("answers 404 to a report about an account that no longer exists", async () => {
+    const me = await signUp("reporter", person("Reporter", "female"));
+    const r = await call("POST", "/v1/reports", me.token, { userId: "00000000-0000-4000-8000-000000000000", reason: "other" });
+    expect(r.status).toBe(404);
+  });
+});

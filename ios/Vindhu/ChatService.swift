@@ -1,0 +1,1163 @@
+import Foundation
+import Security
+import os
+import MatrixRustSDK
+
+/// One chat per match. Messages are end-to-end encrypted by the Matrix SDK on this device.
+protocol ChatService: AnyObject {
+    func messages(for match: Match) -> AsyncThrowingStream<[ChatMessage], Error>
+    func send(_ text: String, to match: Match) async throws
+    /// Sends a photo, encrypted like a message. Returns once it's uploaded (it shows as "Sending…" until then).
+    func sendPhoto(_ photo: PreparedPhoto, to match: Match) async throws
+    /// A chat photo, or its thumbnail, decrypted on this phone.
+    func photoData(_ photo: ChatPhoto, thumbnail: Bool) async throws -> Data
+    /// Try a message that failed to send (see `ChatMessage.failed`) again.
+    func retrySend(_ messageId: String, in match: Match) async throws
+    /// Accept the match's new security key (after checking with them) and resend held messages.
+    func trustNewIdentity(of match: Match) async throws
+    /// Take over the chat account from a previous phone. Needs a fresh sign-in.
+    func moveChatsToThisPhone() async throws
+    func signOut() async
+
+    /// Whether the match has opened chat at least once. Before that their phone has no keys, so a
+    /// message sent now could never be decrypted by them; the chat screen holds the composer.
+    func matchHasChat(_ match: Match) async -> Bool
+
+    // MARK: Emoji verification (see Verification.swift)
+    var verification: VerificationCenter { get }
+    func isVerified(_ match: Match) async -> Bool
+    func startVerification(with match: Match) async
+    func acceptVerification() async
+    /// The user's answer to "do these emoji match?".
+    func answerEmoji(match: Bool) async
+    func cancelVerification() async
+
+    // MARK: Chat backup (see Backup.swift)
+    var backup: BackupCenter { get }
+    func recoveryKey() async -> String?
+    /// Unlocks the backup on this phone: old chats become readable and this phone is trusted again.
+    func restoreBackup(_ recoveryKey: String) async throws
+    /// No recovery key: start over with a new security key and a new backup. Old chats stay unreadable.
+    func startFresh() async throws
+}
+
+extension ChatService {
+    /// Close a finished, cancelled or failed verification card.
+    func dismissVerification() { verification.set(.idle) }
+
+    /// The offer to save a new recovery key was answered.
+    func recoveryKeySaveHandled() { backup.offerToSave(nil) }
+}
+
+enum ChatSetupError: FriendlyError {
+    /// Chats are set up on another phone; the user must choose to move them here.
+    case onAnotherPhone
+    /// Moving chats needs a recent sign-in.
+    case freshSignInRequired
+    /// The API asked us to slow down.
+    case rateLimited
+    case couldNotSecureAccount(Int)
+    /// The chat server the API pointed at isn't Vindhu's own.
+    case wrongServer
+    /// Chat isn't set up on this phone yet, and the caller doesn't set it up (only opening a chat does).
+    case notSetUp
+
+    var errorDescription: String? {
+        switch self {
+        case .onAnotherPhone: "Your chats are set up on another phone."
+        case .freshSignInRequired: "Sign in again with your email, then try again."
+        case .rateLimited: "Too many tries. Please wait a few minutes and try again."
+        case .couldNotSecureAccount: "Couldn't set up chat on this phone. Try again."
+        case .wrongServer: "Couldn't connect to Vindhu's chat server safely."
+        case .notSetUp: "Chat isn't set up on this phone yet."
+        }
+    }
+}
+
+enum ChatRoomError: FriendlyError {
+    /// They unmatched or blocked, and the server removed the room.
+    case ended
+    /// The room isn't a private, encrypted chat between just the two of you, so it isn't used.
+    case untrusted
+    /// The room didn't show up in time.
+    case notReady
+
+    var errorDescription: String? {
+        switch self {
+        case .ended: "This chat has ended."
+        case .untrusted: "Something is wrong with this chat, so Vindhu won't use it. Please report it."
+        case .notReady: "This chat isn't ready yet. Try again in a moment."
+        }
+    }
+}
+
+final class DemoChatService: ChatService {
+    private var conversations = DemoData.conversations
+    private var continuations: [String: AsyncThrowingStream<[ChatMessage], Error>.Continuation] = [:]
+
+    func messages(for match: Match) -> AsyncThrowingStream<[ChatMessage], Error> {
+        AsyncThrowingStream { c in
+            continuations[match.id] = c
+            c.yield(conversations[match.id] ?? [])
+        }
+    }
+
+    func send(_ text: String, to match: Match) async throws {
+        let msg = ChatMessage(id: UUID().uuidString, body: text, isOwn: true, timestamp: .now)
+        conversations[match.id, default: []].append(msg)
+        continuations[match.id]?.yield(conversations[match.id] ?? [])
+    }
+
+    private var demoPhotos: [String: Data] = [:]
+
+    func sendPhoto(_ photo: PreparedPhoto, to match: Match) async throws {
+        let key = "demo-\(UUID().uuidString)"
+        demoPhotos[key] = photo.jpeg
+        demoPhotos["\(key)-thumb"] = photo.thumb
+        let msg = ChatMessage(
+            id: key, body: "Photo", isOwn: true, timestamp: .now, pending: true,
+            photo: ChatPhoto(source: key, thumbnail: "\(key)-thumb", width: photo.width, height: photo.height)
+        )
+        conversations[match.id, default: []].append(msg)
+        continuations[match.id]?.yield(conversations[match.id] ?? [])
+        try? await Task.sleep(for: .milliseconds(700))
+        if let i = conversations[match.id]?.firstIndex(where: { $0.id == key }) {
+            conversations[match.id]?[i].pending = false
+            continuations[match.id]?.yield(conversations[match.id] ?? [])
+        }
+    }
+
+    func photoData(_ photo: ChatPhoto, thumbnail: Bool) async throws -> Data {
+        guard let data = demoPhotos[thumbnail ? photo.thumbnail ?? photo.source : photo.source] else { throw PhotoError.unreadable }
+        return data
+    }
+
+    func retrySend(_ messageId: String, in match: Match) async throws {
+        guard let i = conversations[match.id]?.firstIndex(where: { $0.id == messageId }) else { return }
+        conversations[match.id]?[i].failed = false
+        continuations[match.id]?.yield(conversations[match.id] ?? [])
+    }
+
+    func trustNewIdentity(of match: Match) async throws {}
+    func moveChatsToThisPhone() async throws {}
+    func signOut() async {}
+    func matchHasChat(_ match: Match) async -> Bool { true }
+
+    // Demo verification plays the whole flow locally so it can be shown and screenshotted.
+    let verification = VerificationCenter()
+    private var verifiedIds: Set<String> = []
+    private var current: Match?
+
+    func isVerified(_ match: Match) async -> Bool { verifiedIds.contains(match.id) }
+
+    func startVerification(with match: Match) async {
+        current = match
+        let name = match.profile.displayName
+        verification.set(.requesting(name: name))
+        try? await Task.sleep(for: .milliseconds(1200))
+        verification.set(.starting(name: name))
+        try? await Task.sleep(for: .milliseconds(600))
+        verification.set(.compare(name: name, emoji: demoVerificationEmoji))
+    }
+
+    func acceptVerification() async {}
+
+    func answerEmoji(match: Bool) async {
+        guard let m = current else { return }
+        let name = m.profile.displayName
+        guard match else {
+            verification.set(.cancelled(name: name, mismatch: true))
+            return
+        }
+        verification.set(.waitingForThem(name: name))
+        try? await Task.sleep(for: .milliseconds(900))
+        verifiedIds.insert(m.id)
+        verification.set(.verified(name: name))
+    }
+
+    func cancelVerification() async { verification.set(.idle) }
+
+    let backup = BackupCenter(status: .on)
+    func recoveryKey() async -> String? { demoRecoveryKey }
+    func restoreBackup(_ recoveryKey: String) async throws {}
+    func startFresh() async throws {}
+}
+
+final class MatrixChatService: ChatService, @unchecked Sendable {
+    private let api: APIClient
+    private var client: Client?
+    private var syncService: SyncService?
+    // Per-match state below is written from several tasks: only touch it inside `clientLock`.
+    private var timelines: [String: Timeline] = [:]
+    private var listenerHandles: [String: TaskHandle] = [:]
+    private var roomInfoHandles: [String: TaskHandle] = [:]
+    /// Per open chat: knows which failed or held messages can be retried.
+    private var collectors: [String: TimelineCollector] = [:]
+    /// Rooms created and recorded this session, by match id: the caller's `Match` may still say nil.
+    private var roomIds: [String: String] = [:]
+    /// Set when the API session expired: sync stops, but the chat account stays on this phone.
+    private var paused = false
+
+    // MARK: Asking the API for chat credentials
+    // Every request counts against a small hourly limit, so a phone whose chats live on another
+    // phone remembers that and asks nothing more until the user taps "Move here".
+    private var chatsElsewhere = false
+    private var rateLimitedUntil = Date.distantPast
+    private var signedInMatrixUser: String?
+    /// A client being set up; other callers wait for it instead of asking the API again.
+    private var clientTask: Task<Client, Error>?
+    /// Serialises `getClient`. A cold chat screen calls several chat methods at once (its `.task`
+    /// blocks: messages, isVerified, matchHasChat, startVerification…), and those run off the main
+    /// actor, so without this each could pass the `client`/`clientTask` nil checks together and build
+    /// its own `Client` + `SyncService`. The extra clients share this phone's one device and each keep
+    /// their own sync running, so they split the to-device inbox between them: room keys and
+    /// verification events get consumed by a client that isn't the one on screen, and chats sit on
+    /// "Waiting for this message's key…". It also multiplies every request (tripping rate limits).
+    /// Scoped locking only, never held across an `await`.
+    private let clientLock = OSAllocatedUnfairLock()
+
+    // MARK: Keeping sync alive
+    private var syncStateHandle: TaskHandle?
+    private var sendQueueHandle: TaskHandle?
+    private var restartTask: Task<Void, Never>?
+    private var restartPending = false
+    private var restartDelay: Double = 2
+
+    // MARK: Emoji verification state
+    let verification = VerificationCenter()
+    private var verifier: SessionVerificationController?
+    private lazy var verificationDelegate = VerificationDelegate(owner: self)
+    fileprivate var verifyingName = ""
+    fileprivate var weStarted = false
+    fileprivate var saidMismatch = false
+
+    // MARK: Chat backup state
+    let backup = BackupCenter()
+    private static let recoveryKeyName = "matrix_recovery_key"
+
+    func recoveryKey() async -> String? { Keychain.get(Self.recoveryKeyName) }
+
+    init(api: APIClient) {
+        self.api = api
+        // When the connection comes back, restart sync (it may have given up) and resend queued messages.
+        NetworkMonitor.shared.onChange { [weak self] online in
+            guard online, let self else { return }
+            self.restartDelay = 1
+            self.scheduleSyncRestart()
+        }
+    }
+
+    private func watchSync(client c: Client, sync: SyncService) {
+        syncStateHandle?.cancel()
+        syncStateHandle = sync.state(listener: SyncStateWatcher { [weak self] state in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                switch state {
+                case .running: self.restartDelay = 2
+                case .error, .offline: self.scheduleSyncRestart()
+                default: break
+                }
+            }
+        })
+        // A send that fails (e.g. offline) pauses that room's queue; it's switched back on with the sync restart.
+        sendQueueHandle?.cancel()
+        sendQueueHandle = c.subscribeToSendQueueStatus(listener: SendQueueWatcher { [weak self] in
+            DispatchQueue.main.async { self?.scheduleSyncRestart() }
+        })
+    }
+
+    /// Restarts sync once the phone is online, backing off while it keeps failing. Call on the main thread.
+    private func scheduleSyncRestart() {
+        guard !restartPending else { return }
+        restartPending = true
+        restartTask = Task { @MainActor [weak self] in
+            await NetworkMonitor.shared.waitUntilOnline()
+            guard let self else { return }
+            try? await Task.sleep(for: .seconds(self.restartDelay))
+            self.restartDelay = min(self.restartDelay * 2, 60)
+            self.restartPending = false
+            guard !Task.isCancelled, !self.paused, let sync = self.syncService, let c = self.client else { return }
+            await sync.stop()
+            await sync.start()
+            await c.enableAllSendQueues(enable: true)
+        }
+    }
+
+    private func getVerifier() async throws -> SessionVerificationController {
+        if let verifier { return verifier }
+        let v = try await getClient().getSessionVerificationController()
+        v.setDelegate(delegate: verificationDelegate)
+        verifier = v
+        return v
+    }
+
+    fileprivate func startSasIfWeAsked() {
+        guard weStarted else { return }
+        Task {
+            do { try await getVerifier().startSasVerification() } catch { verification.set(.failed(name: verifyingName)) }
+        }
+    }
+
+    // Neither check sets chat up: without a chat account on this phone they answer from what's known.
+    func isVerified(_ match: Match) async -> Bool {
+        guard let c = try? await getClient(provision: false),
+              let identity = try? await c.encryption().userIdentity(userId: match.matrixUserId, fallbackToServer: true)
+        else { return false }
+        return identity.isVerified()
+    }
+
+    /// A cross-signing identity is created the first time someone opens chat.
+    func matchHasChat(_ match: Match) async -> Bool {
+        guard let c = try? await getClient(provision: false) else { return true }
+        do {
+            return try await c.encryption().userIdentity(userId: match.matrixUserId, fallbackToServer: true) != nil
+        } catch {
+            return true
+        }
+    }
+
+    /// Chat accounts are all called "Vindhu member"; the match list has the real (or "Anonymous") name.
+    /// Nil when the user isn't one of my matches (or the list couldn't be loaded).
+    fileprivate func matchName(forMatrixUser userId: String) async -> String? {
+        (try? await api.matches())?.first { $0.matrixUserId == userId }?.profile.displayName
+    }
+
+    /// My own chat account, if chat is running.
+    fileprivate var ownUserId: String? { try? client?.userId() }
+
+    func startVerification(with match: Match) async {
+        weStarted = true
+        saidMismatch = false
+        verifyingName = match.profile.displayName
+        verification.set(.requesting(name: verifyingName))
+        do {
+            try await getVerifier().requestUserVerification(userId: match.matrixUserId)
+        } catch {
+            verification.set(.failed(name: verifyingName))
+        }
+    }
+
+    func acceptVerification() async {
+        guard case .incoming(let userId, let name, let flowId, _) = verification.state else { return }
+        verification.set(.starting(name: name))
+        do {
+            let v = try await getVerifier()
+            try await v.acknowledgeVerificationRequest(senderId: userId, flowId: flowId)
+            try await v.acceptVerificationRequest()
+        } catch {
+            verification.set(.failed(name: name))
+        }
+    }
+
+    func answerEmoji(match: Bool) async {
+        do {
+            if match {
+                verification.set(.waitingForThem(name: verifyingName))
+                try await getVerifier().approveVerification()
+            } else {
+                saidMismatch = true
+                verification.set(.cancelled(name: verifyingName, mismatch: true))
+                try await getVerifier().declineVerification()
+            }
+        } catch {
+            if match { verification.set(.failed(name: verifyingName)) }
+        }
+    }
+
+    func cancelVerification() async {
+        verification.set(.idle)
+        try? await getVerifier().cancelVerification()
+    }
+
+    private var dataDir: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("matrix", isDirectory: true)
+    }
+
+    private var cacheDir: URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("matrix", isDirectory: true)
+    }
+
+    private func makeBuilder(homeserver: String) throws -> ClientBuilder {
+        try FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+        let store = SqliteStoreBuilder(dataPath: dataDir.path, cachePath: cacheDir.path)
+            .passphrase(passphrase: Keychain.matrixStorePassphrase())
+        return ClientBuilder()
+            .homeserverUrl(url: homeserver)
+            .sqliteStore(config: store)
+            .slidingSyncVersionBuilder(versionBuilder: .native)
+            .autoEnableCrossSigning(autoEnableCrossSigning: true)
+            // Message keys only go to devices their owner has cross-signed, so a device added
+            // behind someone's back (e.g. through a server-side password reset) gets nothing,
+            // and a changed identity stops sending until the user accepts it.
+            .roomKeyRecipientStrategy(strategy: .identityBasedStrategy)
+    }
+
+    /// The chat server must be Vindhu's own (same host as the API, over HTTPS). Otherwise a tampered
+    /// API response or stored session could send the chat password and keys somewhere else.
+    private func checkHomeserver(_ url: String) throws {
+        guard let hs = URLComponents(string: url), let host = hs.host,
+              let apiHost = URLComponents(url: api.baseURL, resolvingAgainstBaseURL: false)?.host,
+              host == apiHost
+        else { throw ChatSetupError.wrongServer }
+        var ok = hs.scheme == "https"
+        #if DEBUG
+        if hs.scheme == "http" && (host == "localhost" || host == "10.0.2.2") { ok = true }
+        #endif
+        guard ok else { throw ChatSetupError.wrongServer }
+    }
+
+    static func savedSession() -> StoredMatrixSession? {
+        guard let json = Keychain.get("matrix_session") else { return nil }
+        return try? JSONDecoder().decode(StoredMatrixSession.self, from: Data(json.utf8))
+    }
+
+    /// The chat client, restored from this phone's saved session or, with `provision`, set up with
+    /// one-time credentials from the API. `reset` moves the chat account here from another phone.
+    /// What `getClient` decides to do while holding the lock; the actual awaiting happens after,
+    /// so the lock is never held across a suspension.
+    private enum ClientStep {
+        case reuse(Client)
+        case wait(Task<Client, Error>)
+        case build(Task<Client, Error>)
+        case fail(ChatSetupError)
+    }
+
+    private func getClient(provision: Bool = true, reset: Bool = false) async throws -> Client {
+        let step: ClientStep = clientLock.withLockUnchecked {
+            if let client { return .reuse(client) }
+            if let clientTask { return .wait(clientTask) }
+            if Self.savedSession() == nil {
+                // Known already: don't spend another request on the same answer.
+                if !provision { return .fail(.notSetUp) }
+                if chatsElsewhere && !reset { return .fail(.onAnotherPhone) }
+                if Date() < rateLimitedUntil { return .fail(.rateLimited) }
+            }
+            let task = Task { try await self.makeClient(reset: reset) }
+            clientTask = task
+            return .build(task)
+        }
+        switch step {
+        case .reuse(let client):
+            if paused, let syncService {
+                paused = false
+                await syncService.start()
+            }
+            return client
+        case .wait(let task):
+            return try await task.value
+        case .fail(let error):
+            throw error
+        case .build(let task):
+            do {
+                let c = try await task.value
+                clearClientTask(task)
+                return c
+            } catch {
+                clearClientTask(task)
+                throw error
+            }
+        }
+    }
+
+    /// Drops the finished setup task so the next `getClient` reuses `client` (set by `makeClient`)
+    /// or, after a failure, starts a fresh attempt.
+    private func clearClientTask(_ task: Task<Client, Error>) {
+        clientLock.withLockUnchecked {
+            if clientTask == task { clientTask = nil }
+        }
+    }
+
+    private func makeClient(reset: Bool) async throws -> Client {
+        let c: Client
+        if let saved = Self.savedSession() {
+            try checkHomeserver(saved.homeserverUrl)
+            c = try await makeBuilder(homeserver: saved.homeserverUrl).build()
+            try await c.restoreSession(session: Session(
+                accessToken: saved.accessToken,
+                refreshToken: saved.refreshToken,
+                userId: saved.userId,
+                deviceId: saved.deviceId,
+                homeserverUrl: saved.homeserverUrl,
+                oauthData: nil,
+                slidingSyncVersion: .native
+            ))
+        } else {
+            let creds: MatrixCredentials
+            do {
+                creds = try await api.matrixCredentials(reset: reset)
+            } catch let e as APIError where e.code == "chat_already_set_up" {
+                chatsElsewhere = true
+                throw ChatSetupError.onAnotherPhone
+            } catch let e as APIError where e.code == "fresh_sign_in_required" {
+                throw ChatSetupError.freshSignInRequired
+            } catch let e as APIError where e.status == 429 {
+                rateLimitedUntil = Date().addingTimeInterval(5 * 60)
+                throw ChatSetupError.rateLimited
+            }
+            try checkHomeserver(creds.homeserverUrl)
+            c = try await makeBuilder(homeserver: creds.homeserverUrl).build()
+            try await c.login(username: creds.username, password: creds.password, initialDeviceName: "Vindhu iOS", deviceId: nil)
+            let s = try c.session()
+            // Replace the API's one-time password with one only this phone knows, before keeping
+            // the session. If that fails, sign out so the next attempt starts clean.
+            let devicePassword = Self.randomPassword()
+            do {
+                try checkHomeserver(s.homeserverUrl)
+                try await changePassword(homeserver: s.homeserverUrl, accessToken: s.accessToken, userId: s.userId,
+                                         current: creds.password, new: devicePassword)
+                Keychain.set("matrix_device_password", devicePassword)
+                try await api.matrixClaimed()
+            } catch {
+                try? await c.logout()
+                try? FileManager.default.removeItem(at: dataDir)
+                try? FileManager.default.removeItem(at: cacheDir)
+                throw error
+            }
+            let stored = StoredMatrixSession(accessToken: s.accessToken, refreshToken: s.refreshToken, userId: s.userId,
+                                             deviceId: s.deviceId, homeserverUrl: s.homeserverUrl)
+            Keychain.set("matrix_session", String(data: try JSONEncoder().encode(stored), encoding: .utf8))
+            chatsElsewhere = false
+        }
+        // Offline mode: when requests fail for lack of a connection, sync waits for the server to come
+        // back instead of stopping. watchSync restarts it as well if it still ends up stuck.
+        let sync = try await c.syncService().withOfflineMode().finish()
+        watchSync(client: c, sync: sync)
+        await sync.start()
+        clientLock.withLockUnchecked {
+            client = c
+            syncService = sync
+        }
+        // Listen for verification requests from matches as soon as chat is running.
+        Task { _ = try? await getVerifier() }
+        Task { await ensureBackup(c.encryption()) }
+        return c
+    }
+
+    /// Turns the backup on for a new account, or unlocks it on a phone that joined an existing one.
+    private func ensureBackup(_ enc: Encryption, attempt: Int = 0) async {
+        try? await enc.waitForE2eeInitializationTasks()
+        switch enc.recoveryState() {
+        case .enabled:
+            backup.set(.on)
+        case .disabled:
+            await createBackup(enc)
+        case .incomplete:
+            // After moving chats, this phone still has the key it saved before.
+            var restored = false
+            if let saved = Keychain.get(Self.recoveryKeyName) {
+                do {
+                    try await enc.recover(recoveryKey: saved)
+                    restored = true
+                } catch {}
+            }
+            backup.set(restored ? .on : .needsKey)
+        case .unknown:
+            guard attempt < 10 else { return }
+            try? await Task.sleep(for: .seconds(2))
+            await ensureBackup(enc, attempt: attempt + 1)
+        }
+    }
+
+    private func createBackup(_ enc: Encryption) async {
+        backup.set(.settingUp)
+        do {
+            let key = try await enc.enableRecovery(waitForBackupsToUpload: false, key: nil,
+                                                   progressListener: IgnoreRecoveryProgress())
+            Keychain.set(Self.recoveryKeyName, key)
+            backup.offerToSave(key)
+            backup.set(.on)
+        } catch {
+            backup.set(.failed("Couldn't turn on chat backup. It'll try again next time."))
+        }
+    }
+
+    func restoreBackup(_ recoveryKey: String) async throws {
+        let key = recoveryKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let c = try await getClient()
+        do {
+            try await c.encryption().recover(recoveryKey: key)
+        } catch {
+            // Offline, the key can't be checked: show the real error, not "wrong key".
+            if NetworkMonitor.shared.isOnline { throw WrongRecoveryKeyError() }
+            throw error
+        }
+        Keychain.set(Self.recoveryKeyName, key)
+        backup.set(.on)
+    }
+
+    func startFresh() async throws {
+        let c = try await getClient()
+        let enc = c.encryption()
+        guard let password = Keychain.get("matrix_device_password") else { throw ChatSetupError.freshSignInRequired }
+        if let handle = try await enc.resetIdentity() {
+            // The server asks for the account password before it lets the identity be replaced.
+            var session = ""
+            if case .uiaa(let info) = handle.authType() { session = info.session ?? "" }
+            let userId = try c.userId()
+            try await handle.reset(auth: .password(passwordDetails: AuthDataPasswordDetails(
+                identifier: userId, password: password, session: session)))
+        }
+        Keychain.set(Self.recoveryKeyName, nil)
+        await createBackup(enc)
+    }
+
+    /// Finds the match's room, creating it (and recording it with the API) the first time, and
+    /// checks it's still a private, encrypted chat between just the two of us before it's used.
+    private func room(for match: Match, membersFromServer: Bool = true) async throws -> Room {
+        let c = try await getClient()
+        var roomId = match.roomId ?? clientLock.withLockUnchecked { roomIds[match.id] }
+        if roomId == nil {
+            let created = try await c.createRoom(request: CreateRoomParameters(
+                name: nil,
+                isEncrypted: true,
+                isDirect: true,
+                visibility: .private,
+                preset: .trustedPrivateChat,
+                invite: [match.matrixUserId]
+            ))
+            let recorded: String
+            do {
+                recorded = try await api.setMatchRoom(match.id, roomId: created) ?? created
+            } catch let e as APIError {
+                // The API refused the room (bad_room), so it must not be used for this match.
+                try? await c.getRoom(roomId: created)?.leave()
+                if e.code == "bad_room" { throw ChatRoomError.untrusted }
+                throw e
+            }
+            if recorded != created { try? await c.getRoom(roomId: created)?.leave() }
+            roomId = recorded
+            clientLock.withLockUnchecked { roomIds[match.id] = recorded }
+        }
+        guard let roomId else { throw ChatRoomError.notReady }
+        // Only rooms the match invited us to are joined: never join a room by its ID alone.
+        for _ in 0..<60 {
+            if let room = try c.getRoom(roomId: roomId) {
+                switch room.membership() {
+                case .invited:
+                    let inviter = try await room.inviter()
+                    guard inviter?.userId == match.matrixUserId else { throw ChatRoomError.untrusted }
+                    try await room.join()
+                    // The join shows up with the next sync.
+                    for _ in 0..<20 where room.membership() != .joined {
+                        try await Task.sleep(for: .milliseconds(500))
+                    }
+                case .left, .banned:
+                    throw ChatRoomError.ended
+                default:
+                    break
+                }
+                try await checkRoom(room, match: match, fromServer: membersFromServer)
+                return room
+            }
+            try await Task.sleep(for: .milliseconds(500))
+        }
+        throw ChatRoomError.notReady
+    }
+
+    /// The room must be joined, encrypted, and hold exactly me and the match (they may still be invited).
+    /// `fromServer` fetches the member list first; without it the list kept by sync is used, which
+    /// works offline (sending queues the message until the connection is back).
+    private func checkRoom(_ room: Room, match: Match, fromServer: Bool = true) async throws {
+        switch room.membership() {
+        case .joined: break
+        case .left, .banned: throw ChatRoomError.ended
+        default: throw ChatRoomError.untrusted
+        }
+        guard try await room.latestEncryptionState() == .encrypted else { throw ChatRoomError.untrusted }
+        var present: Set<String> = []
+        var matchLeft = false
+        let members: RoomMembersIterator
+        if fromServer {
+            members = try await room.members()
+        } else {
+            members = try await room.membersNoSync()
+        }
+        while let chunk = members.nextChunk(chunkSize: 100), !chunk.isEmpty {
+            for member in chunk {
+                switch member.membership {
+                case .join, .invite:
+                    present.insert(member.userId)
+                case .leave, .ban:
+                    if member.userId == match.matrixUserId { matchLeft = true }
+                default:
+                    break
+                }
+            }
+        }
+        if matchLeft { throw ChatRoomError.ended }
+        guard present == [room.ownUserId(), match.matrixUserId] else { throw ChatRoomError.untrusted }
+    }
+
+    func messages(for match: Match) -> AsyncThrowingStream<[ChatMessage], Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    let chatRoom = try await self.room(for: match)
+                    // Anything sent by someone other than the two of us is dropped, even if they got in.
+                    let allowed: Set<String> = [chatRoom.ownUserId(), match.matrixUserId]
+                    let timeline = try await chatRoom.timeline()
+                    let listener = TimelineCollector(allowedSenders: allowed) { continuation.yield($0) }
+                    self.clientLock.withLockUnchecked {
+                        self.timelines[match.id] = timeline
+                        self.collectors[match.id] = listener
+                    }
+                    let listenerHandle = await timeline.addListener(listener: listener)
+                    self.clientLock.withLockUnchecked { self.listenerHandles[match.id] = listenerHandle }
+                    // After an unmatch or block the server removes the room and kicks both of us out. If only
+                    // the match is gone from the room, the API says whether the match itself has ended.
+                    let checking = CheckFlag()
+                    let api = self.api
+                    let watcher = RoomInfoWatcher { info in
+                        let members = info.joinedMembersCount + info.invitedMembersCount
+                        if info.membership == .left || info.membership == .banned {
+                            continuation.finish(throwing: ChatRoomError.ended)
+                        } else if members > 2 {
+                            continuation.finish(throwing: ChatRoomError.untrusted)
+                        } else if members == 1, info.membership == .joined, checking.begin() {
+                            Task {
+                                if let list = try? await api.matches(), !list.contains(where: { $0.id == match.id }) {
+                                    continuation.finish(throwing: ChatRoomError.ended)
+                                }
+                                checking.end()
+                            }
+                        }
+                    }
+                    let roomInfoHandle = chatRoom.subscribeToRoomInfoUpdates(listener: watcher)
+                    self.clientLock.withLockUnchecked { self.roomInfoHandles[match.id] = roomInfoHandle }
+                    _ = try? await timeline.paginateBackwards(numEvents: 50)
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { [weak self] _ in
+                task.cancel()
+                guard let self else { return }
+                let handles = self.clientLock.withLockUnchecked { () -> [TaskHandle?] in
+                    self.timelines.removeValue(forKey: match.id)
+                    self.collectors.removeValue(forKey: match.id)
+                    return [self.listenerHandles.removeValue(forKey: match.id),
+                            self.roomInfoHandles.removeValue(forKey: match.id)]
+                }
+                handles.forEach { $0?.cancel() }
+            }
+        }
+    }
+
+    func retrySend(_ messageId: String, in match: Match) async throws {
+        let (collector, timeline, c) = clientLock.withLockUnchecked { (collectors[match.id], timelines[match.id], client) }
+        guard let itemId = collector?.failedItem(messageId), let timeline else { return }
+        if let c { await c.enableAllSendQueues(enable: true) }
+        _ = try await timeline.retrySend(itemId: itemId, target: .event)
+    }
+
+    /// The match's timeline, opened once and shared with the chat screen.
+    private func timeline(for match: Match, in chatRoom: Room) async throws -> Timeline {
+        if let existing = clientLock.withLockUnchecked({ timelines[match.id] }) { return existing }
+        let created = try await chatRoom.timeline()
+        return clientLock.withLockUnchecked { () -> Timeline in
+            // Another task may have opened one meanwhile; keep the first.
+            if let existing = timelines[match.id] { return existing }
+            timelines[match.id] = created
+            return created
+        }
+    }
+
+    func send(_ text: String, to match: Match) async throws {
+        // Checked again on every send: the room may have changed since the chat was opened.
+        // The member list kept by sync is used, so a message written offline is queued, not lost.
+        let chatRoom = try await self.room(for: match, membersFromServer: false)
+        let timeline = try await self.timeline(for: match, in: chatRoom)
+        _ = try await timeline.send(msg: messageEventContentFromMarkdown(md: text))
+    }
+
+    func sendPhoto(_ photo: PreparedPhoto, to match: Match) async throws {
+        // Same checks as a text message. In an encrypted room the SDK encrypts the file and its
+        // thumbnail before uploading, so the server only ever stores ciphertext.
+        let chatRoom = try await self.room(for: match, membersFromServer: false)
+        let timeline = try await self.timeline(for: match, in: chatRoom)
+        let info = ImageInfo(
+            height: UInt64(photo.height), width: UInt64(photo.width), mimetype: "image/jpeg",
+            size: UInt64(photo.jpeg.count),
+            thumbnailInfo: ThumbnailInfo(
+                height: UInt64(photo.thumbHeight), width: UInt64(photo.thumbWidth), mimetype: "image/jpeg",
+                size: UInt64(photo.thumb.count)
+            ),
+            thumbnailSource: nil, blurhash: nil, isAnimated: false
+        )
+        let params = UploadParameters(
+            source: .data(bytes: photo.jpeg, filename: "photo.jpg"),
+            caption: nil, formattedCaption: nil, mentions: nil, inReplyTo: nil
+        )
+        let handle = try timeline.sendImage(
+            params: params, thumbnailSource: .data(bytes: photo.thumb, filename: "thumbnail.jpg"), imageInfo: info
+        )
+        try await handle.join()
+    }
+
+    func photoData(_ photo: ChatPhoto, thumbnail: Bool) async throws -> Data {
+        guard let client else { throw ChatSetupError.notSetUp }
+        // The SDK fetches the file and decrypts it with the key from the (encrypted) message.
+        let source = try MediaSource.fromJson(json: thumbnail ? photo.thumbnail ?? photo.source : photo.source)
+        return try await client.getMediaContent(mediaSource: source)
+    }
+
+    func trustNewIdentity(of match: Match) async throws {
+        let c = try await getClient()
+        if let identity = try await c.encryption().userIdentity(userId: match.matrixUserId, fallbackToServer: true) {
+            // For a match we had verified, the warning only clears once that verification is withdrawn.
+            if identity.wasPreviouslyVerified() { try await identity.withdrawVerification() }
+            try await identity.pin()
+        }
+        // Resend what the identity change held, including messages sent before this app launch.
+        let (collector, timeline) = clientLock.withLockUnchecked { (collectors[match.id], timelines[match.id]) }
+        guard let collector, let timeline else { return }
+        await c.enableAllSendQueues(enable: true)
+        for itemId in collector.heldItems() {
+            _ = try? await timeline.retrySend(itemId: itemId, target: .event)
+        }
+    }
+
+    /// One request with reset: the "Move here" tap is the only thing that asks for it.
+    func moveChatsToThisPhone() async throws {
+        await tearDown()
+        _ = try await getClient(reset: true)
+    }
+
+    func signOut() async {
+        await tearDown()
+        chatsElsewhere = false
+        rateLimitedUntil = .distantPast
+    }
+
+    /// Ends the chat session and removes this phone's chat store.
+    private func tearDown() async {
+        // A chat setup still running would otherwise finish after this and bring the client back.
+        if let pending = clientLock.withLockUnchecked({ clientTask }) {
+            _ = try? await pending.value
+        }
+        let (c, sync) = clientLock.withLockUnchecked { (client, syncService) }
+        restartTask?.cancel()
+        restartTask = nil
+        restartPending = false
+        syncStateHandle?.cancel()
+        syncStateHandle = nil
+        sendQueueHandle?.cancel()
+        sendQueueHandle = nil
+        await sync?.stop()
+        if let c {
+            try? await c.logout()
+        } else if let saved = Self.savedSession() {
+            // Chat wasn't opened since the app started: still end the session on the server.
+            try? await logoutSaved(saved)
+        }
+        clientLock.withLockUnchecked {
+            client = nil
+            clientTask = nil
+            syncService = nil
+            collectors.removeAll()
+            timelines.removeAll()
+            roomIds.removeAll()
+        }
+        paused = false
+        verifier = nil
+        verification.set(.idle)
+        backup.reset()
+        Keychain.set("matrix_session", nil)
+        Keychain.set("matrix_device_password", nil)
+        try? FileManager.default.removeItem(at: dataDir)
+        try? FileManager.default.removeItem(at: cacheDir)
+    }
+
+    /// The API session expired. Only sync stops: the chat account, its keys and the recovery key
+    /// stay on this phone, so signing in again brings everything back.
+    func pause() async {
+        if client != nil && !paused {
+            await syncService?.stop()
+            paused = true
+        }
+        verification.set(.idle)
+    }
+
+    /// After sign-in: chats kept on this phone for a different Vindhu account are removed.
+    func forgetOtherAccount(matrixUserId: String) async {
+        // "Chats are on another phone" was learned for one account only.
+        if signedInMatrixUser != matrixUserId {
+            chatsElsewhere = false
+            rateLimitedUntil = .distantPast
+            signedInMatrixUser = matrixUserId
+        }
+        guard let saved = Self.savedSession(), saved.userId != matrixUserId else { return }
+        await signOut()
+        Keychain.set(Self.recoveryKeyName, nil)
+    }
+
+    /// Matrix client-server API: log out a stored session without starting the SDK.
+    private func logoutSaved(_ saved: StoredMatrixSession) async throws {
+        try checkHomeserver(saved.homeserverUrl)
+        guard let base = URL(string: saved.homeserverUrl) else { return }
+        var req = URLRequest(url: base.appendingPathComponent("_matrix/client/v3/logout"))
+        req.httpMethod = "POST"
+        req.setValue("Bearer \(saved.accessToken)", forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = Data("{}".utf8)
+        _ = try await URLSession.shared.data(for: req)
+    }
+
+    /// Matrix client-server API: change password, authenticating with the current one.
+    private func changePassword(homeserver: String, accessToken: String, userId: String, current: String, new: String) async throws {
+        var req = URLRequest(url: URL(string: homeserver)!.appendingPathComponent("_matrix/client/v3/account/password"))
+        req.httpMethod = "POST"
+        req.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let body: [String: Any] = [
+            "new_password": new,
+            "logout_devices": false,
+            "auth": [
+                "type": "m.login.password",
+                "identifier": ["type": "m.id.user", "user": userId],
+                "password": current,
+            ],
+        ]
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let (_, response) = try await URLSession.shared.data(for: req)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard status == 200 else { throw ChatSetupError.couldNotSecureAccount(status) }
+    }
+
+    private static func randomPassword() -> String {
+        var bytes = [UInt8](repeating: 0, count: 32)
+        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        return Data(bytes).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }
+}
+
+/// Receives the SDK's verification events and turns them into `VerificationState`.
+private final class VerificationDelegate: SessionVerificationControllerDelegate, @unchecked Sendable {
+    private weak var owner: MatrixChatService?
+
+    init(owner: MatrixChatService) { self.owner = owner }
+
+    func didReceiveVerificationRequest(details: SessionVerificationRequestDetails) {
+        guard let owner else { return }
+        let userId = details.senderProfile.userId
+        let flowId = details.flowId
+        Task { [weak owner] in
+            guard let owner else { return }
+            // A request from my own account means a new sign-in wants this phone to vouch for it.
+            // That's how someone who got into the email account would get the chat keys, so it
+            // gets its own warning instead of looking like a match.
+            if userId == owner.ownUserId {
+                owner.weStarted = false
+                owner.saidMismatch = false
+                owner.verifyingName = "your other phone"
+                owner.verification.set(.incoming(userId: userId, name: owner.verifyingName, flowId: flowId, ownDevice: true))
+                return
+            }
+            // Only matches may ask. Anyone else (or a failed lookup) is ignored: the request isn't
+            // acknowledged, so it never becomes the current verification.
+            guard let name = await owner.matchName(forMatrixUser: userId) else { return }
+            owner.weStarted = false
+            owner.saidMismatch = false
+            owner.verifyingName = name
+            owner.verification.set(.incoming(userId: userId, name: name, flowId: flowId, ownDevice: false))
+        }
+    }
+
+    func didAcceptVerificationRequest() {
+        guard let owner else { return }
+        owner.verification.set(.starting(name: owner.verifyingName))
+        // The side that asked starts the emoji exchange once the other side accepts.
+        owner.startSasIfWeAsked()
+    }
+
+    func didStartSasVerification() {
+        guard let owner else { return }
+        owner.verification.set(.starting(name: owner.verifyingName))
+    }
+
+    func didReceiveVerificationData(data: SessionVerificationData) {
+        guard let owner else { return }
+        let emoji: [VerificationEmoji]
+        switch data {
+        case .emojis(let list, _):
+            emoji = list.map { VerificationEmoji(symbol: $0.symbol(), description: $0.description()) }
+        case .decimals(let values):
+            emoji = values.map { VerificationEmoji(symbol: String($0), description: "") }
+        }
+        owner.verification.set(.compare(name: owner.verifyingName, emoji: emoji))
+    }
+
+    func didFail() {
+        guard let owner else { return }
+        owner.verification.set(.failed(name: owner.verifyingName))
+    }
+
+    func didCancel() {
+        guard let owner else { return }
+        owner.verification.set(.cancelled(name: owner.verifyingName, mismatch: owner.saidMismatch))
+    }
+
+    func didFinish() {
+        guard let owner else { return }
+        owner.verification.set(.verified(name: owner.verifyingName))
+    }
+}
+
+/// Passes room changes (membership, member counts) to a closure.
+private final class RoomInfoWatcher: RoomInfoListener, @unchecked Sendable {
+    private let onChange: (RoomInfo) -> Void
+
+    init(onChange: @escaping (RoomInfo) -> Void) { self.onChange = onChange }
+
+    func call(roomInfo: RoomInfo) { onChange(roomInfo) }
+}
+
+/// Passes sync service state changes (running, offline, error…) to a closure.
+private final class SyncStateWatcher: SyncServiceStateObserver, @unchecked Sendable {
+    private let onChange: (SyncServiceState) -> Void
+
+    init(onChange: @escaping (SyncServiceState) -> Void) { self.onChange = onChange }
+
+    func onUpdate(state: SyncServiceState) { onChange(state) }
+}
+
+/// Told when a room's send queue stops after a failed send (e.g. offline).
+private final class SendQueueWatcher: SendQueueRoomErrorListener, @unchecked Sendable {
+    private let onFailure: () -> Void
+
+    init(onFailure: @escaping () -> Void) { self.onFailure = onFailure }
+
+    func onError(roomId: String, error: ClientError) { onFailure() }
+}
+
+/// Lets only one "has the match ended?" check run at a time.
+private final class CheckFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var running = false
+
+    /// True if the caller may start a check.
+    func begin() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if running { return false }
+        running = true
+        return true
+    }
+
+    func end() {
+        lock.lock()
+        running = false
+        lock.unlock()
+    }
+}
+
+/// `enableRecovery` reports upload progress; nothing shows it.
+private final class IgnoreRecoveryProgress: EnableRecoveryProgressListener, @unchecked Sendable {
+    func onUpdate(status: EnableRecoveryProgress) {}
+}
+
+/// Applies the SDK's timeline diffs to a local list and publishes chat messages.
+private final class TimelineCollector: TimelineListener, @unchecked Sendable {
+    private var items: [TimelineItem] = []
+    private let lock = NSLock()
+    private let allowedSenders: Set<String>
+    private let onChange: ([ChatMessage]) -> Void
+
+    init(allowedSenders: Set<String>, onChange: @escaping ([ChatMessage]) -> Void) {
+        self.allowedSenders = allowedSenders
+        self.onChange = onChange
+    }
+
+    /// Messages that failed to send, by message id, so they can be retried.
+    private var failed: [String: EventOrTransactionId] = [:]
+    /// Messages held because the match's security key changed, resent once the user accepts it.
+    private var held: [EventOrTransactionId] = []
+
+    func onUpdate(diff: [TimelineDiff]) {
+        lock.lock()
+        for d in diff { apply(d) }
+        var messages: [ChatMessage] = []
+        var nowHeld: [EventOrTransactionId] = []
+        for item in items {
+            guard let m = Self.message(from: item, allowedSenders: allowedSenders) else { continue }
+            if m.failed, let event = item.asEvent() { failed[m.id] = event.eventOrTransactionId }
+            if m.identityChanged, let event = item.asEvent() { nowHeld.append(event.eventOrTransactionId) }
+            messages.append(m)
+        }
+        held = nowHeld
+        lock.unlock()
+        onChange(messages)
+    }
+
+    /// The SDK's ids for messages held by an identity change.
+    func heldItems() -> [EventOrTransactionId] {
+        lock.lock()
+        defer { lock.unlock() }
+        return held
+    }
+
+    /// The SDK's id for a failed message, to retry it.
+    func failedItem(_ messageId: String) -> EventOrTransactionId? {
+        lock.lock()
+        defer { lock.unlock() }
+        return failed.removeValue(forKey: messageId)
+    }
+
+    private func apply(_ d: TimelineDiff) {
+        switch d {
+        case .append(let values): items.append(contentsOf: values)
+        case .clear: items.removeAll()
+        case .pushFront(let value): items.insert(value, at: 0)
+        case .pushBack(let value): items.append(value)
+        case .popFront: if !items.isEmpty { items.removeFirst() }
+        case .popBack: if !items.isEmpty { items.removeLast() }
+        case .insert(let index, let value): items.insert(value, at: Int(index))
+        case .set(let index, let value): items[Int(index)] = value
+        case .remove(let index): items.remove(at: Int(index))
+        case .truncate(let length): items.removeSubrange(Int(length)...)
+        case .reset(let values): items = values
+        }
+    }
+
+    private static func message(from item: TimelineItem, allowedSenders: Set<String>) -> ChatMessage? {
+        guard let event = item.asEvent(), case .msgLike(let content) = event.content else { return nil }
+        guard allowedSenders.contains(event.sender) else { return nil }
+        let id = item.uniqueId().id
+        let date = Date(timeIntervalSince1970: TimeInterval(event.timestamp) / 1000)
+        switch content.kind {
+        case .message(let message):
+            // Verification requests etc. arrive as messages with a fallback text meant for other apps.
+            if case .other = message.msgType { return nil }
+            var pending = false
+            var failed = false
+            var identityChanged = false
+            switch event.localSendState {
+            case .some(.notSentYet):
+                pending = true
+            case .some(.sendingFailed(let error, _)):
+                if case .identityViolations = error { identityChanged = true } else { failed = true }
+            default:
+                break
+            }
+            var photo: ChatPhoto?
+            if case .image(let image) = message.msgType {
+                photo = ChatPhoto(
+                    source: image.source.toJson(),
+                    thumbnail: image.info?.thumbnailSource?.toJson(),
+                    width: Int(image.info?.width ?? 0),
+                    height: Int(image.info?.height ?? 0)
+                )
+            }
+            return ChatMessage(id: id, body: photo == nil ? message.body : "Photo", isOwn: event.isOwn, timestamp: date,
+                               pending: pending, failed: failed, identityChanged: identityChanged, photo: photo)
+        case .unableToDecrypt:
+            return ChatMessage(id: id, body: "", isOwn: event.isOwn, timestamp: date, undecryptable: true)
+        default:
+            return nil
+        }
+    }
+}

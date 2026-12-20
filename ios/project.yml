@@ -1,0 +1,69 @@
+# Generate the Xcode project with XcodeGen:  cd ios && xcodegen generate
+name: Vindhu
+options:
+  bundleIdPrefix: org.vindhu
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+
+packages:
+  MatrixRustSDK:
+    url: https://github.com/element-hq/matrix-rust-components-swift
+    # Keep in step with android/gradle/libs.versions.toml (matrix-sdk).
+    exactVersion: 26.11.17
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    # The beta server. For the local Docker
+    # stack, build with VINDHU_API_URL=http://localhost:8080.
+    VINDHU_API_URL: "https://api.vindhu.date"
+
+targets:
+  Vindhu:
+    type: application
+    platform: iOS
+    sources:
+      - path: Vindhu
+    dependencies:
+      - package: MatrixRustSDK
+        # MatrixRustSDK is a dynamic framework: it must be copied into Vindhu.app/Frameworks,
+        # or the app dies at launch (dyld "Library missing"). The simulator never notices.
+        embed: true
+    info:
+      path: Vindhu/Info.plist
+      properties:
+        CFBundleDisplayName: Vindhu
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        VindhuAPIURL: $(VINDHU_API_URL)
+        UILaunchScreen:
+          UIColorName: LaunchBackground
+          # The start animation's empty circle, centred; AnimatedLogo continues it.
+          UIImageName: LaunchCircle
+          UIImageRespectsSafeAreaInsets: false
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.vindhu.app
+        TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ENABLE_PREVIEWS: YES
+        # The Matrix SDK's prebuilt simulator library is Apple Silicon only.
+        "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
+
+# A shared scheme (not a per-user one in xcuserdata) so headless builds — command line
+# and Xcode Cloud — can find it and build the Matrix package dependency.
+schemes:
+  Vindhu:
+    build:
+      targets:
+        Vindhu: all
+    run:
+      config: Debug
+    archive:
+      config: Release

@@ -1,0 +1,141 @@
+package org.vindhu.app.data
+
+import kotlinx.serialization.Serializable
+
+@Serializable
+data class Profile(
+    val id: String,
+    val displayName: String,
+    val gender: String,
+    val age: Int,
+    val atoll: String,
+    val island: String,
+    val job: String = "",
+    val education: String = "",
+    val heightCm: Int? = null,
+    val maritalStatus: String,
+    val about: String = "",
+    val lookingFor: String = "marriage",
+    /** Others see "Anonymous" (the API already swaps the name) until both people share names. */
+    val nameHidden: Boolean = false,
+    /** Flower art the person picked (0 until ART_STYLES); null means art generated from their id. */
+    val art: Int? = null,
+    /** Hue rotation in degrees for the art; null keeps its original colours. */
+    val artHue: Int? = null,
+    val favorite: Boolean? = null,
+    val birthDate: String? = null,
+    /** Optional answers keyed by [org.vindhu.app.ui.DetailFields] (smoking, children, ...). */
+    val details: Map<String, String> = emptyMap(),
+    val interests: List<String> = emptyList(),
+)
+
+@Serializable
+data class ProfileInput(
+    val displayName: String,
+    val gender: String,
+    val birthDate: String,
+    val atoll: String,
+    val island: String,
+    val job: String,
+    val education: String,
+    val heightCm: Int?,
+    val maritalStatus: String,
+    val about: String,
+    val lookingFor: String = "marriage",
+    val nameHidden: Boolean = false,
+    val art: Int? = null,
+    val artHue: Int? = null,
+    /** Null keeps what is saved (the sign-up form doesn't ask for these). */
+    val details: Map<String, String>? = null,
+    val interests: List<String>? = null,
+)
+
+@Serializable
+data class Me(val userId: String, val profile: Profile?, val matrixUserId: String)
+
+@Serializable
+data class Interest(val profile: Profile, val status: String, val sentAt: String)
+
+@Serializable
+data class Match(
+    val id: String,
+    val profile: Profile,
+    val matrixUserId: String,
+    val roomId: String? = null,
+    val matchedAt: String,
+    val nameSharedByMe: Boolean = false,
+    val nameSharedByThem: Boolean = false,
+)
+
+@Serializable
+data class InterestResult(val status: String, val matchId: String? = null)
+
+@Serializable
+data class MatrixCredentials(val homeserverUrl: String, val userId: String, val username: String, val password: String)
+
+data class DiscoverFilter(val minAge: Int = 18, val maxAge: Int = 60, val atoll: String? = null)
+
+/** One page of Discover. [nextCursor] is opaque (passed back as is); null when there's nothing more. */
+@Serializable
+data class DiscoverPage(val profiles: List<Profile>, val nextCursor: String? = null)
+
+enum class InterestBox { Received, Sent }
+
+enum class ReportReason(val wire: String, val label: String) {
+    FakeProfile("fake_profile", "Fake profile"),
+    Harassment("harassment", "Harassment"),
+    Inappropriate("inappropriate", "Inappropriate content"),
+    Scam("scam", "Scam or money request"),
+    Underage("underage", "Under 18"),
+    Other("other", "Something else"),
+}
+
+data class ChatMessage(
+    val id: String,
+    val body: String,
+    val isOwn: Boolean,
+    val timestamp: Long,
+    /** Still sending (a local echo the server hasn't confirmed yet). */
+    val pending: Boolean = false,
+    /** Sending failed (e.g. no connection); it can be retried. */
+    val failed: Boolean = false,
+    /** The key for this message hasn't arrived on this device (yet). */
+    val undecryptable: Boolean = false,
+    /** Not sent: the other person's security key changed and must be accepted first. */
+    val identityChanged: Boolean = false,
+    /** Set for a photo message (then [body] is just "Photo"). */
+    val photo: ChatPhoto? = null,
+)
+
+/**
+ * A photo in a chat. [source] and [thumbnail] are opaque keys the chat service turns back into
+ * the (encrypted) files; the apps never show a photo before it's decrypted on the phone.
+ */
+data class ChatPhoto(val source: String, val thumbnail: String?, val width: Int, val height: Int)
+
+/** A photo ready to send: already resized and re-encoded, so no location or camera data is left in it. */
+class PreparedPhoto(val jpeg: ByteArray, val width: Int, val height: Int, val thumb: ByteArray, val thumbWidth: Int, val thumbHeight: Int)
+
+fun Profile.maritalLabel(): String = when (maritalStatus) {
+    "never_married" -> "Never married"
+    "divorced" -> "Divorced"
+    "widowed" -> "Widowed"
+    "married" -> "Married"
+    else -> maritalStatus
+}
+
+fun Profile.lookingForLabel(): String = lookingForLabel(lookingFor)
+
+fun lookingForLabel(value: String): String = when (value) {
+    "marriage" -> "Marriage"
+    "second_wife" -> "Second wife"
+    "third_wife" -> "Third wife"
+    "fourth_wife" -> "Fourth wife"
+    "not_sure" -> "Not sure yet"
+    "friendship" -> "Friendship"
+    else -> value
+}
+
+/** "K. Malé", or "" when no place was given. */
+fun Profile.place(): String = org.vindhu.app.ui.islandAddress(atoll, island).trim()
+

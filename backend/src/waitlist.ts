@@ -1,0 +1,295 @@
+import { createHmac } from "node:crypto";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { z } from "zod";
+import type { Config } from "./config.js";
+import type { Db } from "./db.js";
+import { normalizeEmail, type Mailer } from "./mail.js";
+import { escapeHtml, page } from "./pages.js";
+import { PLATFORMS, platformList, waitlistConfirmEmail, waitlistLaunchEmail, type Platform } from "./waitlistEmails.js";
+
+/**
+ * "Tell me when it's out": people leave an email on the website, confirm it from the email we
+ * send (double opt-in, so nobody can sign up someone else), and get one email per platform when
+ * its beta opens. Links carry an HMAC of the row id, so no tokens are stored.
+ */
+
+/** Confirmation emails sent across everyone per hour, so a flood can't get our mail account suspended. */
+export const CONFIRMS_PER_HOUR_GLOBAL = 30;
+/** A second sign-up with the same address within this time doesn't send another email. */
+const RESEND_AFTER_MINUTES = 2;
+
+type Purpose = "confirm" | "unsubscribe";
+
+export function waitlistToken(pepper: string, purpose: Purpose, id: string): string {
+  return createHmac("sha256", pepper).update(`waitlist:${purpose}:${id}`).digest("base64url").slice(0, 32);
+}
+
+export function waitlistUrl(config: Config, purpose: Purpose, id: string): string {
+  return `${config.siteUrl}/notify/${purpose}?id=${id}&t=${waitlistToken(config.otpPepper, purpose, id)}`;
+}
+
+/** Checkbox values from a form ("on") or JSON (true). */
+const flag = z.union([z.boolean(), z.string()]).optional().transform((v) => v === true || v === "on" || v === "true" || v === "1");
+
+const signUpInput = z.object({
+  email: z.string().max(320),
+  android: flag,
+  ios: flag,
+  /** Honeypot: hidden on the form, so only bots fill it in. */
+  website: z.string().max(500).optional(),
+  /** Token from the Cloudflare Turnstile widget on the form. */
+  "cf-turnstile-response": z.string().max(2048).optional(),
+});
+
+const SITEVERIFY = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
+
+/**
+ * Asks Cloudflare whether a Turnstile token is a passed check, made for our site, and not used
+ * before. Any error counts as not passed.
+ */
+export async function verifyTurnstile(secret: string, token: string, ip: string, siteUrl: string): Promise<boolean> {
+  if (!token) return false;
+  try {
+    const res = await fetch(SITEVERIFY, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ secret, response: token, remoteip: ip }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) return false;
+    const data = (await res.json()) as { success?: boolean; hostname?: string };
+    return data.success === true && data.hostname === new URL(siteUrl).hostname;
+  } catch {
+    return false;
+  }
+}
+
+const linkInput = z.object({ id: z.string().uuid(), t: z.string().max(64) });
+
+/**
+ * Browsers send a user agent and say which page a POST came from (Origin, or Referer from old
+ * ones). Scripts that sign strangers' addresses up to every form they find ("subscription
+ * bombing") usually send neither, so without them nothing is emailed.
+ */
+function fromOurPage(req: FastifyRequest, siteUrl: string): boolean {
+  if (!req.headers["user-agent"]) return false;
+  const origin = req.headers.origin;
+  if (origin) return origin === siteUrl;
+  const referer = req.headers.referer;
+  return typeof referer === "string" && (referer === siteUrl || referer.startsWith(`${siteUrl}/`));
+}
+
+function wantsJson(req: FastifyRequest): boolean {
+  return (req.headers.accept ?? "").includes("application/json");
+}
+
+function htmlPage(reply: FastifyReply, status: number, title: string, body: string) {
+  return reply.code(status).type("text/html; charset=utf-8").header("cache-control", "no-store").send(page(title, body));
+}
+
+const BACK = `<p><a href="/">Back to vindhu.date</a></p>`;
+
+export function registerWaitlist(app: FastifyInstance, deps: { db: Db; config: Config; mailer: Mailer }) {
+  const { db, config, mailer } = deps;
+
+  function validLink(query: unknown, purpose: Purpose): string | null {
+    const parsed = linkInput.safeParse(query);
+    if (!parsed.success) return null;
+    const expected = waitlistToken(config.otpPepper, purpose, parsed.data.id);
+    return parsed.data.t === expected ? parsed.data.id : null;
+  }
+
+  const invalidLink = (reply: FastifyReply) =>
+    htmlPage(
+      reply,
+      404,
+      "Link not valid",
+      `<h1>This link isn't valid any more</h1>
+<p>It may have expired: unconfirmed sign-ups are deleted after 7 days. You can sign up again on the website.</p>${BACK}`,
+    );
+
+  app.post("/notify", { config: { rateLimit: { max: 5, timeWindow: "10 minutes" } } }, async (req, reply) => {
+    const body = signUpInput.parse(req.body);
+    const json = wantsJson(req);
+    const fail = (status: number, error: string, message: string) =>
+      json
+        ? reply.code(status).send({ error })
+        : htmlPage(reply, status, "Something went wrong", `<h1>Something went wrong</h1><p>${message}</p><p><a href="/">Back to vindhu.date</a></p>`);
+    const done = () =>
+      json
+        ? reply.send({ ok: true })
+        : htmlPage(
+            reply,
+            200,
+            "Check your email",
+            `<h1>Check your email</h1>
+<p>If you haven't confirmed this address before, we've sent you an email. Tap the button in it to confirm, and we'll tell you when the beta opens.</p>
+<p class="meta">Can't find it? Look in your spam or promotions folder.</p>${BACK}`,
+          );
+
+    // A bot: pretend it worked, so it doesn't learn what to change.
+    if (body.website) return done();
+    if (!fromOurPage(req, config.siteUrl)) {
+      app.log.warn({ ip: req.ip }, "waitlist sign-up without browser headers ignored");
+      return done();
+    }
+    if (config.turnstileSecret && !(await verifyTurnstile(config.turnstileSecret, body["cf-turnstile-response"] ?? "", req.ip, config.siteUrl))) {
+      app.log.warn({ ip: req.ip }, "waitlist sign-up failed the Turnstile check");
+      return fail(400, "check_failed", "We couldn't check that you're a person. Please reload the page and try again.");
+    }
+    const email = normalizeEmail(body.email);
+    if (!email) return fail(400, "invalid_email", "That doesn't look like an email address.");
+    if (!body.android && !body.ios) return fail(400, "no_platform", "Pick Android, iPhone or both.");
+
+    await db.query("DELETE FROM waitlist WHERE confirmed_at IS NULL AND created_at < now() - interval '7 days'");
+    const [row] = await db.query<{ id: string; android: boolean; ios: boolean; confirmed: boolean; recent: boolean }>(
+      `INSERT INTO waitlist (email, android, ios) VALUES ($1, $2, $3)
+       ON CONFLICT (email) DO UPDATE SET android = waitlist.android OR EXCLUDED.android, ios = waitlist.ios OR EXCLUDED.ios
+       RETURNING id, android, ios, confirmed_at IS NOT NULL AS confirmed,
+         COALESCE(confirm_sent_at > now() - interval '${RESEND_AFTER_MINUTES} minutes', false) AS recent`,
+      [email, body.android, body.ios],
+    );
+    // Already confirmed (the new platform choice is saved) or just emailed: nothing to send.
+    if (row.confirmed || row.recent) return done();
+
+    const [g] = await db.query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM waitlist WHERE confirm_sent_at > now() - interval '1 hour'",
+    );
+    if (g.n >= CONFIRMS_PER_HOUR_GLOBAL) return fail(429, "try_later", "Lots of people are signing up right now. Please try again in an hour.");
+
+    const platforms = PLATFORMS.filter((p) => row[p]);
+    const message = waitlistConfirmEmail(platforms, waitlistUrl(config, "confirm", row.id));
+    try {
+      await mailer.send(email, message.subject, message.text, message.html);
+    } catch (e) {
+      app.log.error({ err: e }, "sending waitlist confirmation failed");
+      return fail(502, "email_failed", "We couldn't send the email. Please try again later.");
+    }
+    await db.query("UPDATE waitlist SET confirm_sent_at = now() WHERE id = $1", [row.id]);
+    return done();
+  });
+
+  // Links in emails open a page with a button: mail scanners that open links don't confirm or
+  // remove anyone, only a person tapping the button does.
+  app.get("/notify/confirm", async (req, reply) => {
+    const id = validLink(req.query, "confirm");
+    if (!id) return invalidLink(reply);
+    const [row] = await db.query<{ android: boolean; ios: boolean }>("SELECT android, ios FROM waitlist WHERE id = $1", [id]);
+    if (!row) return invalidLink(reply);
+    const action = escapeHtml(waitlistUrl(config, "confirm", id).replace(config.siteUrl, ""));
+    return htmlPage(
+      reply,
+      200,
+      "Confirm your email",
+      `<h1>Confirm your email</h1>
+<p>Tap the button and we'll email you once when the Vindhu beta opens on ${platformList(PLATFORMS.filter((p) => row[p]))}.</p>
+<form method="post" action="${action}"><button class="primary" type="submit">Confirm my email</button></form>`,
+    );
+  });
+
+  app.post("/notify/confirm", async (req, reply) => {
+    const id = validLink(req.query, "confirm");
+    if (!id) return invalidLink(reply);
+    const [row] = await db.query<{ android: boolean; ios: boolean }>(
+      "UPDATE waitlist SET confirmed_at = COALESCE(confirmed_at, now()) WHERE id = $1 RETURNING android, ios",
+      [id],
+    );
+    if (!row) return invalidLink(reply);
+    const remove = escapeHtml(waitlistUrl(config, "unsubscribe", id).replace(config.siteUrl, ""));
+    return htmlPage(
+      reply,
+      200,
+      "You're on the list",
+      `<h1>You're on the list</h1>
+<p>We'll email you once when the Vindhu beta opens on ${platformList(PLATFORMS.filter((p) => row[p]))}. Nothing else.</p>
+<p class="meta">Changed your mind? <a href="${remove}">Remove me from the list</a>.</p>${BACK}`,
+    );
+  });
+
+  app.get("/notify/unsubscribe", async (req, reply) => {
+    const id = validLink(req.query, "unsubscribe");
+    if (!id) return invalidLink(reply);
+    const action = escapeHtml(waitlistUrl(config, "unsubscribe", id).replace(config.siteUrl, ""));
+    return htmlPage(
+      reply,
+      200,
+      "Remove me",
+      `<h1>Remove your email?</h1>
+<p>You won't get the email when the Vindhu beta opens, and your address is deleted.</p>
+<form method="post" action="${action}"><button class="primary" type="submit">Remove me from the list</button></form>`,
+    );
+  });
+
+  // Also the one-click unsubscribe (RFC 8058) that mail apps send from the List-Unsubscribe header.
+  app.post("/notify/unsubscribe", async (req, reply) => {
+    const id = validLink(req.query, "unsubscribe");
+    if (!id) return invalidLink(reply);
+    await db.query("DELETE FROM waitlist WHERE id = $1", [id]);
+    return htmlPage(reply, 200, "Removed", `<h1>You're off the list</h1><p>Your email address is deleted. You won't hear from us.</p>${BACK}`);
+  });
+}
+
+export interface NotifyResult {
+  sent: number;
+  failed: string | null;
+  remaining: number;
+}
+
+/**
+ * Sends the launch email for `platform` to everyone confirmed for it, one at a time, and takes
+ * each person off that platform's list right after their email goes out, so a stopped run can be
+ * started again without sending anyone two emails.
+ */
+export async function notifyWaitlist(
+  deps: { db: Db; config: Config; mailer: Mailer },
+  platform: Platform,
+  link: string,
+  opts: { limit?: number; delayMs?: number; log?: (line: string) => void } = {},
+): Promise<NotifyResult> {
+  const { db, config, mailer } = deps;
+  const other: Platform = platform === "android" ? "ios" : "android";
+  const log = opts.log ?? (() => {});
+  const rows = await db.query<{ id: string; email: string; other: boolean }>(
+    `SELECT id, email, ${other} AS other FROM waitlist WHERE confirmed_at IS NOT NULL AND ${platform}
+     ORDER BY confirmed_at LIMIT $1`,
+    [opts.limit ?? 1_000_000],
+  );
+  let sent = 0;
+  let failed: string | null = null;
+  for (const row of rows) {
+    const unsubscribe = waitlistUrl(config, "unsubscribe", row.id);
+    const message = waitlistLaunchEmail(platform, link, unsubscribe, row.other ? other : null);
+    try {
+      await mailer.send(row.email, message.subject, message.text, message.html, {
+        "List-Unsubscribe": `<${unsubscribe}>`,
+        "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+      });
+    } catch (e) {
+      failed = (e as Error).message;
+      log(`stopped: sending to row ${row.id} failed: ${failed}`);
+      break;
+    }
+    await db.query(`UPDATE waitlist SET ${platform} = false WHERE id = $1`, [row.id]);
+    await db.query("DELETE FROM waitlist WHERE id = $1 AND NOT android AND NOT ios", [row.id]);
+    sent++;
+    log(`sent ${sent}/${rows.length}`);
+    if (opts.delayMs && sent < rows.length) await new Promise((r) => setTimeout(r, opts.delayMs));
+  }
+  const [left] = await db.query<{ n: number }>(
+    `SELECT count(*)::int AS n FROM waitlist WHERE confirmed_at IS NOT NULL AND ${platform}`,
+  );
+  return { sent, failed, remaining: left.n };
+}
+
+/** Confirmed and unconfirmed sign-ups per platform. */
+export async function waitlistCounts(db: Db) {
+  const [c] = await db.query<Record<string, number>>(
+    `SELECT
+       count(*) FILTER (WHERE confirmed_at IS NOT NULL AND android)::int AS android,
+       count(*) FILTER (WHERE confirmed_at IS NOT NULL AND ios)::int AS ios,
+       count(*) FILTER (WHERE confirmed_at IS NOT NULL AND (android OR ios))::int AS people,
+       count(*) FILTER (WHERE confirmed_at IS NULL)::int AS unconfirmed
+     FROM waitlist`,
+  );
+  return c;
+}

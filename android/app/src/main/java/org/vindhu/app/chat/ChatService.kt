@@ -1,0 +1,1035 @@
+package org.vindhu.app.chat
+
+import android.content.Context
+import android.util.Base64
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import org.vindhu.app.BuildConfig
+import org.vindhu.app.data.ApiException
+import org.matrix.rustcomponents.sdk.QueueWedgeError
+import uniffi.matrix_sdk_crypto.CollectStrategy
+import java.security.SecureRandom
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import org.matrix.rustcomponents.sdk.SessionVerificationController
+import org.matrix.rustcomponents.sdk.SessionVerificationControllerDelegate
+import org.matrix.rustcomponents.sdk.SessionVerificationData
+import org.matrix.rustcomponents.sdk.SessionVerificationRequestDetails
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.first
+import org.matrix.rustcomponents.sdk.ClientException
+import org.matrix.rustcomponents.sdk.EventOrTransactionId
+import org.matrix.rustcomponents.sdk.SendQueueRoomErrorListener
+import org.matrix.rustcomponents.sdk.SendTarget
+import org.matrix.rustcomponents.sdk.SyncServiceState
+import org.matrix.rustcomponents.sdk.SyncServiceStateObserver
+import org.matrix.rustcomponents.sdk.TaskHandle
+import org.vindhu.app.data.FriendlyException
+import java.util.concurrent.atomic.AtomicBoolean
+import org.vindhu.app.data.ApiClient
+import org.vindhu.app.data.ChatMessage
+import org.vindhu.app.data.ChatPhoto
+import org.vindhu.app.data.PreparedPhoto
+import org.matrix.rustcomponents.sdk.ImageInfo
+import org.matrix.rustcomponents.sdk.MediaSource
+import org.matrix.rustcomponents.sdk.ThumbnailInfo
+import org.matrix.rustcomponents.sdk.UploadParameters
+import org.matrix.rustcomponents.sdk.UploadSource
+import org.vindhu.app.data.DemoData
+import org.vindhu.app.data.Match
+import org.vindhu.app.data.SessionStore
+import org.vindhu.app.data.StoredMatrixSession
+import org.matrix.rustcomponents.sdk.Client
+import org.matrix.rustcomponents.sdk.ClientBuilder
+import org.matrix.rustcomponents.sdk.CreateRoomParameters
+import org.matrix.rustcomponents.sdk.EventSendState
+import org.matrix.rustcomponents.sdk.Membership
+import org.matrix.rustcomponents.sdk.MembershipState
+import org.matrix.rustcomponents.sdk.RoomInfo
+import org.matrix.rustcomponents.sdk.RoomInfoListener
+import uniffi.matrix_sdk_base.EncryptionState
+import org.matrix.rustcomponents.sdk.MsgLikeKind
+import org.matrix.rustcomponents.sdk.Room
+import org.matrix.rustcomponents.sdk.RoomPreset
+import org.matrix.rustcomponents.sdk.RoomVisibility
+import org.matrix.rustcomponents.sdk.Session
+import org.matrix.rustcomponents.sdk.SlidingSyncVersion
+import org.matrix.rustcomponents.sdk.SlidingSyncVersionBuilder
+import org.matrix.rustcomponents.sdk.SqliteStoreBuilder
+import org.matrix.rustcomponents.sdk.SyncService
+import org.matrix.rustcomponents.sdk.Timeline
+import org.matrix.rustcomponents.sdk.TimelineDiff
+import org.matrix.rustcomponents.sdk.TimelineItem
+import org.matrix.rustcomponents.sdk.TimelineItemContent
+import org.matrix.rustcomponents.sdk.TimelineListener
+import org.matrix.rustcomponents.sdk.messageEventContentFromMarkdown
+import org.matrix.rustcomponents.sdk.MessageType
+import org.matrix.rustcomponents.sdk.AuthData
+import org.matrix.rustcomponents.sdk.AuthDataPasswordDetails
+import org.matrix.rustcomponents.sdk.CrossSigningResetAuthType
+import org.matrix.rustcomponents.sdk.EnableRecoveryProgress
+import org.matrix.rustcomponents.sdk.EnableRecoveryProgressListener
+import org.matrix.rustcomponents.sdk.Encryption
+import org.matrix.rustcomponents.sdk.RecoveryState
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+
+/** One chat per match. Messages are end-to-end encrypted by the Matrix SDK on this device. */
+interface ChatService {
+    fun messages(match: Match): Flow<List<ChatMessage>>
+    suspend fun send(match: Match, text: String)
+    /** Sends a photo, encrypted like messages (only the two phones can open it). */
+    suspend fun sendPhoto(match: Match, photo: PreparedPhoto)
+    /** A chat photo, or its thumbnail, decrypted on this phone. */
+    suspend fun photoBytes(photo: ChatPhoto, thumbnail: Boolean): ByteArray
+    /** Try a message that failed to send (see [ChatMessage.failed]) again. */
+    suspend fun retrySend(match: Match, messageId: String)
+    /** Accept the match's new security key (after checking with them) and resend held messages. */
+    suspend fun trustNewIdentity(match: Match)
+    /** Take over the chat account from a previous phone. Needs a fresh sign-in. */
+    suspend fun moveChatsToThisPhone()
+    suspend fun signOut()
+
+    // ---- Chat backup (see Backup.kt) ----
+    val backup: StateFlow<BackupStatus>
+    /** A new recovery key the user should be offered to save; cleared with [recoveryKeySaveHandled]. */
+    val recoveryKeyToSave: StateFlow<String?>
+    fun recoveryKeySaveHandled()
+    suspend fun recoveryKey(): String?
+    /** Unlocks the backup on this phone: old chats become readable and this phone is trusted again. */
+    suspend fun restoreBackup(recoveryKey: String)
+    /** No recovery key: start over with a new security key and a new backup. Old chats stay unreadable. */
+    suspend fun startFresh()
+
+    /**
+     * Whether the match has opened chat at least once. Before that their phone has no keys, so a
+     * message sent now could never be decrypted by them; the chat screen holds the composer.
+     */
+    suspend fun matchHasChat(match: Match): Boolean
+
+    // ---- Emoji verification (see Verification.kt) ----
+    val verification: StateFlow<VerificationState>
+    suspend fun isVerified(match: Match): Boolean
+    suspend fun startVerification(match: Match)
+    suspend fun acceptVerification()
+    /** The user's answer to "do these emoji match?". */
+    suspend fun answerEmoji(match: Boolean)
+    suspend fun cancelVerification()
+    /** Close a finished, cancelled or failed verification card. */
+    fun dismissVerification()
+}
+
+/** Chats are set up on another phone; the user must choose to move them here. */
+class ChatsOnAnotherPhoneException : FriendlyException("Your chats are set up on another phone.")
+
+/** Moving chats needs a recent sign-in. */
+class FreshSignInRequiredException : FriendlyException("Sign in again with your email, then try again.")
+
+/** The chat server asked us to slow down. */
+class ChatRateLimitedException : FriendlyException("Too many tries. Please wait a few minutes and try again.")
+
+/** The chat was closed: they unmatched or blocked, and the server removed the room. */
+class ChatEndedException : FriendlyException("This chat has ended.")
+
+/** The room isn't a private, encrypted chat between just the two of you, so it isn't used. */
+class UntrustedChatException : FriendlyException("Something is wrong with this chat, so Vindhu won't use it. Please report it.")
+
+/** The chat server the API pointed at isn't Vindhu's own. */
+class WrongChatServerException : FriendlyException("Couldn't connect to Vindhu's chat server safely.")
+
+/** Chat isn't set up on this phone yet, and the caller doesn't set it up (only opening a chat does). */
+private class NoChatYetException : Exception("Chat isn't set up on this phone yet.")
+
+class DemoChatService : ChatService {
+    private val conversations = ConcurrentHashMap<String, MutableStateFlow<List<ChatMessage>>>()
+
+    private fun flowFor(id: String) =
+        conversations.getOrPut(id) { MutableStateFlow(DemoData.conversations[id].orEmpty()) }
+
+    override fun messages(match: Match): Flow<List<ChatMessage>> = flowFor(match.id)
+
+    override suspend fun send(match: Match, text: String) {
+        val flow = flowFor(match.id)
+        val msg = ChatMessage("local-${System.nanoTime()}", text, true, System.currentTimeMillis(), pending = true)
+        flow.value = flow.value + msg
+        delay(400)
+        flow.value = flow.value.map { if (it.id == msg.id) it.copy(pending = false) else it }
+    }
+
+    /** Demo photos stay in memory, keyed like real ones. */
+    private val demoPhotos = ConcurrentHashMap<String, ByteArray>()
+
+    override suspend fun sendPhoto(match: Match, photo: PreparedPhoto) {
+        val flow = flowFor(match.id)
+        val key = "demo-${System.nanoTime()}"
+        demoPhotos[key] = photo.jpeg
+        demoPhotos["$key-thumb"] = photo.thumb
+        val msg = ChatMessage(
+            "local-$key", "Photo", true, System.currentTimeMillis(), pending = true,
+            photo = ChatPhoto(key, "$key-thumb", photo.width, photo.height),
+        )
+        flow.value = flow.value + msg
+        delay(700)
+        flow.value = flow.value.map { if (it.id == msg.id) it.copy(pending = false) else it }
+    }
+
+    override suspend fun photoBytes(photo: ChatPhoto, thumbnail: Boolean): ByteArray =
+        demoPhotos[if (thumbnail) photo.thumbnail ?: photo.source else photo.source] ?: throw FriendlyException("Photo not found.")
+
+    override suspend fun retrySend(match: Match, messageId: String) {
+        val flow = flowFor(match.id)
+        flow.value = flow.value.map { if (it.id == messageId) it.copy(failed = false) else it }
+    }
+
+    override suspend fun trustNewIdentity(match: Match) = Unit
+    override suspend fun moveChatsToThisPhone() = Unit
+    override suspend fun signOut() = Unit
+    override suspend fun matchHasChat(match: Match) = true
+
+    override val backup: StateFlow<BackupStatus> = MutableStateFlow(BackupStatus.On)
+    override val recoveryKeyToSave: StateFlow<String?> = MutableStateFlow(null)
+    override fun recoveryKeySaveHandled() = Unit
+    override suspend fun recoveryKey(): String = "EsTb Qa7s 3kVp Xm2N 8rHd Lw4G yT6c Jz9F Bn5K Pq1V Rf3M Ud8S"
+    override suspend fun restoreBackup(recoveryKey: String) = Unit
+    override suspend fun startFresh() = Unit
+
+    // Demo verification plays the whole flow locally so it can be shown and screenshotted.
+    private val state = MutableStateFlow<VerificationState>(VerificationState.Idle)
+    private val verified = mutableSetOf<String>()
+    private var current: Match? = null
+    override val verification: StateFlow<VerificationState> = state
+
+    override suspend fun isVerified(match: Match) = match.id in verified
+
+    override suspend fun startVerification(match: Match) {
+        current = match
+        val name = match.profile.displayName
+        state.value = VerificationState.Requesting(name)
+        delay(1200)
+        state.value = VerificationState.Starting(name)
+        delay(600)
+        state.value = VerificationState.Compare(name, DemoVerificationEmoji)
+    }
+
+    override suspend fun acceptVerification() = Unit
+
+    override suspend fun answerEmoji(match: Boolean) {
+        val m = current ?: return
+        val name = m.profile.displayName
+        if (!match) {
+            state.value = VerificationState.Cancelled(name, mismatch = true)
+            return
+        }
+        state.value = VerificationState.WaitingForThem(name)
+        delay(900)
+        verified += m.id
+        state.value = VerificationState.Verified(name)
+    }
+
+    override suspend fun cancelVerification() { state.value = VerificationState.Idle }
+    override fun dismissVerification() { state.value = VerificationState.Idle }
+}
+
+class MatrixChatService(
+    private val context: Context,
+    private val api: ApiClient,
+    private val store: SessionStore,
+    /** Whether the phone is online (see Connectivity); sync restarts when it comes back. */
+    private val online: StateFlow<Boolean>,
+) : ChatService {
+    private val lock = Mutex()
+    private var client: Client? = null
+    private var sync: SyncService? = null
+    private val timelines = ConcurrentHashMap<String, Timeline>()
+    /** Room ids found or created this run, by match id ([Match.roomId] stays null in screens' copies). */
+    private val roomIds = ConcurrentHashMap<String, String>()
+    /** Messages held because the match's security key changed, by match id, resent by [trustNewIdentity]. */
+    private val heldSends = ConcurrentHashMap<String, List<EventOrTransactionId>>()
+    /** Messages that failed to send, by message id, so they can be retried. */
+    private val failedSends = ConcurrentHashMap<String, EventOrTransactionId>()
+    private val http = OkHttpClient()
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    // ---- Asking the API for chat credentials ----
+    // Every request counts against a small hourly limit, so a phone whose chats live on another
+    // phone remembers that and asks nothing more until the user taps "Move here".
+    @Volatile private var chatsElsewhere = false
+    @Volatile private var rateLimitedUntil = 0L
+    @Volatile private var signedInMatrixUser: String? = null
+
+    // ---- Keeping sync alive ----
+    private var syncStateHandle: TaskHandle? = null
+    private var sendQueueHandle: TaskHandle? = null
+    private var restartJob: Job? = null
+    @Volatile private var restartDelayMs = RESTART_MIN_MS
+
+    init {
+        // When the connection comes back, restart sync (it may have given up) and resend queued messages.
+        scope.launch {
+            var wasOnline = online.value
+            online.collect { now ->
+                if (now && !wasOnline) {
+                    restartDelayMs = RESTART_MIN_MS
+                    scheduleSyncRestart()
+                }
+                wasOnline = now
+            }
+        }
+    }
+
+    private fun watchSync(c: Client, service: SyncService) {
+        syncStateHandle?.cancel()
+        syncStateHandle = service.state(object : SyncServiceStateObserver {
+            override fun onUpdate(state: SyncServiceState) {
+                when (state) {
+                    SyncServiceState.RUNNING -> restartDelayMs = RESTART_MIN_MS
+                    SyncServiceState.ERROR, SyncServiceState.OFFLINE -> scheduleSyncRestart()
+                    else -> Unit
+                }
+            }
+        })
+        // A send that fails (e.g. offline) pauses that room's queue; it's switched back on with the sync restart.
+        sendQueueHandle?.cancel()
+        sendQueueHandle = c.subscribeToSendQueueStatus(object : SendQueueRoomErrorListener {
+            override fun onError(roomId: String, error: ClientException) = scheduleSyncRestart()
+        })
+    }
+
+    /** Restarts sync once the phone is online, backing off while it keeps failing. */
+    private fun scheduleSyncRestart() {
+        if (restartJob?.isActive == true) return
+        restartJob = scope.launch {
+            online.first { it }
+            delay(restartDelayMs)
+            restartDelayMs = (restartDelayMs * 2).coerceAtMost(RESTART_MAX_MS)
+            lock.withLock {
+                val s = sync ?: return@withLock
+                val c = client ?: return@withLock
+                if (paused) return@withLock
+                runCatching { s.stop() }
+                runCatching { s.start() }
+                runCatching { c.enableAllSendQueues(true) }
+            }
+        }
+    }
+
+    // ---- Emoji verification ----
+    private val verificationState = MutableStateFlow<VerificationState>(VerificationState.Idle)
+    override val verification: StateFlow<VerificationState> = verificationState
+    private var verifier: SessionVerificationController? = null
+    private var verifyingName = ""
+    private var weStarted = false
+    private var saidMismatch = false
+
+    // ---- Chat backup ----
+    private val backupState = MutableStateFlow<BackupStatus>(BackupStatus.Off)
+    override val backup: StateFlow<BackupStatus> = backupState
+    private val keyToSave = MutableStateFlow<String?>(null)
+    override val recoveryKeyToSave: StateFlow<String?> = keyToSave
+    override fun recoveryKeySaveHandled() { keyToSave.value = null }
+    override suspend fun recoveryKey(): String? = store.recoveryKey()
+
+    private val verificationDelegate = object : SessionVerificationControllerDelegate {
+        override fun didReceiveVerificationRequest(details: SessionVerificationRequestDetails) {
+            val sender = details.senderProfile.userId
+            scope.launch {
+                // A request from my own account means a new sign-in wants this phone to vouch for it.
+                // That's how someone who got into the email account would get the chat keys, so it
+                // gets its own warning instead of looking like a match.
+                if (sender == runCatching { client?.userId() }.getOrNull()) {
+                    weStarted = false
+                    saidMismatch = false
+                    verifyingName = "your other phone"
+                    verificationState.value = VerificationState.Incoming(sender, verifyingName, details.flowId, ownDevice = true)
+                    return@launch
+                }
+                // Only matches may ask. Anyone else (or a failed lookup) is ignored: the request
+                // isn't acknowledged, so it never becomes the current verification.
+                // Chat accounts are all called "Vindhu member"; show the name from the match instead.
+                val name = runCatching { api.matches().firstOrNull { it.matrixUserId == sender }?.profile?.displayName }.getOrNull()
+                    ?: return@launch
+                weStarted = false
+                saidMismatch = false
+                verifyingName = name
+                verificationState.value = VerificationState.Incoming(sender, name, details.flowId)
+            }
+        }
+
+        override fun didAcceptVerificationRequest() {
+            verificationState.value = VerificationState.Starting(verifyingName)
+            // The side that asked starts the emoji exchange once the other side accepts.
+            if (weStarted) scope.launch { runCatching { verifier?.startSasVerification() }.onFailure { failVerification() } }
+        }
+
+        override fun didStartSasVerification() {
+            verificationState.value = VerificationState.Starting(verifyingName)
+        }
+
+        override fun didReceiveVerificationData(data: SessionVerificationData) {
+            val emoji = when (data) {
+                is SessionVerificationData.Emojis -> data.emojis.map { VerificationEmoji(it.symbol(), it.description()) }
+                is SessionVerificationData.Decimals -> data.values.map { VerificationEmoji(it.toString(), "") }
+            }
+            verificationState.value = VerificationState.Compare(verifyingName, emoji)
+        }
+
+        override fun didFail() = failVerification()
+
+        override fun didCancel() {
+            verificationState.value = VerificationState.Cancelled(verifyingName, mismatch = saidMismatch)
+        }
+
+        override fun didFinish() {
+            verificationState.value = VerificationState.Verified(verifyingName)
+        }
+    }
+
+    private fun failVerification() {
+        verificationState.value = VerificationState.Failed(verifyingName)
+    }
+
+    private suspend fun verifier(): SessionVerificationController =
+        verifier ?: client().getSessionVerificationController().also {
+            it.setDelegate(verificationDelegate)
+            verifier = it
+        }
+
+    // Neither check sets chat up: without a chat account on this phone they answer from what's known.
+    override suspend fun isVerified(match: Match): Boolean {
+        val c = existingClient() ?: return false
+        return runCatching { c.encryption().userIdentity(match.matrixUserId, true)?.isVerified() ?: false }.getOrDefault(false)
+    }
+
+    // A cross-signing identity is created the first time someone opens chat.
+    override suspend fun matchHasChat(match: Match): Boolean {
+        val c = existingClient() ?: return true
+        return runCatching { c.encryption().userIdentity(match.matrixUserId, true) != null }.getOrDefault(true)
+    }
+
+    /** The chat client if chat is already set up on this phone; never asks the API for credentials. */
+    private suspend fun existingClient(): Client? = try {
+        client(provision = false)
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        null
+    }
+
+    override suspend fun startVerification(match: Match) {
+        weStarted = true
+        saidMismatch = false
+        verifyingName = match.profile.displayName
+        verificationState.value = VerificationState.Requesting(verifyingName)
+        try {
+            verifier().requestUserVerification(match.matrixUserId)
+        } catch (e: Exception) {
+            failVerification()
+        }
+    }
+
+    override suspend fun acceptVerification() {
+        val incoming = verificationState.value as? VerificationState.Incoming ?: return
+        verificationState.value = VerificationState.Starting(incoming.name)
+        try {
+            verifier().acknowledgeVerificationRequest(incoming.userId, incoming.flowId)
+            verifier().acceptVerificationRequest()
+        } catch (e: Exception) {
+            failVerification()
+        }
+    }
+
+    override suspend fun answerEmoji(match: Boolean) {
+        try {
+            if (match) {
+                verificationState.value = VerificationState.WaitingForThem(verifyingName)
+                verifier().approveVerification()
+            } else {
+                saidMismatch = true
+                verificationState.value = VerificationState.Cancelled(verifyingName, mismatch = true)
+                verifier().declineVerification()
+            }
+        } catch (e: Exception) {
+            if (match) failVerification()
+        }
+    }
+
+    override suspend fun cancelVerification() {
+        verificationState.value = VerificationState.Idle
+        runCatching { verifier().cancelVerification() }
+    }
+
+    override fun dismissVerification() {
+        verificationState.value = VerificationState.Idle
+    }
+
+    /**
+     * The chat server must be Vindhu's own (same host as the API, over HTTPS). Otherwise a tampered
+     * API response or stored session could send the chat password and keys somewhere else.
+     */
+    private fun checkHomeserver(url: String) {
+        val hs = url.toHttpUrlOrNull()
+        val apiHost = BuildConfig.API_URL.toHttpUrlOrNull()?.host
+        val ok = hs != null && apiHost != null && hs.host == apiHost &&
+            (hs.scheme == "https" || (BuildConfig.DEBUG && hs.host in setOf("10.0.2.2", "localhost")))
+        if (!ok) throw WrongChatServerException()
+    }
+
+    // Set when the API session expired: sync stops, but the chat account stays on this phone.
+    @Volatile private var paused = false
+
+    /**
+     * The chat client, restored from this phone's saved session or, with [provision], set up with
+     * one-time credentials from the API. [reset] moves the chat account here from another phone.
+     */
+    private suspend fun client(provision: Boolean = true, reset: Boolean = false): Client = lock.withLock {
+        client?.let {
+            if (paused) {
+                paused = false
+                sync?.start()
+            }
+            return it
+        }
+        val dataDir = File(context.filesDir, "matrix").apply { mkdirs() }
+        val cacheDir = File(context.cacheDir, "matrix").apply { mkdirs() }
+        val passphrase = store.matrixStorePassphrase()
+
+        fun builder(homeserver: String) = ClientBuilder()
+            .homeserverUrl(homeserver)
+            // See SystemCertificates: the SDK's own verifier can't start on Android.
+            .addRootCertificates(SystemCertificates.der)
+            .disableBuiltInRootCertificates()
+            .sqliteStore(SqliteStoreBuilder(dataDir.path, cacheDir.path).passphrase(passphrase))
+            .slidingSyncVersionBuilder(SlidingSyncVersionBuilder.NATIVE)
+            .autoEnableCrossSigning(true)
+            // Message keys only go to devices their owner has cross-signed, so a device added
+            // behind someone's back (e.g. through a server-side password reset) gets nothing,
+            // and a changed identity stops sending until the user accepts it.
+            .roomKeyRecipientStrategy(CollectStrategy.IDENTITY_BASED_STRATEGY)
+
+        val saved = store.matrixSession()
+        val c = if (saved != null) {
+            checkHomeserver(saved.homeserverUrl)
+            builder(saved.homeserverUrl).build().also {
+                it.restoreSession(
+                    Session(
+                        accessToken = saved.accessToken,
+                        refreshToken = saved.refreshToken,
+                        userId = saved.userId,
+                        deviceId = saved.deviceId,
+                        homeserverUrl = saved.homeserverUrl,
+                        oauthData = null,
+                        slidingSyncVersion = SlidingSyncVersion.NATIVE,
+                    ),
+                )
+            }
+        } else {
+            if (!provision) throw NoChatYetException()
+            // Known already: don't spend another request on the same answer.
+            if (chatsElsewhere && !reset) throw ChatsOnAnotherPhoneException()
+            if (System.currentTimeMillis() < rateLimitedUntil) throw ChatRateLimitedException()
+            val creds = try {
+                api.matrixCredentials(reset = reset)
+            } catch (e: ApiException) {
+                throw when {
+                    e.code == "chat_already_set_up" -> {
+                        chatsElsewhere = true
+                        ChatsOnAnotherPhoneException()
+                    }
+                    e.code == "fresh_sign_in_required" -> FreshSignInRequiredException()
+                    e.status == 429 -> {
+                        rateLimitedUntil = System.currentTimeMillis() + RATE_LIMIT_PAUSE_MS
+                        ChatRateLimitedException()
+                    }
+                    else -> e
+                }
+            }
+            checkHomeserver(creds.homeserverUrl)
+            // Files left by a setup that failed half way would make this new device's login fail.
+            deleteChatStore()
+            dataDir.mkdirs()
+            cacheDir.mkdirs()
+            builder(creds.homeserverUrl).build().also {
+                it.login(creds.username, creds.password, "Vindhu Android", null)
+                val s = it.session()
+                // Replace the API's one-time password with one only this phone knows, before
+                // keeping the session. If that fails, sign out so the next attempt starts clean.
+                val devicePassword = randomPassword()
+                try {
+                    checkHomeserver(s.homeserverUrl)
+                    changePassword(s.homeserverUrl, s.accessToken, s.userId, creds.password, devicePassword)
+                    store.setMatrixDevicePassword(devicePassword)
+                    api.matrixClaimed()
+                } catch (e: Exception) {
+                    runCatching { it.logout() }
+                    throw e
+                }
+                store.setMatrixSession(StoredMatrixSession(s.accessToken, s.refreshToken, s.userId, s.deviceId, s.homeserverUrl))
+                chatsElsewhere = false
+            }
+        }
+        // Offline mode: when requests fail for lack of a connection, sync waits for the server to come
+        // back instead of stopping. watchSync restarts it as well if it still ends up stuck.
+        val service = c.syncService().withOfflineMode().finish()
+        watchSync(c, service)
+        service.start()
+        client = c
+        sync = service
+        // Listen for verification requests from matches as soon as chat is running.
+        scope.launch { runCatching { verifier() } }
+        scope.launch { ensureBackup(c.encryption()) }
+        c
+    }
+
+    /** Turns the backup on for a new account, or unlocks it on a phone that joined an existing one. */
+    private suspend fun ensureBackup(enc: Encryption, attempt: Int = 0) {
+        runCatching { enc.waitForE2eeInitializationTasks() }
+        when (enc.recoveryState()) {
+            RecoveryState.ENABLED -> backupState.value = BackupStatus.On
+            RecoveryState.DISABLED -> createBackup(enc)
+            RecoveryState.INCOMPLETE -> {
+                // After moving chats, this phone still has the key it saved before.
+                val saved = store.recoveryKey()
+                backupState.value =
+                    if (saved != null && runCatching { enc.recover(saved) }.isSuccess) BackupStatus.On else BackupStatus.NeedsKey
+            }
+            RecoveryState.UNKNOWN -> if (attempt < 10) {
+                delay(2000)
+                ensureBackup(enc, attempt + 1)
+            }
+        }
+    }
+
+    private suspend fun createBackup(enc: Encryption) {
+        backupState.value = BackupStatus.SettingUp
+        try {
+            val key = enc.enableRecovery(
+                false,
+                null,
+                object : EnableRecoveryProgressListener {
+                    override fun onUpdate(status: EnableRecoveryProgress) = Unit
+                },
+            )
+            store.setRecoveryKey(key)
+            keyToSave.value = key
+            backupState.value = BackupStatus.On
+        } catch (e: Exception) {
+            backupState.value = BackupStatus.Failed("Couldn't turn on chat backup. It'll try again next time.")
+        }
+    }
+
+    override suspend fun restoreBackup(recoveryKey: String) {
+        val key = recoveryKey.trim()
+        try {
+            client().encryption().recover(key)
+        } catch (e: Exception) {
+            throw WrongRecoveryKeyException()
+        }
+        store.setRecoveryKey(key)
+        backupState.value = BackupStatus.On
+    }
+
+    override suspend fun startFresh() {
+        val c = client()
+        val enc = c.encryption()
+        val password = store.matrixDevicePassword() ?: throw FriendlyException("Sign out and sign in again, then try again.")
+        val handle = enc.resetIdentity()
+        if (handle != null) {
+            // The server asks for the account password before it lets the identity be replaced.
+            val session = (handle.authType() as? CrossSigningResetAuthType.Uiaa)?.info?.session ?: ""
+            handle.reset(AuthData.Password(AuthDataPasswordDetails(c.userId(), password, session)))
+        }
+        store.setRecoveryKey(null)
+        createBackup(enc)
+    }
+
+    /**
+     * Finds the match's room, creating it (and recording it with the API) the first time, and
+     * checks it's still a private, encrypted chat between just the two of us before it's used.
+     */
+    private suspend fun roomFor(match: Match, membersFromServer: Boolean = true): Room {
+        val c = client()
+        var roomId = match.roomId ?: roomIds[match.id]
+        if (roomId == null) {
+            val created = c.createRoom(
+                CreateRoomParameters(
+                    name = null,
+                    isEncrypted = true,
+                    isDirect = true,
+                    visibility = RoomVisibility.Private,
+                    preset = RoomPreset.TRUSTED_PRIVATE_CHAT,
+                    invite = listOf(match.matrixUserId),
+                ),
+            )
+            roomId = try {
+                api.setMatchRoom(match.id, created) ?: created
+            } catch (e: ApiException) {
+                // The API refused the room (bad_room), so it must not be used for this match.
+                runCatching { c.getRoom(created)?.leave() }
+                if (e.code == "bad_room") throw UntrustedChatException()
+                throw e
+            }
+            if (roomId != created) runCatching { c.getRoom(created)?.leave() }
+        }
+        roomIds[match.id] = roomId
+        // Only rooms the match invited us to are joined: never join a room by its ID alone.
+        repeat(60) {
+            val room = c.getRoom(roomId)
+            if (room != null) {
+                when (room.membership()) {
+                    Membership.INVITED -> {
+                        if (room.inviter()?.userId != match.matrixUserId) throw UntrustedChatException()
+                        room.join()
+                        // The join shows up with the next sync.
+                        repeat(20) { if (room.membership() != Membership.JOINED) delay(500) }
+                    }
+                    Membership.LEFT, Membership.BANNED -> throw ChatEndedException()
+                    else -> Unit
+                }
+                checkRoom(room, match, membersFromServer)
+                return room
+            }
+            delay(500)
+        }
+        throw FriendlyException("This chat isn't ready yet. Try again in a moment.")
+    }
+
+    /**
+     * The room must be joined, encrypted, and hold exactly me and the match (they may still be invited).
+     * [fromServer] fetches the member list first; without it the list kept by sync is used, which
+     * works offline (sending queues the message until the connection is back).
+     */
+    private suspend fun checkRoom(room: Room, match: Match, fromServer: Boolean = true) {
+        when (room.membership()) {
+            Membership.JOINED -> Unit
+            Membership.LEFT, Membership.BANNED -> throw ChatEndedException()
+            else -> throw UntrustedChatException()
+        }
+        if (room.latestEncryptionState() != EncryptionState.ENCRYPTED) throw UntrustedChatException()
+        val present = mutableSetOf<String>()
+        var matchLeft = false
+        (if (fromServer) room.members() else room.membersNoSync()).use { members ->
+            while (true) {
+                val chunk = members.nextChunk(100u)
+                if (chunk.isNullOrEmpty()) break
+                chunk.forEach {
+                    when (it.membership) {
+                        is MembershipState.Join, is MembershipState.Invite -> present += it.userId
+                        is MembershipState.Leave, is MembershipState.Ban -> if (it.userId == match.matrixUserId) matchLeft = true
+                        else -> Unit
+                    }
+                }
+            }
+        }
+        if (matchLeft) throw ChatEndedException()
+        if (present != setOf(room.ownUserId(), match.matrixUserId)) throw UntrustedChatException()
+    }
+
+    override fun messages(match: Match): Flow<List<ChatMessage>> = callbackFlow {
+        val room = roomFor(match)
+        // Anything sent by someone other than the two of us is dropped, even if they got in.
+        val allowed = setOf(room.ownUserId(), match.matrixUserId)
+        val timeline = room.timeline()
+        timelines[match.id] = timeline
+        val items = mutableListOf<TimelineItem>()
+        val handle = timeline.addListener(object : TimelineListener {
+            override fun onUpdate(diff: List<TimelineDiff>) {
+                synchronized(items) {
+                    diff.forEach { items.apply(it) }
+                    val held = mutableListOf<EventOrTransactionId>()
+                    trySend(
+                        items.mapNotNull { item ->
+                            item.toMessage(allowed)?.also { m ->
+                                if (m.failed) item.asEvent()?.let { failedSends[m.id] = it.eventOrTransactionId }
+                                if (m.identityChanged) item.asEvent()?.let { held += it.eventOrTransactionId }
+                            }
+                        },
+                    )
+                    heldSends[match.id] = held
+                }
+            }
+        })
+        // After an unmatch or block the server removes the room and kicks both of us out. If only
+        // the match is gone from the room, the API says whether the match itself has ended.
+        val checkingEnd = AtomicBoolean(false)
+        val infoHandle = room.subscribeToRoomInfoUpdates(object : RoomInfoListener {
+            override fun call(roomInfo: RoomInfo) {
+                val members = roomInfo.joinedMembersCount + roomInfo.invitedMembersCount
+                when {
+                    roomInfo.membership == Membership.LEFT || roomInfo.membership == Membership.BANNED -> close(ChatEndedException())
+                    members > 2u -> close(UntrustedChatException())
+                    members == 1uL && roomInfo.membership == Membership.JOINED && checkingEnd.compareAndSet(false, true) -> launch {
+                        val gone = runCatching { api.matches().none { it.id == match.id } }.getOrDefault(false)
+                        if (gone) close(ChatEndedException())
+                        checkingEnd.set(false)
+                    }
+                }
+            }
+        })
+        launch { runCatching { timeline.paginateBackwards(50u) } }
+        awaitClose {
+            handle.cancel()
+            infoHandle.cancel()
+            timelines.remove(match.id)
+        }
+    }
+
+    /**
+     * The match's timeline for sending. The room is checked again on every send: it may have changed
+     * since the chat was opened. The member list kept by sync is used, so a message written offline
+     * is queued, not lost.
+     */
+    private suspend fun sendingTimeline(match: Match): Timeline {
+        val room = roomFor(match, membersFromServer = false)
+        return timelines[match.id] ?: room.timeline().also { timelines[match.id] = it }
+    }
+
+    override suspend fun send(match: Match, text: String) {
+        sendingTimeline(match).send(messageEventContentFromMarkdown(text))
+    }
+
+    override suspend fun sendPhoto(match: Match, photo: PreparedPhoto) {
+        // Same checks as a text message. In an encrypted room the SDK encrypts the file and its
+        // thumbnail before uploading, so the server only ever stores ciphertext.
+        val timeline = sendingTimeline(match)
+        val info = ImageInfo(
+            height = photo.height.toULong(),
+            width = photo.width.toULong(),
+            mimetype = "image/jpeg",
+            size = photo.jpeg.size.toULong(),
+            thumbnailInfo = ThumbnailInfo(
+                height = photo.thumbHeight.toULong(),
+                width = photo.thumbWidth.toULong(),
+                mimetype = "image/jpeg",
+                size = photo.thumb.size.toULong(),
+            ),
+            thumbnailSource = null,
+            blurhash = null,
+            isAnimated = false,
+        )
+        val params = UploadParameters(
+            source = UploadSource.Data(photo.jpeg, "photo.jpg"),
+            caption = null,
+            formattedCaption = null,
+            mentions = null,
+            inReplyTo = null,
+        )
+        timeline.sendImage(params, UploadSource.Data(photo.thumb, "thumbnail.jpg"), info).join()
+    }
+
+    override suspend fun photoBytes(photo: ChatPhoto, thumbnail: Boolean): ByteArray {
+        val c = existingClient() ?: throw NoChatYetException()
+        val key = if (thumbnail) photo.thumbnail ?: photo.source else photo.source
+        // The SDK fetches the file and decrypts it with the key from the (encrypted) message.
+        return MediaSource.fromJson(key).use { c.getMediaContent(it) }
+    }
+
+    override suspend fun retrySend(match: Match, messageId: String) {
+        val id = failedSends.remove(messageId) ?: return
+        val c = existingClient() ?: return
+        runCatching { c.enableAllSendQueues(true) }
+        timelines[match.id]?.retrySend(id, SendTarget.Event)
+    }
+
+    override suspend fun trustNewIdentity(match: Match) {
+        val identity = client().encryption().userIdentity(match.matrixUserId, true)
+        if (identity != null) {
+            // For a match we had verified, the warning only clears once that verification is withdrawn.
+            if (identity.wasPreviouslyVerified()) identity.withdrawVerification()
+            identity.pin()
+        }
+        // Same as retrySend: a send queue stopped by the held messages must run again.
+        existingClient()?.let { runCatching { it.enableAllSendQueues(true) } }
+        heldSends[match.id]?.forEach { id -> runCatching { timelines[match.id]?.retrySend(id, SendTarget.Event) } }
+    }
+
+    /** One request with reset: the "Move here" tap is the only thing that asks for it. */
+    override suspend fun moveChatsToThisPhone() {
+        lock.withLock { tearDown() }
+        client(reset = true)
+    }
+
+    override suspend fun signOut() {
+        lock.withLock {
+            tearDown()
+            chatsElsewhere = false
+            rateLimitedUntil = 0L
+        }
+    }
+
+    /** Ends the chat session and removes this phone's chat store. Call with [lock] held. */
+    private suspend fun tearDown() {
+        run {
+            restartJob?.cancel()
+            restartJob = null
+            syncStateHandle?.cancel()
+            syncStateHandle = null
+            sendQueueHandle?.cancel()
+            sendQueueHandle = null
+            failedSends.clear()
+            runCatching { sync?.stop() }
+            val c = client
+            if (c != null) {
+                runCatching { c.logout() }
+            } else {
+                // Chat wasn't opened since the app started: still end the session on the server.
+                store.matrixSession()?.let { runCatching { logoutSaved(it) } }
+            }
+            client = null
+            sync = null
+            paused = false
+            timelines.clear()
+            roomIds.clear()
+            heldSends.clear()
+            verifier = null
+            verificationState.value = VerificationState.Idle
+            backupState.value = BackupStatus.Off
+            keyToSave.value = null
+            store.setMatrixSession(null)
+            store.setMatrixDevicePassword(null)
+            deleteChatStore()
+        }
+    }
+
+    /** Removes this phone's chat store (the SDK's database and cache). */
+    private fun deleteChatStore() {
+        File(context.filesDir, "matrix").deleteRecursively()
+        File(context.cacheDir, "matrix").deleteRecursively()
+    }
+
+    /**
+     * The API session expired. Only sync stops: the chat account, its keys and the recovery key
+     * stay on this phone, so signing in again brings everything back.
+     */
+    suspend fun pause() {
+        lock.withLock {
+            if (client != null && !paused) {
+                runCatching { sync?.stop() }
+                paused = true
+            }
+            verificationState.value = VerificationState.Idle
+        }
+    }
+
+    /** After sign-in: chats kept on this phone for a different Vindhu account are removed. */
+    suspend fun forgetOtherAccount(matrixUserId: String) {
+        // "Chats are on another phone" was learned for one account only.
+        if (signedInMatrixUser != matrixUserId) {
+            chatsElsewhere = false
+            rateLimitedUntil = 0L
+            signedInMatrixUser = matrixUserId
+        }
+        val saved = store.matrixSession() ?: return
+        if (saved.userId != matrixUserId) {
+            signOut()
+            store.setRecoveryKey(null)
+        }
+    }
+
+    /** Matrix client-server API: log out a stored session without starting the SDK. */
+    private suspend fun logoutSaved(saved: StoredMatrixSession) = withContext(Dispatchers.IO) {
+        checkHomeserver(saved.homeserverUrl)
+        val req = Request.Builder()
+            .url(saved.homeserverUrl.trimEnd('/') + "/_matrix/client/v3/logout")
+            .header("Authorization", "Bearer ${saved.accessToken}")
+            .post("{}".toRequestBody("application/json".toMediaType()))
+            .build()
+        http.newCall(req).execute().close()
+    }
+
+    /** Matrix client-server API: change password, authenticating with the current one. */
+    private suspend fun changePassword(homeserver: String, accessToken: String, userId: String, current: String, new: String) =
+        withContext(Dispatchers.IO) {
+            val body = buildJsonObject {
+                put("new_password", new)
+                put("logout_devices", false)
+                put("auth", buildJsonObject {
+                    put("type", "m.login.password")
+                    put("identifier", buildJsonObject { put("type", "m.id.user"); put("user", userId) })
+                    put("password", current)
+                })
+            }.toString()
+            val req = Request.Builder()
+                .url(homeserver.trimEnd('/') + "/_matrix/client/v3/account/password")
+                .header("Authorization", "Bearer $accessToken")
+                .post(body.toRequestBody("application/json".toMediaType()))
+                .build()
+            http.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) throw FriendlyException("Couldn't set up chat on this phone. Try again.")
+            }
+        }
+
+    private fun randomPassword(): String {
+        val bytes = ByteArray(32).also { SecureRandom().nextBytes(it) }
+        return Base64.encodeToString(bytes, Base64.NO_WRAP or Base64.URL_SAFE or Base64.NO_PADDING)
+    }
+
+    private companion object {
+        const val RESTART_MIN_MS = 2_000L
+        const val RESTART_MAX_MS = 60_000L
+        /** After a 429 from the credentials endpoint, no new request for this long. */
+        const val RATE_LIMIT_PAUSE_MS = 5 * 60_000L
+    }
+}
+
+private fun MutableList<TimelineItem>.apply(diff: TimelineDiff) {
+    when (diff) {
+        is TimelineDiff.Append -> addAll(diff.values)
+        is TimelineDiff.Clear -> clear()
+        is TimelineDiff.PushFront -> add(0, diff.value)
+        is TimelineDiff.PushBack -> add(diff.value)
+        is TimelineDiff.PopFront -> if (isNotEmpty()) removeAt(0)
+        is TimelineDiff.PopBack -> if (isNotEmpty()) removeAt(lastIndex)
+        is TimelineDiff.Insert -> add(diff.index.toInt(), diff.value)
+        is TimelineDiff.Set -> set(diff.index.toInt(), diff.value)
+        is TimelineDiff.Remove -> removeAt(diff.index.toInt())
+        is TimelineDiff.Truncate -> subList(diff.length.toInt(), size).clear()
+        is TimelineDiff.Reset -> { clear(); addAll(diff.values) }
+    }
+}
+
+private fun TimelineItem.toMessage(allowedSenders: Set<String>): ChatMessage? {
+    val event = asEvent() ?: return null
+    if (event.sender !in allowedSenders) return null
+    val content = event.content as? TimelineItemContent.MsgLike ?: return null
+    val id = uniqueId().id
+    val ts = event.timestamp.toLong()
+    return when (val kind = content.content.kind) {
+        // Verification requests etc. arrive as messages with a fallback text meant for other apps.
+        is MsgLikeKind.Message -> if (kind.content.msgType is MessageType.Other) null else ChatMessage(
+            id = id,
+            body = if (kind.content.msgType is MessageType.Image) "Photo" else kind.content.body,
+            photo = (kind.content.msgType as? MessageType.Image)?.content?.let { img ->
+                ChatPhoto(
+                    source = img.source.toJson(),
+                    thumbnail = img.info?.thumbnailSource?.toJson(),
+                    width = img.info?.width?.toInt() ?: 0,
+                    height = img.info?.height?.toInt() ?: 0,
+                )
+            },
+            isOwn = event.isOwn,
+            timestamp = ts,
+            pending = event.localSendState is EventSendState.NotSentYet,
+            failed = (event.localSendState as? EventSendState.SendingFailed)?.let { it.error !is QueueWedgeError.IdentityViolations } == true,
+            identityChanged = (event.localSendState as? EventSendState.SendingFailed)?.error is QueueWedgeError.IdentityViolations,
+        )
+        is MsgLikeKind.UnableToDecrypt -> ChatMessage(id, "", event.isOwn, ts, undecryptable = true)
+        else -> null
+    }
+}

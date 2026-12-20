@@ -1,0 +1,857 @@
+import { createHash, randomInt, timingSafeEqual } from "node:crypto";
+import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
+import cors from "@fastify/cors";
+import jwt from "@fastify/jwt";
+import rateLimit from "@fastify/rate-limit";
+import { z } from "zod";
+import type { Config } from "./config.js";
+import type { Db } from "./db.js";
+import { matrixLocalpart, matrixUserId, oneTimePassword, roomProblem, userIdFromMxid, type MatrixAdmin } from "./matrix.js";
+import { LogMailer, normalizeEmail, type Mailer } from "./mail.js";
+import { deleteAccountPage, privacyPage } from "./pages.js";
+import { signInEmail } from "./emails.js";
+import { registerWaitlist } from "./waitlist.js";
+import { notifyModerators, registerAdmin } from "./admin.js";
+
+declare module "@fastify/jwt" {
+  interface FastifyJWT {
+    payload: { sub: string };
+    user: { sub: string; iat?: number };
+  }
+}
+
+declare module "fastify" {
+  interface FastifyRequest {
+    uid: string;
+  }
+}
+
+export interface AppDeps {
+  db: Db;
+  config: Config;
+  matrix: MatrixAdmin;
+  /** Emails sign-in codes. Defaults to logging them. */
+  mailer?: Mailer;
+  logger?: boolean;
+}
+
+const OTP_TTL_MINUTES = 5;
+/** Wrong guesses allowed per code. */
+const OTP_MAX_ATTEMPTS = 5;
+/** Per email: codes sent (one every 30 s, five an hour) and wrong codes an hour across all codes. */
+const OTP_SENDS_PER_HOUR = 5;
+const OTP_FAILS_PER_HOUR = 10;
+/** All emails together, so a flood can't get our mail account suspended. */
+const OTP_SENDS_PER_HOUR_GLOBAL = 300;
+/**
+ * Someone who keeps hammering a limit (this many refused tries in an hour) only gets "try
+ * later", without the time: a person who mistyped gets told how long to wait, a script doesn't.
+ */
+const OTP_REFUSALS_BEFORE_SILENT = 3;
+/** How recent a sign-in must be to reset a chat account (moving to a new phone). */
+const FRESH_SIGN_IN_SECONDS = 10 * 60;
+
+const uuid = z.string().uuid();
+const WIFE_OPTIONS = new Set(["second_wife", "third_wife", "fourth_wife"]);
+
+/**
+ * Optional "more about you" answers, added after sign-up. Keep in step with the apps' lists.
+ * Nothing that clashes with local norms or the faith (no alcohol, no star signs).
+ */
+const DETAILS = z.object({
+  smoking: z.enum(["no", "sometimes", "yes"]),
+  children: z.enum(["none", "have"]),
+  wantsChildren: z.enum(["yes", "not_sure", "no"]),
+  moveIsland: z.enum(["yes", "maybe", "no"]),
+  livesWith: z.enum(["family", "alone", "others"]),
+  exercise: z.enum(["often", "sometimes", "rarely"]),
+  schedule: z.enum(["early", "night"]),
+  personality: z.enum(["introvert", "between", "extrovert"]),
+}).partial().strict();
+const INTERESTS = [
+  "fishing", "diving", "snorkelling", "surfing", "swimming", "football", "volleyball", "badminton", "gym", "running",
+  "cycling", "reading", "writing", "cooking", "baking", "travel", "photography", "art", "music", "bodu_beru",
+  "gaming", "films", "gardening", "volunteering", "tech", "business", "fashion", "coffee",
+] as const;
+const MAX_INTERESTS = 5;
+/** What others see in place of a hidden name. */
+const ANONYMOUS = "Anonymous";
+/** Matrix display name for every chat account: the apps show names from the API instead. */
+const CHAT_DISPLAY_NAME = "Vindhu member";
+
+function ageOn(birth: Date, today = new Date()): number {
+  let age = today.getUTCFullYear() - birth.getUTCFullYear();
+  const m = today.getUTCMonth() - birth.getUTCMonth();
+  if (m < 0 || (m === 0 && today.getUTCDate() < birth.getUTCDate())) age--;
+  return age;
+}
+
+const profileInput = z.object({
+  displayName: z.string().trim().min(1).max(40),
+  gender: z.enum(["male", "female"]),
+  birthDate: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .refine((s) => !Number.isNaN(Date.parse(s)), "invalid date")
+    .refine((s) => ageOn(new Date(s)) >= 18, "you must be 18 or older")
+    .refine((s) => ageOn(new Date(s)) <= 100, "invalid date"),
+  // Everything below birth date is optional.
+  atoll: z.string().trim().max(40).default(""),
+  island: z.string().trim().max(60).default(""),
+  job: z.string().trim().max(60).default(""),
+  education: z.string().trim().max(60).default(""),
+  heightCm: z.number().int().min(120).max(230).nullable().optional(),
+  maritalStatus: z.enum(["never_married", "divorced", "widowed", "married"]),
+  lookingFor: z.enum(["marriage", "second_wife", "third_wife", "fourth_wife", "not_sure", "friendship"]).default("marriage"),
+  about: z.string().trim().max(500).default(""),
+  /** Show "Anonymous" instead of the name until both people share names in a chat. */
+  nameHidden: z.boolean().default(false),
+  /** Picked card art (0-14 flowers, 15-24 sea scenes); null or missing keeps the flower chosen from the user's id. */
+  art: z.number().int().min(0).max(24).nullable().default(null),
+  /** Colour shift for the art: hue rotation in degrees (0-359); null keeps the original colours. */
+  artHue: z.number().int().min(0).max(359).nullable().default(null),
+  // Left out (sign-up, older apps) keeps what is saved.
+  details: DETAILS.optional(),
+  interests: z.array(z.enum(INTERESTS)).max(MAX_INTERESTS).transform((a) => [...new Set(a)]).optional(),
+}).refine((p) => p.gender === "male" || !WIFE_OPTIONS.has(p.lookingFor), {
+  message: "only men can look for a second, third or fourth wife",
+  path: ["lookingFor"],
+});
+
+interface ProfileRow {
+  user_id: string;
+  display_name: string;
+  gender: string;
+  birth_date: string | Date;
+  age: number;
+  atoll: string;
+  island: string;
+  job: string;
+  education: string;
+  height_cm: number | null;
+  marital_status: string;
+  about: string;
+  looking_for: string;
+  name_hidden: boolean;
+  art: number | null;
+  art_hue: number | null;
+  details: Record<string, string>;
+  interests: string[];
+  favorite?: boolean;
+}
+
+const PROFILE_COLS = `p.user_id, p.display_name, p.gender, p.birth_date, p.atoll, p.island, p.job, p.education,
+  p.height_cm, p.marital_status, p.about, p.looking_for, p.name_hidden, p.art, p.art_hue, p.details, p.interests, date_part('year', age(p.birth_date))::int AS age`;
+
+/**
+ * How a profile looks to someone else. A hidden name shows as "Anonymous" unless `nameVisible`
+ * (the profile owner, or a match where both people have shared names).
+ */
+function publicProfile(r: ProfileRow, nameVisible = false) {
+  return {
+    id: r.user_id,
+    displayName: r.name_hidden && !nameVisible ? ANONYMOUS : r.display_name,
+    nameHidden: r.name_hidden,
+    gender: r.gender,
+    age: Number(r.age),
+    atoll: r.atoll,
+    island: r.island,
+    job: r.job,
+    education: r.education,
+    heightCm: r.height_cm,
+    maritalStatus: r.marital_status,
+    about: r.about,
+    lookingFor: r.looking_for,
+    art: r.art,
+    artHue: r.art_hue,
+    details: r.details,
+    interests: r.interests,
+    ...(r.favorite === undefined ? {} : { favorite: r.favorite }),
+  };
+}
+
+function isoDate(d: string | Date): string {
+  return typeof d === "string" ? d.slice(0, 10) : d.toISOString().slice(0, 10);
+}
+
+function hashOtp(pepper: string, key: string, code: string): string {
+  return createHash("sha256").update(`${pepper}:${key}:${code}`).digest("hex");
+}
+
+/**
+ * Rate-limit key for an IP. IPv6 users usually get a whole /64, so the key is the /64 prefix;
+ * otherwise anyone could rotate addresses for unlimited requests.
+ */
+export function rateLimitKey(ip: string): string {
+  if (!ip.includes(":") || ip.startsWith("::ffff:")) return ip.replace(/^::ffff:/, "");
+  const [head, tail = ""] = ip.split("::");
+  const h = head ? head.split(":") : [];
+  const t = tail ? tail.split(":") : [];
+  const groups = ip.includes("::") ? [...h, ...Array(Math.max(0, 8 - h.length - t.length)).fill("0"), ...t] : h;
+  return groups.slice(0, 4).map((g) => g.toLowerCase().replace(/^0+(?=.)/, "")).join(":") + "::/64";
+}
+
+function safeEqual(a: string, b: string): boolean {
+  const ab = Buffer.from(a);
+  const bb = Buffer.from(b);
+  return ab.length === bb.length && timingSafeEqual(ab, bb);
+}
+
+export async function buildApp(deps: AppDeps) {
+  const { db, config, matrix } = deps;
+  const mailer = deps.mailer ?? new LogMailer();
+  // Only proxies on our own network (Caddy, a Cloudflare tunnel) are trusted. The client's address
+  // is the last one they add, so X-Forwarded-For values a client writes itself can't dodge IP limits.
+  const app = Fastify({ logger: deps.logger ?? false, trustProxy: "loopback, linklocal, uniquelocal" });
+
+  await app.register(cors, { origin: false });
+  await app.register(jwt, { secret: config.jwtSecret, sign: { expiresIn: "30d" } });
+  await app.register(rateLimit, {
+    global: false,
+    keyGenerator: (req) => rateLimitKey(req.ip),
+    // Same shape as our other errors; the apps show "try again later" for it.
+    errorResponseBuilder: (_req, ctx) => ({ statusCode: ctx.statusCode, message: "try_later" }),
+  });
+
+  // Accept POSTs that declare JSON but send no body (common in HTTP clients) as `{}`.
+  app.removeContentTypeParser("application/json");
+  app.addContentTypeParser("application/json", { parseAs: "string" }, (_req, body, done) => {
+    try {
+      done(null, body === "" ? {} : JSON.parse(body as string));
+    } catch (e) {
+      (e as { statusCode?: number }).statusCode = 400;
+      done(e as Error, undefined);
+    }
+  });
+
+  // Plain HTML forms (the website's sign-up and the buttons on our own pages) post this.
+  app.addContentTypeParser("application/x-www-form-urlencoded", { parseAs: "string", bodyLimit: 4096 }, (_req, body, done) => {
+    done(null, Object.fromEntries(new URLSearchParams(body as string)));
+  });
+
+  app.setErrorHandler((err, _req, reply) => {
+    if (err instanceof z.ZodError) {
+      return reply.code(400).send({ error: "invalid_request", issues: err.issues.map((i) => i.message) });
+    }
+    const status = (err as { statusCode?: number }).statusCode ?? 500;
+    if (status >= 500) app.log.error(err);
+    return reply.code(status).send({ error: status >= 500 ? "server_error" : (err as Error).message });
+  });
+
+  /**
+   * Rate-limit key for signed-in routes: the account, so people behind one router or mobile
+   * carrier don't share a limit. The token is only decoded here; the route still verifies it.
+   */
+  function perAccount(req: FastifyRequest): string {
+    const h = req.headers.authorization;
+    if (h?.startsWith("Bearer ")) {
+      try {
+        const sub = app.jwt.decode<{ sub?: string }>(h.slice(7))?.sub;
+        if (sub) return `user:${sub}`;
+      } catch {
+        // fall through to the IP
+      }
+    }
+    return rateLimitKey(req.ip);
+  }
+
+  async function authenticate(req: FastifyRequest, reply: FastifyReply) {
+    try {
+      await req.jwtVerify();
+    } catch {
+      return reply.code(401).send({ error: "unauthorized" });
+    }
+    const rows = await db.query<{ banned: boolean }>("SELECT banned FROM users WHERE id = $1", [req.user.sub]);
+    if (rows.length === 0 || rows[0].banned) return reply.code(401).send({ error: "unauthorized" });
+    req.uid = req.user.sub;
+  }
+
+  /** Hidden name of `owner` is visible to `viewer` once both have shared (or the viewer's name is public). */
+  function revealed(ownerHidden: boolean, ownerShared: boolean, viewerHidden: boolean, viewerShared: boolean): boolean {
+    return !ownerHidden || (ownerShared && (viewerShared || !viewerHidden));
+  }
+
+  async function nameVisibleTo(owner: string, viewer: string): Promise<boolean> {
+    const rows = await db.query<{ owner_hidden: boolean; viewer_hidden: boolean; owner_shared: boolean; viewer_shared: boolean }>(
+      `SELECT
+         (SELECT name_hidden FROM profiles WHERE user_id = $1) AS owner_hidden,
+         COALESCE((SELECT name_hidden FROM profiles WHERE user_id = $2), false) AS viewer_hidden,
+         EXISTS (SELECT 1 FROM name_shares WHERE user_id = $1 AND to_user = $2) AS owner_shared,
+         EXISTS (SELECT 1 FROM name_shares WHERE user_id = $2 AND to_user = $1) AS viewer_shared,
+         EXISTS (SELECT 1 FROM matches WHERE (user_a = $1 AND user_b = $2) OR (user_a = $2 AND user_b = $1)) AS matched`,
+      [owner, viewer],
+    );
+    const r = rows[0] as typeof rows[0] & { matched: boolean };
+    if (!r.matched) return !r.owner_hidden;
+    return revealed(r.owner_hidden, r.owner_shared, r.viewer_hidden, r.viewer_shared);
+  }
+
+  async function myProfile(uid: string): Promise<ProfileRow | null> {
+    const rows = await db.query<ProfileRow>(`SELECT ${PROFILE_COLS} FROM profiles p WHERE p.user_id = $1`, [uid]);
+    return rows[0] ?? null;
+  }
+
+  async function isBlockedEitherWay(a: string, b: string): Promise<boolean> {
+    const rows = await db.query(
+      "SELECT 1 FROM blocks WHERE (blocker = $1 AND blocked = $2) OR (blocker = $2 AND blocked = $1)",
+      [a, b],
+    );
+    return rows.length > 0;
+  }
+
+  async function isBanned(uid: string): Promise<boolean> {
+    const rows = await db.query<{ banned: boolean }>("SELECT banned FROM users WHERE id = $1", [uid]);
+    return rows.length === 0 || rows[0].banned;
+  }
+
+  /** Ends the chat room of a match (both people are removed). Failure doesn't stop the unmatch. */
+  async function endRoom(roomId: string | null) {
+    if (!roomId) return;
+    try {
+      await matrix.deleteRoom(roomId);
+    } catch (e) {
+      app.log.warn({ err: e, roomId }, "matrix room delete failed");
+    }
+  }
+
+  async function createMatch(a: string, b: string): Promise<string> {
+    const [lo, hi] = a < b ? [a, b] : [b, a];
+    const rows = await db.query<{ id: string }>(
+      `INSERT INTO matches (user_a, user_b) VALUES ($1, $2)
+       ON CONFLICT (user_a, user_b) DO UPDATE SET user_a = EXCLUDED.user_a RETURNING id`,
+      [lo, hi],
+    );
+    return rows[0].id;
+  }
+
+  app.get("/health", async () => ({ ok: true }));
+
+  registerWaitlist(app, { db, config, mailer });
+  registerAdmin(app, { db, config, mailer, matrix });
+
+  // ---- Auth ---------------------------------------------------------------
+
+  /**
+   * Refuses a sign-in step because of a per-address limit. Says when to try again, unless this
+   * address keeps getting refused, which looks like abuse rather than a person.
+   */
+  async function refuse(reply: FastifyReply, email: string, error: string, retryAfterSeconds: number) {
+    await db.query("INSERT INTO email_code_events (email, kind) VALUES ($1, 'refused')", [email]);
+    const [r] = await db.query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM email_code_events WHERE email = $1 AND kind = 'refused' AND at > now() - interval '1 hour'",
+      [email],
+    );
+    if (r.n > OTP_REFUSALS_BEFORE_SILENT) return reply.code(429).send({ error: "try_later" });
+    const retryAfter = Math.max(1, Math.ceil(retryAfterSeconds));
+    return reply.code(429).header("retry-after", String(retryAfter)).send({ error, retryAfter });
+  }
+
+  // Sign-in: a one-time code sent by email.
+  app.post(
+    "/v1/auth/email/request",
+    { config: { rateLimit: { max: 5, timeWindow: "10 minutes" } } },
+    async (req, reply) => {
+      const { email: raw } = z.object({ email: z.string().max(320) }).parse(req.body);
+      const email = normalizeEmail(raw);
+      if (!email) return reply.code(400).send({ error: "invalid_email" });
+      const isReview = config.reviewEmail !== null && config.reviewCode !== null && email === config.reviewEmail;
+      const isTest = config.devOtp || config.testEmails.includes(email);
+      // Housekeeping: expired codes and old counters aren't kept.
+      await db.query("DELETE FROM email_codes WHERE expires_at < now() - interval '1 hour'");
+      await db.query("DELETE FROM email_code_events WHERE at < now() - interval '1 day'");
+      if (!isTest) {
+        const [c] = await db.query<{
+          hour: number; fails: number; global: number; last_sent_age: number | null; oldest_sent_age: number | null; oldest_fail_age: number | null;
+        }>(
+          `SELECT
+             count(*) FILTER (WHERE email = $1 AND kind = 'sent')::int AS hour,
+             count(*) FILTER (WHERE email = $1 AND kind = 'failed')::int AS fails,
+             count(*) FILTER (WHERE kind = 'sent')::int AS global,
+             extract(epoch FROM now() - max(at) FILTER (WHERE email = $1 AND kind = 'sent'))::float AS last_sent_age,
+             extract(epoch FROM now() - min(at) FILTER (WHERE email = $1 AND kind = 'sent'))::float AS oldest_sent_age,
+             extract(epoch FROM now() - min(at) FILTER (WHERE email = $1 AND kind = 'failed'))::float AS oldest_fail_age
+           FROM email_code_events WHERE at > now() - interval '1 hour'`,
+          [email],
+        );
+        // Our own mail limit: nothing the person did, so no timer.
+        if (c.global >= OTP_SENDS_PER_HOUR_GLOBAL) return reply.code(429).send({ error: "try_later" });
+        if (c.fails >= OTP_FAILS_PER_HOUR) return refuse(reply, email, "too_many_attempts", 3600 - (c.oldest_fail_age ?? 0));
+        if (c.hour >= OTP_SENDS_PER_HOUR) return refuse(reply, email, "too_many_requests", 3600 - (c.oldest_sent_age ?? 0));
+        if (c.last_sent_age !== null && c.last_sent_age < 30) return refuse(reply, email, "too_many_requests", 30 - c.last_sent_age);
+        await db.query("INSERT INTO email_code_events (email, kind) VALUES ($1, 'sent')", [email]);
+      }
+      const code = isReview ? config.reviewCode! : String(randomInt(0, 1_000_000)).padStart(6, "0");
+      await db.query(
+        `INSERT INTO email_codes (email, code_hash, expires_at, attempts)
+         VALUES ($1, $2, now() + interval '${OTP_TTL_MINUTES} minutes', 0)
+         ON CONFLICT (email) DO UPDATE SET code_hash = EXCLUDED.code_hash, expires_at = EXCLUDED.expires_at, attempts = 0`,
+        [email, hashOtp(config.otpPepper, `email:${email}`, code)],
+      );
+      if (isTest) return { sent: true, devCode: code };
+      if (isReview) return { sent: true }; // the reviewer already has the code from the store listing
+      try {
+        const message = signInEmail(code, OTP_TTL_MINUTES);
+        await mailer.send(email, message.subject, message.text, message.html);
+      } catch (e) {
+        app.log.error({ err: e }, "sending sign-in email failed");
+        return reply.code(502).send({ error: "email_failed" });
+      }
+      return { sent: true };
+    },
+  );
+
+  app.post(
+    "/v1/auth/email/verify",
+    { config: { rateLimit: { max: 10, timeWindow: "10 minutes" } } },
+    async (req, reply) => {
+      const body = z.object({ email: z.string().max(320), code: z.string().regex(/^\d{6}$/) }).parse(req.body);
+      const email = normalizeEmail(body.email);
+      if (!email) return reply.code(400).send({ error: "invalid_email" });
+      const isTest = config.devOtp || config.testEmails.includes(email);
+      if (!isTest) {
+        const [f] = await db.query<{ fails: number; oldest_fail_age: number | null }>(
+          `SELECT count(*)::int AS fails, extract(epoch FROM now() - min(at))::float AS oldest_fail_age
+           FROM email_code_events WHERE email = $1 AND kind = 'failed' AND at > now() - interval '1 hour'`,
+          [email],
+        );
+        if (f.fails >= OTP_FAILS_PER_HOUR) return refuse(reply, email, "too_many_attempts", 3600 - (f.oldest_fail_age ?? 0));
+      }
+      // The attempt is counted before comparing, in one statement, so parallel guesses can't
+      // all slip in under the limit.
+      const rows = await db.query<{ code_hash: string }>(
+        `UPDATE email_codes SET attempts = attempts + 1
+         WHERE email = $1 AND attempts < $2 AND expires_at > now() RETURNING code_hash`,
+        [email, OTP_MAX_ATTEMPTS],
+      );
+      const expected = hashOtp(config.otpPepper, `email:${email}`, body.code);
+      if (rows.length === 0) {
+        // No usable code: say why, so the app can offer a new one.
+        const [state] = await db.query<{ used_up: boolean; expired: boolean }>(
+          "SELECT attempts >= $2 AS used_up, expires_at <= now() AS expired FROM email_codes WHERE email = $1",
+          [email, OTP_MAX_ATTEMPTS],
+        );
+        const error = !state || state.expired ? "code_expired" : state.used_up ? "code_used_up" : "invalid_code";
+        return reply.code(401).send({ error });
+      }
+      if (!safeEqual(rows[0].code_hash, expected)) {
+        if (!isTest) await db.query("INSERT INTO email_code_events (email, kind) VALUES ($1, 'failed')", [email]);
+        return reply.code(401).send({ error: "invalid_code" });
+      }
+      // Single use, even if two correct requests race.
+      const used = await db.query("DELETE FROM email_codes WHERE email = $1 AND code_hash = $2 RETURNING 1", [email, expected]);
+      if (used.length === 0) return reply.code(401).send({ error: "invalid_code" });
+      const users = await db.query<{ id: string; banned: boolean }>(
+        `INSERT INTO users (email) VALUES ($1)
+         ON CONFLICT (email) DO UPDATE SET email = EXCLUDED.email RETURNING id, banned`,
+        [email],
+      );
+      const user = users[0];
+      if (user.banned) return reply.code(403).send({ error: "banned" });
+      const token = app.jwt.sign({ sub: user.id });
+      return { token, userId: user.id, hasProfile: (await myProfile(user.id)) !== null };
+    },
+  );
+
+  // Public pages the stores link to.
+  app.get("/privacy", async (_req, reply) => reply.type("text/html; charset=utf-8").send(privacyPage(config.contactEmail)));
+  app.get("/delete-account", async (_req, reply) =>
+    reply.type("text/html; charset=utf-8").send(deleteAccountPage(config.contactEmail)),
+  );
+
+  // ---- Me -----------------------------------------------------------------
+
+  app.get("/v1/me", { preHandler: authenticate }, async (req) => {
+    const p = await myProfile(req.uid);
+    return {
+      userId: req.uid,
+      profile: p ? { ...publicProfile(p, true), birthDate: isoDate(p.birth_date) } : null,
+      matrixUserId: matrixUserId(req.uid, config.matrix.serverName),
+    };
+  });
+
+  app.put("/v1/me/profile", { preHandler: authenticate }, async (req) => {
+    const p = profileInput.parse(req.body);
+    await db.query(
+      `INSERT INTO profiles (user_id, display_name, gender, birth_date, atoll, island, job, education, height_cm, marital_status, about, looking_for, name_hidden, art, art_hue, details, interests)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, COALESCE($16::jsonb, '{}'), COALESCE($17::text[], '{}'))
+       ON CONFLICT (user_id) DO UPDATE SET
+         display_name = EXCLUDED.display_name, birth_date = EXCLUDED.birth_date,
+         atoll = EXCLUDED.atoll, island = EXCLUDED.island, job = EXCLUDED.job, education = EXCLUDED.education,
+         height_cm = EXCLUDED.height_cm, marital_status = EXCLUDED.marital_status, about = EXCLUDED.about,
+         name_hidden = EXCLUDED.name_hidden, art = EXCLUDED.art, art_hue = EXCLUDED.art_hue,
+         details = COALESCE($16::jsonb, profiles.details), interests = COALESCE($17::text[], profiles.interests),
+         -- Wife options stay tied to the gender fixed at first save.
+         looking_for = CASE WHEN profiles.gender = 'female' AND EXCLUDED.looking_for IN ('second_wife', 'third_wife', 'fourth_wife')
+                            THEN profiles.looking_for ELSE EXCLUDED.looking_for END,
+         updated_at = now()`,
+      [req.uid, p.displayName, p.gender, p.birthDate, p.atoll, p.island, p.job, p.education, p.heightCm ?? null, p.maritalStatus, p.about, p.lookingFor, p.nameHidden, p.art, p.artHue,
+        p.details ? JSON.stringify(p.details) : null, p.interests ?? null],
+    );
+    // Gender is fixed after the first save so people can't hop between pools.
+    const row = (await myProfile(req.uid))!;
+    return { ...publicProfile(row, true), birthDate: isoDate(row.birth_date) };
+  });
+
+  app.delete("/v1/me", { preHandler: authenticate }, async (req) => {
+    try {
+      await matrix.deactivateUser(matrixUserId(req.uid, config.matrix.serverName));
+    } catch (e) {
+      app.log.warn({ err: e }, "matrix deactivate failed");
+    }
+    await db.query("DELETE FROM users WHERE id = $1", [req.uid]);
+    return { deleted: true };
+  });
+
+  /**
+   * Issues a random, single-use Matrix password. The app logs in with it, replaces it with a
+   * password only the phone knows, then calls /matrix-claimed. After that the API refuses to
+   * issue credentials again, except as an explicit reset right after a fresh sign-in
+   * (new phone). A reset signs out every device, and the user's matches see a changed
+   * identity they must accept before any message is sent to it. See docs/THREAT_MODEL.md.
+   */
+  app.post(
+    "/v1/me/matrix-credentials",
+    { preHandler: authenticate, config: { rateLimit: { max: 20, timeWindow: "1 hour", keyGenerator: perAccount } } },
+    async (req, reply) => {
+      const { reset } = z.object({ reset: z.boolean().default(false) }).parse(req.body ?? {});
+      const p = await myProfile(req.uid);
+      if (!p) return reply.code(409).send({ error: "profile_required" });
+      const [{ matrix_claimed: claimed }] = await db.query<{ matrix_claimed: boolean }>(
+        "SELECT matrix_claimed FROM users WHERE id = $1",
+        [req.uid],
+      );
+      if (claimed) {
+        if (!reset) return reply.code(409).send({ error: "chat_already_set_up" });
+        const issuedAt = req.user.iat ?? 0;
+        if (Date.now() / 1000 - issuedAt > FRESH_SIGN_IN_SECONDS) {
+          return reply.code(403).send({ error: "fresh_sign_in_required" });
+        }
+      }
+      const localpart = matrixLocalpart(req.uid);
+      const password = oneTimePassword();
+      const result = await matrix.setPassword(localpart, password, CHAT_DISPLAY_NAME);
+      if (result === "reset") {
+        await db.query("UPDATE users SET matrix_claimed = false, matrix_reset_at = now() WHERE id = $1", [req.uid]);
+      }
+      return {
+        homeserverUrl: config.matrix.publicUrl,
+        userId: matrixUserId(req.uid, config.matrix.serverName),
+        username: localpart,
+        password,
+      };
+    },
+  );
+
+  /** The app calls this once it has replaced the one-time password with its own. */
+  app.post("/v1/me/matrix-claimed", { preHandler: authenticate }, async (req) => {
+    await db.query("UPDATE users SET matrix_claimed = true WHERE id = $1", [req.uid]);
+    return { claimed: true };
+  });
+
+  // ---- Discover & profiles ---------------------------------------------------
+
+  app.get("/v1/discover", { preHandler: authenticate }, async (req, reply) => {
+    const q = z
+      .object({
+        minAge: z.coerce.number().int().min(18).default(18),
+        maxAge: z.coerce.number().int().max(100).default(100),
+        atoll: z.string().optional(),
+        limit: z.coerce.number().int().min(1).max(50).default(20),
+        /** nextCursor from the previous page: where to continue. */
+        cursor: z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}\|[0-9a-f-]{36}$/).optional(),
+      })
+      .parse(req.query);
+    const me = await myProfile(req.uid);
+    if (!me) return reply.code(409).send({ error: "profile_required" });
+    const want = me.gender === "male" ? "female" : "male";
+    const [afterTime, afterId] = q.cursor ? q.cursor.split("|") : [null, null];
+    const rows = await db.query<ProfileRow & { cursor: string }>(
+      `SELECT ${PROFILE_COLS},
+         EXISTS (SELECT 1 FROM favorites f WHERE f.user_id = $1 AND f.target_id = p.user_id) AS favorite,
+         to_char(p.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') || '|' || p.user_id AS cursor
+       FROM profiles p JOIN users u ON u.id = p.user_id
+       WHERE p.user_id <> $1 AND NOT u.banned AND p.gender = $2
+         AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.blocker = $1 AND b.blocked = p.user_id) OR (b.blocker = p.user_id AND b.blocked = $1))
+         AND NOT EXISTS (SELECT 1 FROM interests i WHERE (i.from_user = $1 AND i.to_user = p.user_id) OR (i.from_user = p.user_id AND i.to_user = $1 AND i.status = 'pending'))
+         AND NOT EXISTS (SELECT 1 FROM matches m WHERE (m.user_a = $1 AND m.user_b = p.user_id) OR (m.user_b = $1 AND m.user_a = p.user_id))
+         AND date_part('year', age(p.birth_date)) BETWEEN $3 AND $4
+         AND ($5::text IS NULL OR p.atoll = $5)
+         -- The store reviewers' account never shows up for real users.
+         AND ($7::text IS NULL OR u.email IS DISTINCT FROM $7)
+         -- Keyset paging: everything after the last profile of the previous page.
+         AND ($8::timestamp IS NULL OR (p.updated_at AT TIME ZONE 'UTC', p.user_id) < ($8::timestamp, $9::uuid))
+       ORDER BY p.updated_at DESC, p.user_id DESC
+       LIMIT $6`,
+      [req.uid, want, q.minAge, q.maxAge, q.atoll ?? null, q.limit, config.reviewEmail, afterTime, afterId],
+    );
+    const last = rows.length === q.limit ? rows[rows.length - 1].cursor : null;
+    return { profiles: rows.map((r) => publicProfile(r)), nextCursor: last };
+  });
+
+  app.get("/v1/profiles/:id", { preHandler: authenticate }, async (req, reply) => {
+    const id = uuid.parse((req.params as { id: string }).id);
+    if (await isBlockedEitherWay(req.uid, id)) return reply.code(404).send({ error: "not_found" });
+    const p = await myProfile(id);
+    if (!p || (await isBanned(id))) return reply.code(404).send({ error: "not_found" });
+    return publicProfile(p, await nameVisibleTo(id, req.uid));
+  });
+
+  // ---- Interests ------------------------------------------------------------
+
+  // Interests are the only way to reach a stranger, so one account can't spray them at everyone.
+  app.post("/v1/interests/:id", { preHandler: authenticate, config: { rateLimit: { max: 30, timeWindow: "1 day", keyGenerator: perAccount } } }, async (req, reply) => {
+    const target = uuid.parse((req.params as { id: string }).id);
+    if (target === req.uid) return reply.code(400).send({ error: "self" });
+    const me = await myProfile(req.uid);
+    if (!me) return reply.code(409).send({ error: "profile_required" });
+    const them = await myProfile(target);
+    if (!them || them.gender === me.gender || (await isBanned(target)) || (await isBlockedEitherWay(req.uid, target))) {
+      return reply.code(404).send({ error: "not_found" });
+    }
+    const reverse = await db.query(
+      "SELECT 1 FROM interests WHERE from_user = $1 AND to_user = $2 AND status = 'pending'",
+      [target, req.uid],
+    );
+    if (reverse.length > 0) {
+      await db.query("UPDATE interests SET status = 'accepted' WHERE from_user = $1 AND to_user = $2", [target, req.uid]);
+      await db.query(
+        `INSERT INTO interests (from_user, to_user, status) VALUES ($1, $2, 'accepted')
+         ON CONFLICT (from_user, to_user) DO UPDATE SET status = 'accepted'`,
+        [req.uid, target],
+      );
+      return { status: "matched", matchId: await createMatch(req.uid, target) };
+    }
+    await db.query(
+      "INSERT INTO interests (from_user, to_user) VALUES ($1, $2) ON CONFLICT (from_user, to_user) DO NOTHING",
+      [req.uid, target],
+    );
+    return { status: "sent" };
+  });
+
+  /** Withdraws an interest I sent that hasn't been answered yet. */
+  app.delete("/v1/interests/:id", { preHandler: authenticate }, async (req, reply) => {
+    const target = uuid.parse((req.params as { id: string }).id);
+    const rows = await db.query(
+      "DELETE FROM interests WHERE from_user = $1 AND to_user = $2 AND status = 'pending' RETURNING 1",
+      [req.uid, target],
+    );
+    if (rows.length === 0) return reply.code(404).send({ error: "not_found" });
+    return { withdrawn: true };
+  });
+
+  app.get("/v1/interests", { preHandler: authenticate }, async (req) => {
+    const { box } = z.object({ box: z.enum(["received", "sent"]).default("received") }).parse(req.query);
+    const [mine, theirs] = box === "received" ? ["to_user", "from_user"] : ["from_user", "to_user"];
+    const rows = await db.query<ProfileRow & { status: string; sent_at: Date }>(
+      `SELECT ${PROFILE_COLS}, i.status, i.created_at AS sent_at
+       FROM interests i JOIN profiles p ON p.user_id = i.${theirs} JOIN users u ON u.id = p.user_id
+       WHERE i.${mine} = $1 AND i.status = 'pending' AND NOT u.banned
+         AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.blocker = $1 AND b.blocked = p.user_id) OR (b.blocker = p.user_id AND b.blocked = $1))
+       ORDER BY i.created_at DESC`,
+      [req.uid],
+    );
+    return {
+      interests: rows.map((r) => ({ profile: publicProfile(r), status: r.status, sentAt: new Date(r.sent_at).toISOString() })),
+    };
+  });
+
+  app.post("/v1/interests/:id/accept", { preHandler: authenticate }, async (req, reply) => {
+    const from = uuid.parse((req.params as { id: string }).id);
+    if (await isBanned(from)) return reply.code(404).send({ error: "not_found" });
+    const rows = await db.query(
+      "UPDATE interests SET status = 'accepted' WHERE from_user = $1 AND to_user = $2 AND status = 'pending' RETURNING 1",
+      [from, req.uid],
+    );
+    if (rows.length === 0) return reply.code(404).send({ error: "not_found" });
+    return { status: "matched", matchId: await createMatch(req.uid, from) };
+  });
+
+  app.post("/v1/interests/:id/decline", { preHandler: authenticate }, async (req, reply) => {
+    const from = uuid.parse((req.params as { id: string }).id);
+    const rows = await db.query(
+      "UPDATE interests SET status = 'declined' WHERE from_user = $1 AND to_user = $2 AND status = 'pending' RETURNING 1",
+      [from, req.uid],
+    );
+    if (rows.length === 0) return reply.code(404).send({ error: "not_found" });
+    return { status: "declined" };
+  });
+
+  // ---- Favorites ------------------------------------------------------------
+
+  app.put("/v1/favorites/:id", { preHandler: authenticate }, async (req, reply) => {
+    const target = uuid.parse((req.params as { id: string }).id);
+    if (!(await myProfile(target))) return reply.code(404).send({ error: "not_found" });
+    await db.query("INSERT INTO favorites (user_id, target_id) VALUES ($1, $2) ON CONFLICT DO NOTHING", [req.uid, target]);
+    return { favorite: true };
+  });
+
+  app.delete("/v1/favorites/:id", { preHandler: authenticate }, async (req) => {
+    const target = uuid.parse((req.params as { id: string }).id);
+    await db.query("DELETE FROM favorites WHERE user_id = $1 AND target_id = $2", [req.uid, target]);
+    return { favorite: false };
+  });
+
+  app.get("/v1/favorites", { preHandler: authenticate }, async (req) => {
+    const rows = await db.query<ProfileRow>(
+      `SELECT ${PROFILE_COLS}, true AS favorite FROM favorites f JOIN profiles p ON p.user_id = f.target_id
+         JOIN users u ON u.id = p.user_id
+       WHERE f.user_id = $1 AND NOT u.banned
+         AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.blocker = $1 AND b.blocked = p.user_id) OR (b.blocker = p.user_id AND b.blocked = $1))
+       ORDER BY f.created_at DESC`,
+      [req.uid],
+    );
+    return { profiles: rows.map((r) => publicProfile(r)) };
+  });
+
+  // ---- Matches --------------------------------------------------------------
+
+  app.get("/v1/matches", { preHandler: authenticate }, async (req) => {
+    const rows = await db.query<
+      ProfileRow & { match_id: string; room_id: string | null; matched_at: Date; shared_by_me: boolean; shared_by_them: boolean; my_name_hidden: boolean }
+    >(
+      `SELECT ${PROFILE_COLS}, m.id AS match_id, m.room_id, m.created_at AS matched_at,
+         EXISTS (SELECT 1 FROM name_shares s WHERE s.user_id = $1 AND s.to_user = p.user_id) AS shared_by_me,
+         EXISTS (SELECT 1 FROM name_shares s WHERE s.user_id = p.user_id AND s.to_user = $1) AS shared_by_them,
+         (SELECT me.name_hidden FROM profiles me WHERE me.user_id = $1) AS my_name_hidden
+       FROM matches m JOIN profiles p ON p.user_id = CASE WHEN m.user_a = $1 THEN m.user_b ELSE m.user_a END
+       WHERE m.user_a = $1 OR m.user_b = $1
+       ORDER BY m.created_at DESC`,
+      [req.uid],
+    );
+    return {
+      matches: rows.map((r) => ({
+        id: r.match_id,
+        profile: publicProfile(r, revealed(r.name_hidden, r.shared_by_them, r.my_name_hidden, r.shared_by_me)),
+        nameSharedByMe: r.shared_by_me,
+        nameSharedByThem: r.shared_by_them,
+        matrixUserId: matrixUserId(r.user_id, config.matrix.serverName),
+        roomId: r.room_id,
+        matchedAt: new Date(r.matched_at).toISOString(),
+      })),
+    };
+  });
+
+  /**
+   * The first app to open a chat creates the encrypted room and records it here.
+   * If both race, the second gets the first room back and should use that one.
+   */
+  app.put("/v1/matches/:id/room", { preHandler: authenticate }, async (req, reply) => {
+    const id = uuid.parse((req.params as { id: string }).id);
+    const { roomId } = z.object({ roomId: z.string().regex(/^![^\s]{1,254}$/) }).parse(req.body);
+    const match = await db.query<{ other: string; room_id: string | null }>(
+      "SELECT CASE WHEN user_a = $2 THEN user_b ELSE user_a END AS other, room_id FROM matches WHERE id = $1 AND (user_a = $2 OR user_b = $2)",
+      [id, req.uid],
+    );
+    if (match.length === 0) return reply.code(404).send({ error: "not_found" });
+    if (match[0].room_id) return { roomId: match[0].room_id };
+    // Only a private, encrypted room the caller created, holding nobody but the two of them,
+    // can become the chat. Otherwise the other app could be steered into any room.
+    const me = matrixUserId(req.uid, config.matrix.serverName);
+    const state = await matrix.roomState(roomId);
+    const problem = state ? roomProblem(state, me, matrixUserId(match[0].other, config.matrix.serverName)) : "no_room";
+    if (problem) {
+      app.log.warn({ roomId, problem }, "rejected match room");
+      return reply.code(409).send({ error: "bad_room" });
+    }
+    await db.query("UPDATE matches SET room_id = $2 WHERE id = $1 AND room_id IS NULL", [id, roomId]);
+    const rows = await db.query<{ room_id: string | null }>("SELECT room_id FROM matches WHERE id = $1", [id]);
+    return { roomId: rows[0]?.room_id ?? null };
+  });
+
+  /**
+   * Shares my real name with this match. A hidden name only becomes visible once the other
+   * person has shared theirs too (or never hid it), so nobody reveals themselves alone.
+   */
+  app.post("/v1/matches/:id/share-name", { preHandler: authenticate }, async (req, reply) => {
+    const id = uuid.parse((req.params as { id: string }).id);
+    const rows = await db.query<{ other: string }>(
+      "SELECT CASE WHEN user_a = $2 THEN user_b ELSE user_a END AS other FROM matches WHERE id = $1 AND (user_a = $2 OR user_b = $2)",
+      [id, req.uid],
+    );
+    if (rows.length === 0) return reply.code(404).send({ error: "not_found" });
+    await db.query("INSERT INTO name_shares (user_id, to_user) VALUES ($1, $2) ON CONFLICT DO NOTHING", [req.uid, rows[0].other]);
+    return { shared: true };
+  });
+
+  app.delete("/v1/matches/:id", { preHandler: authenticate }, async (req, reply) => {
+    const id = uuid.parse((req.params as { id: string }).id);
+    const rows = await db.query<{ user_a: string; user_b: string; room_id: string | null }>(
+      "DELETE FROM matches WHERE id = $1 AND (user_a = $2 OR user_b = $2) RETURNING user_a, user_b, room_id",
+      [id, req.uid],
+    );
+    if (rows.length === 0) return reply.code(404).send({ error: "not_found" });
+    const { user_a, user_b } = rows[0];
+    await endRoom(rows[0].room_id);
+    await db.query(
+      "DELETE FROM interests WHERE (from_user = $1 AND to_user = $2) OR (from_user = $2 AND to_user = $1)",
+      [user_a, user_b],
+    );
+    await db.query(
+      "DELETE FROM name_shares WHERE (user_id = $1 AND to_user = $2) OR (user_id = $2 AND to_user = $1)",
+      [user_a, user_b],
+    );
+    return { deleted: true };
+  });
+
+  // ---- Safety ---------------------------------------------------------------
+
+  app.post("/v1/blocks/:id", { preHandler: authenticate }, async (req, reply) => {
+    const target = uuid.parse((req.params as { id: string }).id);
+    if (target === req.uid) return reply.code(400).send({ error: "self" });
+    await db.query("INSERT INTO blocks (blocker, blocked) VALUES ($1, $2) ON CONFLICT DO NOTHING", [req.uid, target]);
+    const ended = await db.query<{ room_id: string | null }>(
+      "DELETE FROM matches WHERE (user_a = $1 AND user_b = $2) OR (user_a = $2 AND user_b = $1) RETURNING room_id",
+      [req.uid, target],
+    );
+    // The blocked person must not be able to keep messaging from the old chat.
+    for (const m of ended) await endRoom(m.room_id);
+    await db.query(
+      "DELETE FROM interests WHERE (from_user = $1 AND to_user = $2) OR (from_user = $2 AND to_user = $1)",
+      [req.uid, target],
+    );
+    await db.query(
+      "DELETE FROM name_shares WHERE (user_id = $1 AND to_user = $2) OR (user_id = $2 AND to_user = $1)",
+      [req.uid, target],
+    );
+    return { blocked: true };
+  });
+
+  app.post("/v1/reports", { preHandler: authenticate, config: { rateLimit: { max: 10, timeWindow: "1 hour", keyGenerator: perAccount } } }, async (req, reply) => {
+    const r = z
+      .object({
+        userId: uuid,
+        reason: z.enum(["fake_profile", "harassment", "inappropriate", "scam", "underage", "other"]),
+        details: z.string().max(2000).default(""),
+        // Messages the reporter's own app decrypted and chose to include.
+        evidence: z
+          .array(z.object({ sender: z.string().max(255), body: z.string().max(4000), timestamp: z.number() }))
+          .max(50)
+          .optional(),
+      })
+      .parse(req.body);
+    // The account may have been deleted since the reporter saw it.
+    if ((await db.query("SELECT 1 FROM users WHERE id = $1", [r.userId])).length === 0) return reply.code(404).send({ error: "not_found" });
+    await db.query(
+      "INSERT INTO reports (reporter, reported, reason, details, evidence) VALUES ($1, $2, $3, $4, $5)",
+      [req.uid, r.userId, r.reason, r.details, r.evidence ? JSON.stringify(r.evidence) : null],
+    );
+    await notifyModerators({ db, config, mailer, log: (e) => app.log.warn({ err: e }, "report notice email failed") });
+    return { reported: true };
+  });
+
+  // ---- Internal (Synapse match-gate module) -----------------------------------
+
+  app.get("/internal/may-invite", async (req, reply) => {
+    const auth = req.headers.authorization ?? "";
+    if (!safeEqual(auth, `Bearer ${config.internalToken}`)) return reply.code(401).send({ error: "unauthorized" });
+    const q = z.object({ inviter: z.string(), invitee: z.string() }).parse(req.query);
+    const a = userIdFromMxid(q.inviter, config.matrix.serverName);
+    const b = userIdFromMxid(q.invitee, config.matrix.serverName);
+    if (!a || !b) return { allowed: false };
+    const [lo, hi] = a < b ? [a, b] : [b, a];
+    const matched = await db.query("SELECT 1 FROM matches WHERE user_a = $1 AND user_b = $2", [lo, hi]);
+    return { allowed: matched.length > 0 && !(await isBlockedEitherWay(a, b)) && !(await isBanned(a)) && !(await isBanned(b)) };
+  });
+
+  return app;
+}

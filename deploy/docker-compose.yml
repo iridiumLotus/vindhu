@@ -1,0 +1,87 @@
+# Production stack: Caddy (HTTPS) + Vindhu API + Synapse + Postgres.
+# Run deploy/setup.sh on the server; it creates .env with fresh secrets the first time.
+#
+#   https://$DOMAIN          privacy + account-deletion pages, Matrix client discovery
+#   https://api.$DOMAIN      Vindhu API and the Matrix client API (admin API is never exposed)
+
+name: vindhu
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: vindhu
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: vindhu
+    volumes:
+      - db-data:/var/lib/postgresql/data
+      - ./initdb:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U vindhu"]
+      interval: 3s
+      retries: 30
+
+  api:
+    build: ../backend
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PORT: "8080"
+      DATABASE_URL: postgres://vindhu:${POSTGRES_PASSWORD}@db:5432/vindhu
+      JWT_SECRET: ${JWT_SECRET}
+      OTP_PEPPER: ${OTP_PEPPER}
+      MATRIX_INTERNAL_URL: http://synapse:8008
+      MATRIX_PUBLIC_URL: https://api.${DOMAIN}
+      MATRIX_SERVER_NAME: ${DOMAIN}
+      MATRIX_REGISTRATION_SHARED_SECRET: ${MATRIX_REGISTRATION_SHARED_SECRET}
+      MATRIX_PASSWORD_PEPPER: ${MATRIX_PASSWORD_PEPPER}
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN}
+      CONTACT_EMAIL: ${CONTACT_EMAIL}
+      SMTP_URL: ${SMTP_URL:-}
+      MAIL_FROM: ${MAIL_FROM:-}
+
+  synapse:
+    image: matrixdotorg/synapse:v1.166.0
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    entrypoint:
+      - /bin/sh
+      - -c
+      - >
+        python -m synapse.app.homeserver -c /config/homeserver.yaml --generate-keys &&
+        exec python -m synapse.app.homeserver -c /config/homeserver.yaml
+    environment:
+      PYTHONPATH: /modules
+    volumes:
+      - synapse-data:/data
+      - ./generated/homeserver.yaml:/config/homeserver.yaml:ro
+      - ../synapse/modules:/modules:ro
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8008/health"]
+      interval: 5s
+      retries: 40
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on: [api, synapse]
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DOMAIN: ${DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  db-data:
+  synapse-data:
+  caddy-data:
+  caddy-config:

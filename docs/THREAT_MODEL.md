@@ -1,0 +1,69 @@
+# Threat model
+
+This document is honest about what Vindhu protects and what it doesn't, so users and reviewers can judge it.
+
+## What is end-to-end encrypted
+
+**Chat messages** between two matched people. The apps use the Matrix Rust SDK (Olm/Megolm, the same code Element X uses). Messages are encrypted on the sender's phone and decrypted on the recipient's phone. Synapse stores only ciphertext.
+
+Every room is created encrypted, and Synapse also enforces `encryption_enabled_by_default_for_room_type: all`.
+
+## What the server can see
+
+| Data | Why |
+|---|---|
+| Email address | Sign-in. Never shown to other users. |
+| Profile (name, age, atoll, island, job, education, height, marital status, about, optional lifestyle answers and interests) | The server shows it to possible matches and filters on it. |
+| Interests, favourites, matches, blocks, with timestamps | It has to, to run matching. |
+| That two people have a chat room, and when messages are sent and how big they are | Matrix metadata. |
+| Report evidence | Only the messages a reporter chooses to share. Their own app decrypts them. |
+
+## Keys on the device
+
+- **Android:** the Matrix SDK's SQLite store is encrypted with a random passphrase. That passphrase, the API token and the Matrix session are encrypted with an AES-256-GCM key held in the Android Keystore. App backup and device transfer are disabled for this data.
+- **iOS:** the same three secrets are kept in the Keychain with `AfterFirstUnlockThisDeviceOnly`, so they don't sync to iCloud or restore to another device.
+- Both apps also keep their own **Matrix password** (see below) in the same protected storage.
+
+## Who can log in to your chat account
+
+1. When chat is first set up, the API creates the Matrix account with a **random, single-use password** and hands it to the app once. The API keeps no copy; Synapse stores only its hash.
+2. The app logs in, then immediately **replaces that password with a new random one that only the phone knows**, and tells the API the account is claimed. From then on the API refuses to issue chat credentials (`409 chat_already_set_up`).
+3. **Moving to a new phone** is the one way back in. It needs a fresh sign-in (an emailed code) from the last 10 minutes, and it resets the password and **signs out every existing chat device**. The new phone then claims the account again.
+
+## Chat backup
+
+So a new phone can read old chats, each account keeps an **encrypted backup** on the server (Matrix secure backup and secret storage): the message keys, plus the account's own cross-signing keys. Everything in it is encrypted with a **recovery key** that the app creates on the phone. The server never sees that key.
+
+- The app keeps the recovery key in the phone's protected storage and shows it under *Privacy & security*.
+- It offers to save the key to **Google Password Manager** (Android) or **iCloud Keychain** (iOS), so a new phone can find it. That's optional. Whoever can get into that Google or Apple account *and* the server's backup could read the backed-up chats, which is the trade-off for not having to write the key down.
+- On a new phone, the key unlocks the backup and lets the phone sign itself with the user's existing identity, so matches see **no** security-key warning.
+- Without the key, the user can *Start over*: a new identity and a new backup. Old messages stay unreadable, and matches see the security-key warning described below.
+
+## Why a reset can't quietly read your chats
+
+Even someone who controls the server can force a reset like the one above. Here is what they would get:
+
+- **No past messages.** The keys for earlier messages exist only on the phones in the chat, and in backups the server can't decrypt without each user's recovery key.
+- **No new messages either, without being noticed.** The apps share message keys only with devices their owner has **cross-signed** (`IdentityBasedStrategy` in the Matrix SDK). A device added through a reset isn't signed by the user's existing identity. To get messages, the attacker would have to create a **new identity**.
+- **A new identity is visible.** Each app remembers ("pins") the identity of everyone it chats with. If a match's identity changes, sending to them **stops**. The app shows "*Name*'s security key changed. Check with them by call or in person", and messages are held until the user confirms.
+
+So a forced reset either gets nothing, or makes the victim's matches see a security-key warning they're told to verify in person. That's the same model WhatsApp and Signal use for "safety number changed".
+
+## Known weaknesses (MVP)
+
+1. **Trust on first use, unless you verify.** The first time two people chat, their apps accept each other's identity without a check. An attacker who controls the server *before* the first message could slip in their own identity. **Emoji verification closes this:** from the chat menu, *Verify [name]* shows both people the same 7 emoji (Matrix SAS, the same idea as Telegram's key emoji). If they compare them on a call or in person and they match, nobody is in the middle, and the chat shows **Verified**. If someone taps *They don't match*, the app warns them not to share anything sensitive and to report it. Verification is optional; the app encourages it before people meet. QR-code verification for in-person meetings is a possible later addition.
+2. **The recovery key is only as safe as where it's kept.** If someone gets a user's recovery key (for example through their Google or Apple account) and the server's copy of their backup, they can read that user's backed-up chats.
+3. **Metadata.** The server knows who matched with whom and when chats are active. Hiding that would need a very different design.
+4. **The other person.** Encryption can't stop a match from screenshotting or photographing a chat. Blocking screenshots wouldn't help (a second phone can photograph the screen), so the apps don't try.
+5. **Moderation is report-based.** Nobody can scan encrypted chats. Abuse handling relies on reports, blocking, rate limits and the match gate.
+
+## Server-side guarantees
+
+- People who haven't matched can't invite each other into a room. The Synapse match gate asks the API and **fails closed** if the API is down.
+- Blocking removes the match and stops new invites in either direction.
+- Federation is off. The homeserver only talks to its own users.
+- Deleting an account erases the profile, interests, matches and blocks, and deactivates the Matrix account with `erase: true`.
+
+## Verifying a build
+
+The code is public under the AGPL. CI builds the Android APK and the iOS simulator app from source on every push. Reproducible Android builds (for F-Droid) are on the roadmap.

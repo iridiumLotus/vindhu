@@ -1,0 +1,203 @@
+import SwiftUI
+
+@main
+struct VindhuApp: App {
+    @State private var model = AppModel()
+    /// The Me → Appearance choice.
+    @AppStorage(ThemeMode.storageKey) private var themeMode = ThemeMode.system.rawValue
+
+    var body: some Scene {
+        WindowGroup {
+            RootView()
+                .environment(model)
+                .task { await model.start() }
+                // A `-theme` launch argument wins over the saved choice; System is nil (follow the phone).
+                .preferredColorScheme(model.forcedScheme ?? ThemeMode(rawValue: themeMode)?.scheme)
+        }
+    }
+}
+
+/// Screens a demo launch can open on (debug builds only), for screenshots:
+/// `xcrun simctl launch booted org.vindhu.app -demo chats -theme dark`
+/// (`-theme dark|light` overrides the Me → Appearance choice.)
+enum DemoStart: String {
+    case discover, detail, interests, chats, chat, verify, me, welcome, profile
+}
+
+@MainActor
+@Observable
+final class AppModel {
+    enum State {
+        case loading
+        case signedOut
+        case needsProfile
+        case ready(Profile)
+        /// Signed in, but the account couldn't be loaded (no connection, or the server is down). Never
+        /// shown as signed out, so nobody is sent to sign-up and makes a second account by mistake.
+        case cantConnect(String)
+    }
+
+    var state: State = .loading
+    var error: String?
+    /// Set when signed-out screens should open straight on the email step (see `signInAgain`).
+    var openSignIn = false
+    /// Asks "Sign out?" before signing out (see `signOut`).
+    var confirmingSignOut = false
+    private(set) var demoStart: DemoStart?
+    private(set) var isDemo = false
+
+    let api: APIClient
+    private let remote: RemoteRepository
+    private let matrixChat: MatrixChatService
+    private var demoRepo = DemoRepository()
+    private var demoChat = DemoChatService()
+
+    var repository: VindhuRepository { isDemo ? demoRepo : remote }
+    var chat: ChatService { isDemo ? demoChat : matrixChat }
+
+    var forcedScheme: ColorScheme? {
+        switch UserDefaults.standard.string(forKey: "theme") {
+        case "dark": .dark
+        case "light": .light
+        default: nil
+        }
+    }
+
+    init() {
+        let urlString = Bundle.main.object(forInfoDictionaryKey: "VindhuAPIURL") as? String ?? "http://localhost:8080"
+        api = APIClient(baseURL: URL(string: urlString)!) { Keychain.get("api_token") }
+        remote = RemoteRepository(api: api)
+        matrixChat = MatrixChatService(api: api)
+        // Any request whose token is rejected (expired or revoked) leads back to sign-in.
+        api.onUnauthorized = { [weak self] in
+            Task { @MainActor in self?.tokenRejected() }
+        }
+        // Try again by itself when the connection comes back.
+        NetworkMonitor.shared.onChange { [weak self] online in
+            guard online else { return }
+            Task { @MainActor in self?.retry() }
+        }
+    }
+
+    /// Loads the account again after `.cantConnect`.
+    func retry() {
+        guard case .cantConnect = state else { return }
+        state = .loading
+        Task { state = await loadMe() }
+    }
+
+    func start() async {
+        #if DEBUG
+        // Demo mode (sample profiles, no server) is for screenshots and UI work only.
+        if let demo = UserDefaults.standard.string(forKey: "demo") {
+            startDemo(DemoStart(rawValue: demo) ?? .discover)
+            return
+        }
+        #endif
+        state = Keychain.get("api_token") == nil ? .signedOut : await loadMe()
+    }
+
+    private func loadMe() async -> State {
+        do {
+            let me = try await repository.me()
+            // Chats kept on this phone from a different account must not show up for this one.
+            if !isDemo { await matrixChat.forgetOtherAccount(matrixUserId: me.matrixUserId) }
+            if let p = me.profile { return .ready(p) }
+            return .needsProfile
+        } catch let e as APIError where e.status == 401 {
+            await sessionExpired()
+            return .signedOut
+        } catch {
+            // Only a rejected token signs out. Anything else (offline, server down) keeps the session.
+            return .cantConnect(friendlyMessage(error, fallback: "Couldn't reach Vindhu. Check your connection."))
+        }
+    }
+
+    func startDemo(_ start: DemoStart = .discover) {
+        demoRepo = DemoRepository()
+        demoChat = DemoChatService()
+        isDemo = true
+        demoStart = start
+        Task {
+            switch start {
+            case .welcome: state = .signedOut
+            case .profile: state = .needsProfile
+            default: state = await loadMe()
+            }
+        }
+    }
+
+    func signedIn(token: String) async {
+        Keychain.set("api_token", token)
+        state = await loadMe()
+    }
+
+    func profileSaved(_ p: Profile) { state = .ready(p) }
+
+    /// The API rejected the token (expired or revoked). Only the token is forgotten: chats, their
+    /// keys and the recovery key stay, so signing in again restores everything.
+    private func sessionExpired() async {
+        if !isDemo {
+            await matrixChat.pause()
+            Keychain.set("api_token", nil)
+        }
+        isDemo = false
+        demoStart = nil
+    }
+
+    /// Only while signed in: `loadMe` handles its own 401, and signed-out screens have no token to lose.
+    private func tokenRejected() {
+        switch state {
+        case .ready, .needsProfile: signInAgain()
+        default: break
+        }
+    }
+
+    /// Account deletion: everything on this phone goes, chats included.
+    private func signOutQuietly() async {
+        if !isDemo {
+            await matrixChat.signOut()
+            Keychain.clearAll()
+        }
+        isDemo = false
+        demoStart = nil
+    }
+
+    /// A fresh sign-in is needed (e.g. to move chats to this phone). Only the API token is
+    /// forgotten: chats and their keys stay on this phone.
+    func signInAgain() {
+        Task {
+            await sessionExpired()
+            openSignIn = true
+            state = .signedOut
+        }
+    }
+
+    /// The Sign out button. Leaving the demo is immediate; a real sign-out asks first
+    /// (RootView shows the question and calls `signOutNow`).
+    func signOut() {
+        if isDemo { signOutNow() } else { confirmingSignOut = true }
+    }
+
+    /// Like an expired session: chats, their keys and the recovery key stay on this phone for the
+    /// same account. A different account signing in here wipes them (`forgetOtherAccount`).
+    func signOutNow() {
+        confirmingSignOut = false
+        Task {
+            await sessionExpired()
+            state = .signedOut
+        }
+    }
+
+    func deleteAccount() {
+        Task {
+            do {
+                try await repository.deleteAccount()
+                await signOutQuietly()
+                state = .signedOut
+            } catch {
+                self.error = friendlyMessage(error, fallback: "Couldn't delete your account. Try again.")
+            }
+        }
+    }
+}

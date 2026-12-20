@@ -1,0 +1,329 @@
+package org.vindhu.app.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.ChatBubble
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.foundation.layout.statusBarsPadding
+import kotlinx.serialization.json.Json
+import org.vindhu.app.ui.components.ErrorRetry
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
+import org.vindhu.app.AppContainer
+import org.vindhu.app.data.Match
+import org.vindhu.app.ui.components.AnimatedLogo
+import org.vindhu.app.ui.glass.AppBackground
+import org.vindhu.app.ui.glass.LocalHazeState
+import org.vindhu.app.ui.screens.ChatScreen
+import org.vindhu.app.ui.screens.ChatsScreen
+import org.vindhu.app.ui.screens.DiscoverScreen
+import org.vindhu.app.ui.screens.InterestsScreen
+import org.vindhu.app.ui.screens.MeScreen
+import org.vindhu.app.ui.screens.ProfileEditScreen
+import org.vindhu.app.ui.screens.SecurityScreen
+import org.vindhu.app.ui.screens.SignInScreen
+import org.vindhu.app.ui.screens.WelcomeScreen
+import org.vindhu.app.ui.theme.LocalPalette
+
+val LocalContainer = staticCompositionLocalOf<AppContainer> { error("No container") }
+
+enum class Tab(val label: String, val icon: ImageVector) {
+    Discover("Discover", Icons.Rounded.AutoAwesome),
+    Interests("Interests", Icons.Rounded.Favorite),
+    Chats("Chats", Icons.Rounded.ChatBubble),
+    Me("Me", Icons.Rounded.Person),
+}
+
+private sealed interface Overlay {
+    data class Chat(val match: Match) : Overlay
+    data object EditProfile : Overlay
+    data object Security : Overlay
+}
+
+@Composable
+fun VindhuRoot(vm: AppViewModel) {
+    // Two capture layers: the page colour (behind everything) and the screen content.
+    // Floating glass buttons refract the page; the tab bar refracts both.
+    val backdrop = rememberHazeState()
+
+    CompositionLocalProvider(LocalContainer provides vm.container, LocalHazeState provides backdrop) {
+        Box(Modifier.fillMaxSize()) {
+            AppBackground(Modifier.fillMaxSize().hazeSource(backdrop))
+
+            when (val s = vm.state) {
+                AppState.Loading -> Unit
+                is AppState.CantConnect -> Box(
+                    Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    ErrorRetry(s.message, onRetry = vm::retry)
+                }
+                AppState.SignedOut -> SignedOutFlow(vm)
+                AppState.NeedsProfile -> ProfileEditScreen(existing = null, onSaved = vm::onProfileSaved, onBack = null)
+                is AppState.Ready -> {
+                    MainScaffold(vm, s)
+                    // Over every screen, so a match's verification request shows wherever you are.
+                    org.vindhu.app.ui.screens.VerificationOverlay(vm.container.chat)
+                    // Offer to save a new recovery key, or ask for it on a new phone.
+                    org.vindhu.app.ui.screens.BackupPrompts(vm.container.chat)
+                }
+            }
+
+            // While the app starts (checking the saved session, maybe over a slow connection): the icon
+            // assembles itself and then beats. Android 12+ shows its empty circle as the launch splash first.
+            AnimatedVisibility(
+                visible = vm.state == AppState.Loading,
+                enter = EnterTransition.None,
+                exit = fadeOut(tween(300)) + scaleOut(tween(300), targetScale = 1.12f),
+            ) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { AnimatedLogo() }
+            }
+
+            vm.error?.let { msg ->
+                AlertDialog(
+                    onDismissRequest = { vm.error = null },
+                    confirmButton = { TextButton(onClick = { vm.error = null }) { Text("OK") } },
+                    text = { Text(msg) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SignedOutFlow(vm: AppViewModel) {
+    var signingIn by rememberSaveable { mutableStateOf(vm.openSignIn) }
+    LaunchedEffect(vm.openSignIn) {
+        if (vm.openSignIn) {
+            signingIn = true
+            vm.openSignIn = false
+        }
+    }
+    BackHandler(signingIn) { signingIn = false }
+    AnimatedContent(signingIn, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "signin") { s ->
+        if (s) {
+            SignInScreen(onBack = { signingIn = false }, onSignedIn = vm::onSignedIn)
+        } else {
+            WelcomeScreen(onPhone = { signingIn = true })
+        }
+    }
+}
+
+@Composable
+private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
+    val palette = LocalPalette.current
+    val initialTab = when (vm.demoStart) {
+        DemoStart.Interests -> Tab.Interests
+        DemoStart.Chats, DemoStart.Chat, DemoStart.Verify -> Tab.Chats
+        DemoStart.Me -> Tab.Me
+        else -> Tab.Discover
+    }
+    // Saved with the activity, so rotating keeps the open chat or Edit profile on screen.
+    var tab by rememberSaveable { mutableStateOf(initialTab) }
+    var overlay by rememberSaveable(stateSaver = OverlaySaver) { mutableStateOf<Overlay?>(null) }
+    val me = ready.me
+    var openFirstChat by rememberSaveable { mutableStateOf(vm.demoStart == DemoStart.Chat || vm.demoStart == DemoStart.Verify) }
+    var confirmSignOut by rememberSaveable { mutableStateOf(false) }
+
+    BackHandler(overlay != null) { overlay = null }
+
+    when (val o = overlay) {
+        is Overlay.Chat -> {
+            ChatScreen(
+                o.match,
+                onBack = { overlay = null },
+                autoVerify = vm.demoStart == DemoStart.Verify,
+                onSignInAgain = vm::signInAgain,
+            )
+            return
+        }
+        Overlay.EditProfile -> {
+            ProfileEditScreen(existing = me, onSaved = { vm.onProfileSaved(it); overlay = null }, onBack = { overlay = null })
+            return
+        }
+        Overlay.Security -> {
+            SecurityScreen(onBack = { overlay = null })
+            return
+        }
+        null -> Unit
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize()) {
+            AnimatedContent(tab, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "tab") { t ->
+                when (t) {
+                    Tab.Discover -> DiscoverScreen(openFirst = vm.demoStart == DemoStart.Detail)
+                    Tab.Interests -> InterestsScreen(onMatched = { tab = Tab.Chats })
+                    Tab.Chats -> ChatsScreen(
+                        onOpen = { overlay = Overlay.Chat(it) },
+                        autoOpenFirst = openFirstChat,
+                        onAutoOpened = { openFirstChat = false },
+                    )
+                    Tab.Me -> MeScreen(
+                        me = me,
+                        onEdit = { overlay = Overlay.EditProfile },
+                        onSecurity = { overlay = Overlay.Security },
+                        // Leaving the demo loses nothing; a real sign-out asks first.
+                        onSignOut = { if (vm.container.demo) vm.signOut() else confirmSignOut = true },
+                        onDelete = vm::deleteAccount,
+                    )
+                }
+            }
+        }
+        // Content fades into the page just above the bar, so cards dissolve instead of being cut by it.
+        Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
+            Box(Modifier.fillMaxWidth().height(16.dp).background(Brush.verticalGradient(listOf(Color.Transparent, palette.base))))
+            Box(Modifier.fillMaxWidth().background(palette.base).navigationBarsPadding().height(76.dp))
+        }
+        TabBar(
+            selected = tab,
+            onSelect = { tab = it },
+            modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 10.dp),
+        )
+    }
+
+    if (confirmSignOut) {
+        AlertDialog(
+            onDismissRequest = { confirmSignOut = false },
+            title = { Text("Sign out?") },
+            text = { Text("Your chats stay on this phone if you sign in again with the same email.") },
+            confirmButton = { TextButton({ confirmSignOut = false; vm.signOut() }) { Text("Sign out") } },
+            dismissButton = { TextButton({ confirmSignOut = false }) { Text("Cancel") } },
+        )
+    }
+}
+
+private val overlayJson = Json { ignoreUnknownKeys = true }
+
+/** Saves the open screen as text (a chat keeps its match), so it survives rotation and process death. */
+private val OverlaySaver = Saver<Overlay?, String>(
+    save = { o ->
+        when (o) {
+            is Overlay.Chat -> "chat:" + overlayJson.encodeToString(Match.serializer(), o.match)
+            Overlay.EditProfile -> "edit"
+            Overlay.Security -> "security"
+            null -> ""
+        }
+    },
+    restore = { s ->
+        when {
+            s.startsWith("chat:") -> runCatching { Overlay.Chat(overlayJson.decodeFromString(Match.serializer(), s.removePrefix("chat:"))) }.getOrNull()
+            s == "edit" -> Overlay.EditProfile
+            s == "security" -> Overlay.Security
+            else -> null
+        }
+    },
+)
+
+/**
+ * Floating solid capsule with a lens that slides to the selected tab. Solid, not glass: Haze glass
+ * refracts more than it blurs, so text scrolling underneath stayed readable through it.
+ */
+@Composable
+private fun TabBar(selected: Tab, onSelect: (Tab) -> Unit, modifier: Modifier = Modifier) {
+    val palette = LocalPalette.current
+    val itemWidth = 82.dp
+    val lensX by animateDpAsState(
+        targetValue = itemWidth * selected.ordinal,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
+        label = "lens",
+    )
+    // Light: white with a soft neutral shadow. Dark: one surface step up (raised), no shadow.
+    val shadow = Color.Black.copy(alpha = 0.08f)
+    Box(
+        modifier.height(66.dp)
+            .then(if (palette.isDark) Modifier else Modifier.shadow(8.dp, CircleShape, ambientColor = shadow, spotColor = shadow))
+            .background(if (palette.isDark) palette.raised else palette.surface, CircleShape)
+            .border(1.dp, palette.line, CircleShape),
+    ) {
+        BoxWithConstraints(Modifier.padding(5.dp).fillMaxHeight()) {
+            Box(Modifier.offset(x = lensX).width(itemWidth).fillMaxHeight().background(palette.accentSoft, CircleShape))
+            Row {
+                Tab.entries.forEach { t ->
+                    val active = t == selected
+                    Column(
+                        Modifier
+                            .width(itemWidth)
+                            .fillMaxHeight()
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                role = Role.Tab,
+                            ) { onSelect(t) },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
+                    ) {
+                        Icon(
+                            t.icon,
+                            contentDescription = null,
+                            tint = if (active) palette.accent else palette.textMuted,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Text(
+                            t.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (active) palette.accent else palette.textMuted,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

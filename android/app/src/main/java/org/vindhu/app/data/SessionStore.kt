@@ -1,0 +1,130 @@
+package org.vindhu.app.data
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.flow.first
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import java.security.KeyStore
+import java.security.SecureRandom
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+private val Context.dataStore by preferencesDataStore(name = "vindhu")
+
+/** Matrix session fields, mirrored so we can restore without logging in again. */
+@Serializable
+data class StoredMatrixSession(
+    val accessToken: String,
+    val refreshToken: String?,
+    val userId: String,
+    val deviceId: String,
+    val homeserverUrl: String,
+)
+
+/**
+ * Persists the API token, the Matrix session and the chat-store passphrase.
+ * Every value is encrypted with an AES key that lives in the Android Keystore,
+ * so the files on disk are useless without this device's secure hardware.
+ */
+class SessionStore(private val context: Context) {
+    private val apiTokenKey = stringPreferencesKey("api_token")
+    private val matrixSessionKey = stringPreferencesKey("matrix_session")
+    private val storePassKey = stringPreferencesKey("matrix_store_passphrase")
+
+    private val json = Json { ignoreUnknownKeys = true }
+
+    @Volatile private var cachedToken: String? = null
+
+    suspend fun apiToken(): String? = cachedToken ?: read(apiTokenKey)?.also { cachedToken = it }
+
+    suspend fun setApiToken(token: String?) {
+        cachedToken = token
+        write(apiTokenKey, token)
+    }
+
+    suspend fun matrixSession(): StoredMatrixSession? =
+        read(matrixSessionKey)?.let { runCatching { json.decodeFromString<StoredMatrixSession>(it) }.getOrNull() }
+
+    suspend fun setMatrixSession(session: StoredMatrixSession?) =
+        write(matrixSessionKey, session?.let { json.encodeToString(it) })
+
+    private val devicePasswordKey = stringPreferencesKey("matrix_device_password")
+
+    /** The Matrix password only this phone knows (it replaced the API's one-time password). */
+    suspend fun matrixDevicePassword(): String? = read(devicePasswordKey)
+
+    suspend fun setMatrixDevicePassword(password: String?) = write(devicePasswordKey, password)
+
+    private val recoveryKeyKey = stringPreferencesKey("matrix_recovery_key")
+
+    /** The chat backup's recovery key, kept so this phone can show it and re-use it after moving chats. */
+    suspend fun recoveryKey(): String? = read(recoveryKeyKey)
+
+    suspend fun setRecoveryKey(key: String?) = write(recoveryKeyKey, key)
+
+    /** Random passphrase for the Matrix SDK's encrypted SQLite store, created on first use. */
+    suspend fun matrixStorePassphrase(): String {
+        read(storePassKey)?.let { return it }
+        val bytes = ByteArray(32).also { SecureRandom().nextBytes(it) }
+        val pass = Base64.encodeToString(bytes, Base64.NO_WRAP)
+        write(storePassKey, pass)
+        return pass
+    }
+
+    suspend fun clear() {
+        cachedToken = null
+        context.dataStore.edit { it.clear() }
+    }
+
+    private suspend fun read(key: androidx.datastore.preferences.core.Preferences.Key<String>): String? {
+        val stored = context.dataStore.data.first()[key] ?: return null
+        return runCatching { decrypt(stored) }.getOrNull()
+    }
+
+    private suspend fun write(key: androidx.datastore.preferences.core.Preferences.Key<String>, value: String?) {
+        context.dataStore.edit { prefs ->
+            if (value == null) prefs.remove(key) else prefs[key] = encrypt(value)
+        }
+    }
+
+    // ---- Keystore AES-GCM ----
+
+    private fun key(): SecretKey {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (ks.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
+        val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        gen.init(
+            KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build(),
+        )
+        return gen.generateKey()
+    }
+
+    private fun encrypt(plain: String): String {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key()) }
+        val out = cipher.iv + cipher.doFinal(plain.toByteArray())
+        return Base64.encodeToString(out, Base64.NO_WRAP)
+    }
+
+    private fun decrypt(stored: String): String {
+        val data = Base64.decode(stored, Base64.NO_WRAP)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, data, 0, 12))
+        return String(cipher.doFinal(data, 12, data.size - 12))
+    }
+
+    private companion object {
+        const val KEY_ALIAS = "vindhu_session_key"
+    }
+}

@@ -1,0 +1,347 @@
+import { PGlite } from "@electric-sql/pglite";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { makeSession, readSession } from "../src/admin.js";
+import { buildApp } from "../src/app.js";
+import type { Config } from "../src/config.js";
+import { migrate, type Db } from "../src/db.js";
+import { matrixUserId, type MatrixAdmin } from "../src/matrix.js";
+
+const config: Config = {
+  port: 0,
+  databaseUrl: "",
+  jwtSecret: "test-secret",
+  devOtp: true,
+  otpPepper: "pepper",
+  matrix: { internalUrl: "x", publicUrl: "https://api.vindhu.test", serverName: "vindhu.test", registrationSharedSecret: "s", passwordPepper: "p" },
+  internalToken: "internal",
+  contactEmail: "privacy@vindhu.test",
+  siteUrl: "https://vindhu.test",
+  smtpUrl: null,
+  mailFrom: "Vindhu <noreply@vindhu.test>",
+  reviewEmail: null,
+  reviewCode: null,
+  testEmails: [],
+  adminEmails: ["mod@example.com"],
+};
+
+const locks: [string, boolean][] = [];
+const matrix: MatrixAdmin = {
+  async setPassword() { return "created"; },
+  async deactivateUser() {},
+  async setLocked(mxid, locked) { locks.push([mxid, locked]); },
+  async roomState() { return null; },
+  async deleteRoom() {},
+};
+
+const sent: { to: string; subject: string; text: string }[] = [];
+const mailer = { async send(to: string, subject: string, text: string) { sent.push({ to, subject, text }); } };
+
+let db: Db;
+let app: Awaited<ReturnType<typeof buildApp>>;
+let ip = 0;
+
+beforeAll(async () => {
+  const pg = new PGlite();
+  db = {
+    async query(sql, params = []) { return (await pg.query(sql, params as unknown[])).rows as never; },
+    async exec(sql) { await pg.exec(sql); },
+    async close() { await pg.close(); },
+  };
+  await migrate(db);
+  app = await buildApp({ db, config, matrix, mailer });
+});
+
+afterAll(async () => {
+  await app.close();
+  await db.close();
+});
+
+beforeEach(() => {
+  sent.length = 0;
+  locks.length = 0;
+});
+
+const form = { "content-type": "application/x-www-form-urlencoded" };
+
+function inject(method: "GET" | "POST", url: string, opts: { cookie?: string; payload?: string; headers?: Record<string, string> } = {}) {
+  return app.inject({
+    method,
+    url,
+    remoteAddress: `10.1.0.${++ip % 250}`,
+    headers: { host: "api.vindhu.test", ...(opts.payload !== undefined ? form : {}), ...(opts.cookie ? { cookie: opts.cookie } : {}), ...opts.headers },
+    ...(opts.payload !== undefined ? { payload: opts.payload } : {}),
+  });
+}
+
+/** Signs a person up through the real app API and returns their token and id. */
+async function person(name: string, gender: "male" | "female") {
+  const email = `${name.toLowerCase()}@example.com`;
+  const req = await app.inject({ method: "POST", url: "/v1/auth/email/request", remoteAddress: `10.2.0.${++ip % 250}`, payload: { email } });
+  const ver = await app.inject({ method: "POST", url: "/v1/auth/email/verify", remoteAddress: `10.2.0.${++ip % 250}`, payload: { email, code: req.json().devCode } });
+  const { token, userId } = ver.json();
+  const put = await app.inject({
+    method: "PUT", url: "/v1/me/profile", headers: { authorization: `Bearer ${token}` },
+    payload: { displayName: name, gender, birthDate: "1995-01-01", maritalStatus: "never_married" },
+  });
+  expect(put.statusCode).toBe(200);
+  return { token: token as string, id: userId as string };
+}
+
+async function signIn(): Promise<string> {
+  const login = await inject("POST", "/admin/login", { payload: "email=Mod%40Example.com" });
+  expect(login.statusCode).toBe(200);
+  const code = sent.at(-1)!.subject.match(/\d{6}/)![0];
+  const verify = await inject("POST", "/admin/verify", { payload: `email=mod%40example.com&code=${code}` });
+  expect(verify.statusCode).toBe(303);
+  return String(verify.headers["set-cookie"]).split(";")[0];
+}
+
+describe("moderation sign-in", () => {
+  it("shows the sign-in page, and emails a code only to moderators", async () => {
+    const page = await inject("GET", "/admin");
+    expect(page.statusCode).toBe(200);
+    expect(page.body).toContain("Send code");
+    expect(page.headers["content-security-policy"]).toContain("default-src 'none'");
+    expect(page.body).toContain('<meta name="referrer" content="same-origin">'); // so forms send their origin on the HTTP LAN
+
+    const stranger = await inject("POST", "/admin/login", { payload: "email=someone%40example.com" });
+    expect(stranger.body).toContain("Enter your code"); // same page, so moderators can't be guessed
+    expect(sent).toHaveLength(0);
+
+    await inject("POST", "/admin/login", { payload: "email=mod%40example.com" });
+    expect(sent).toHaveLength(1);
+    expect(sent[0].to).toBe("mod@example.com");
+    expect(sent[0].subject).toMatch(/^Vindhu moderation: Your Vindhu code is \d{6}$/);
+  });
+
+  it("signs in with the code once, with a locked-down cookie", async () => {
+    await inject("POST", "/admin/login", { payload: "email=mod%40example.com" });
+    const code = sent.at(-1)!.subject.match(/\d{6}/)![0];
+    const wrong = await inject("POST", "/admin/verify", { payload: `email=mod%40example.com&code=${code === "000000" ? "111111" : "000000"}` });
+    expect(wrong.body).toContain("That code didn&#39;t work");
+    const ok = await inject("POST", "/admin/verify", { payload: `email=mod%40example.com&code=${code}` });
+    expect(ok.statusCode).toBe(303);
+    const cookie = String(ok.headers["set-cookie"]);
+    // Plain HTTP on the LAN, so no Secure flag (browsers would drop the cookie); see the HTTPS case below.
+    expect(cookie).toMatch(/^vindhu_admin=[\w-]+\.[\w-]+; Path=\/admin; Max-Age=43200; HttpOnly; SameSite=Strict$/);
+    const again = await inject("POST", "/admin/verify", { payload: `email=mod%40example.com&code=${code}` });
+    expect(again.statusCode).toBe(200);
+    expect(again.body).toContain("That code didn&#39;t work");
+  });
+
+  it("locks a code after 5 wrong tries", async () => {
+    await inject("POST", "/admin/login", { payload: "email=mod%40example.com" });
+    const code = sent.at(-1)!.subject.match(/\d{6}/)![0];
+    const bad = code === "999999" ? "999998" : "999999";
+    for (let i = 0; i < 5; i++) await inject("POST", "/admin/verify", { payload: `email=mod%40example.com&code=${bad}` });
+    const right = await inject("POST", "/admin/verify", { payload: `email=mod%40example.com&code=${code}` });
+    expect(right.statusCode).toBe(200);
+    expect(right.body).toContain("That code didn&#39;t work");
+  });
+
+  it("rejects forged, tampered, expired and delisted sessions", () => {
+    const s = makeSession("secret", "mod@example.com");
+    expect(readSession("secret", ["mod@example.com"], s)).toBe("mod@example.com");
+    expect(readSession("other", ["mod@example.com"], s)).toBeNull();
+    expect(readSession("secret", ["new@example.com"], s)).toBeNull();
+    expect(readSession("secret", ["mod@example.com"], s, Date.now() + 13 * 3600_000)).toBeNull();
+    const [payload, sig] = s.split(".");
+    const evil = Buffer.from(JSON.stringify({ e: "mod@example.com", x: Date.now() + 1e12 })).toString("base64url");
+    expect(readSession("secret", ["mod@example.com"], `${evil}.${sig}`)).toBeNull();
+    expect(readSession("secret", ["mod@example.com"], payload)).toBeNull();
+    expect(readSession("secret", ["mod@example.com"], "garbage")).toBeNull();
+  });
+
+  it("marks the cookie Secure over HTTPS", async () => {
+    await inject("POST", "/admin/login", { payload: "email=mod%40example.com" });
+    const code = sent.at(-1)!.subject.match(/\d{6}/)![0];
+    const ok = await inject("POST", "/admin/verify", { payload: `email=mod%40example.com&code=${code}`, headers: { "x-forwarded-proto": "https" } });
+    expect(String(ok.headers["set-cookie"])).toContain("; HttpOnly; Secure; SameSite=Strict");
+  });
+
+  it("only answers on the server's own network by default", async () => {
+    expect((await inject("GET", "/admin")).statusCode).toBe(200);
+    const viaTunnel = await inject("GET", "/admin", { headers: { "cf-connecting-ip": "10.0.0.1" } });
+    expect(viaTunnel.statusCode).toBe(404);
+    const outside = await app.inject({ method: "GET", url: "/admin", remoteAddress: "203.0.113.9", headers: { host: "api.vindhu.test" } });
+    expect(outside.statusCode).toBe(404);
+    const login = await app.inject({ method: "POST", url: "/admin/login", remoteAddress: "203.0.113.9", headers: { host: "api.vindhu.test", ...form }, payload: "email=mod%40example.com" });
+    expect(login.statusCode).toBe(404);
+    expect(sent).toHaveLength(0);
+    // The rest of the site is unaffected.
+    expect((await app.inject({ method: "GET", url: "/privacy", remoteAddress: "203.0.113.9" })).statusCode).toBe(200);
+  });
+
+  it("bans an address after 5 wrong emails or codes, like fail2ban (ADMIN_PUBLIC)", async () => {
+    const pub = await buildApp({ db, config: { ...config, adminPublic: true }, matrix, mailer });
+    const from = (remoteAddress: string, method: "GET" | "POST", url: string, payload?: string) =>
+      pub.inject({ method, url, remoteAddress, headers: { host: "api.vindhu.test", ...(payload ? form : {}) }, ...(payload ? { payload } : {}) });
+
+    // Wrong emails.
+    for (let i = 0; i < 4; i++) expect((await from("198.51.100.1", "POST", "/admin/login", `email=guess${i}%40example.com`)).body).toContain("Enter your code");
+    expect((await from("198.51.100.1", "GET", "/admin")).statusCode).toBe(200);
+    await from("198.51.100.1", "POST", "/admin/login", "email=guess4%40example.com");
+    const blocked = await from("198.51.100.1", "GET", "/admin");
+    expect(blocked.statusCode).toBe(403);
+    expect(blocked.body).toContain("Too many failed sign-ins");
+    expect((await from("198.51.100.1", "POST", "/admin/login", "email=mod%40example.com")).statusCode).toBe(403);
+    expect(sent).toHaveLength(0);
+    expect((await from("198.51.100.2", "GET", "/admin")).statusCode).toBe(200); // other addresses are fine
+
+    // Wrong codes for the real moderator address (asking for a code isn't a strike).
+    await from("198.51.100.3", "POST", "/admin/login", "email=mod%40example.com");
+    const code = sent.at(-1)!.subject.match(/\d{6}/)![0];
+    const bad = code === "999999" ? "999998" : "999999";
+    for (let i = 0; i < 4; i++) expect((await from("198.51.100.3", "POST", "/admin/verify", `email=mod%40example.com&code=${bad}`)).statusCode).toBe(200);
+    expect((await from("198.51.100.3", "POST", "/admin/verify", `email=mod%40example.com&code=${bad}`)).statusCode).toBe(403);
+
+    // A right code clears earlier strikes, and the server's own network is never banned.
+    for (let i = 0; i < 5; i++) await from("10.9.9.9", "POST", "/admin/login", `email=typo${i}%40example.com`);
+    expect((await from("10.9.9.9", "GET", "/admin")).statusCode).toBe(200);
+    await pub.close();
+  });
+
+  it("is off entirely without ADMIN_EMAILS", async () => {
+    const off = await buildApp({ db, config: { ...config, adminEmails: [] }, matrix, mailer });
+    expect((await off.inject({ method: "GET", url: "/admin" })).statusCode).toBe(404);
+    expect((await off.inject({ method: "POST", url: "/admin/login", headers: form, payload: "email=mod%40example.com" })).statusCode).toBe(404);
+    await off.close();
+  });
+});
+
+describe("waiting list on the dashboard", () => {
+  it("shows confirmed counts per platform, and no addresses", async () => {
+    await db.query(
+      `INSERT INTO waitlist (email, android, ios, confirmed_at) VALUES
+         ('both@example.com', true, true, now()), ('droid@example.com', true, false, now()),
+         ('pending@example.com', true, true, NULL)`,
+    );
+    const cookie = await signIn();
+    const page = (await inject("GET", "/admin", { cookie })).body;
+    expect(page).toContain("Waiting list");
+    expect(page).toContain(`<span class="tag">2</span> Android`);
+    expect(page).toContain(`<span class="tag">1</span> iPhone`);
+    expect(page).toContain("2 people confirmed · 1 not confirmed yet");
+    expect(page).not.toContain("@example.com");
+    expect((await inject("GET", "/admin?status=closed", { cookie })).body).not.toContain("Waiting list");
+    await db.query("DELETE FROM waitlist");
+  });
+});
+
+describe("moderating reports", () => {
+  it("lists reports with evidence safely, resolves them, and bans and unbans", async () => {
+    const aisha = await person("Aisha", "female");
+    const mal = await person("Mal", "male");
+    sent.length = 0;
+
+    // A report with hostile content in every free-text field.
+    const report = await app.inject({
+      method: "POST", url: "/v1/reports", headers: { authorization: `Bearer ${aisha.token}` },
+      payload: {
+        userId: mal.id, reason: "harassment", details: `<script>alert(1)</script> he kept messaging`,
+        evidence: [
+          { sender: matrixUserId(mal.id, "vindhu.test"), body: `<img src=x onerror=alert(2)>`, timestamp: 1_764_230_700_000 },
+          { sender: matrixUserId(aisha.id, "vindhu.test"), body: "please stop", timestamp: 1_764_230_600_000 },
+        ],
+      },
+    });
+    expect(report.statusCode).toBe(200);
+    // Moderators get one short notice with a link and no details.
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ to: "mod@example.com", subject: "New report on Vindhu" });
+    expect(sent[0].text).toContain("https://api.vindhu.test/admin");
+    expect(sent[0].text).not.toContain("script");
+
+    const cookie = await signIn();
+    const list = await inject("GET", "/admin", { cookie });
+    expect(list.statusCode).toBe(200);
+    expect(list.body).toContain("Open reports <span class=\"muted\">(1)</span>");
+    expect(list.body).not.toContain("<script>alert(1)");
+    expect(list.body).not.toContain("<img src=x");
+    expect(list.body).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
+    // Evidence is in time order and labelled by who sent it.
+    const reporterAt = list.body.indexOf("<b>Reporter</b>");
+    const reportedAt = list.body.indexOf("<b>Reported</b>");
+    expect(reporterAt).toBeGreaterThan(0);
+    expect(reportedAt).toBeGreaterThan(reporterAt);
+    expect(list.body).toContain("Harassment");
+
+    // Ban from the report: the person is banned, their chat account locked, the report resolved.
+    const ban = await inject("POST", `/admin/users/${mal.id}/ban`, { cookie, payload: "" });
+    expect(ban.statusCode).toBe(303);
+    expect(locks).toEqual([[matrixUserId(mal.id, "vindhu.test"), true]]);
+    expect((await app.inject({ method: "GET", url: "/v1/me", headers: { authorization: `Bearer ${mal.token}` } })).statusCode).toBe(401);
+    expect((await inject("GET", "/admin", { cookie })).body).toContain("No open reports");
+    const closed = await inject("GET", "/admin?status=closed", { cookie });
+    expect(closed.body).toContain("Resolved");
+    expect(closed.body).toContain("mod@example.com");
+    const banned = await inject("GET", "/admin/banned", { cookie });
+    expect(banned.body).toContain("Mal");
+    const userPage = await inject("GET", `/admin/users/${mal.id}`, { cookie });
+    expect(userPage.body).toContain("Unban");
+    expect(userPage.body).toContain("mal@example.com");
+
+    const unban = await inject("POST", `/admin/users/${mal.id}/unban`, { cookie, payload: "" });
+    expect(unban.statusCode).toBe(303);
+    expect(locks.at(-1)).toEqual([matrixUserId(mal.id, "vindhu.test"), false]);
+    expect((await app.inject({ method: "GET", url: "/v1/me", headers: { authorization: `Bearer ${mal.token}` } })).statusCode).toBe(200);
+  });
+
+  it("dismisses a report, and sends at most one notice per 15 minutes", async () => {
+    const a = await person("Hawwa", "female");
+    const b = await person("Ziyad", "male");
+    sent.length = 0;
+    for (let i = 0; i < 3; i++) {
+      await app.inject({ method: "POST", url: "/v1/reports", headers: { authorization: `Bearer ${a.token}` }, payload: { userId: b.id, reason: "other" } });
+    }
+    expect(sent.filter((s) => s.subject === "New report on Vindhu")).toHaveLength(0); // the earlier test's report is < 15 min old
+    await db.query("UPDATE reports SET created_at = now() - interval '1 hour'");
+    await app.inject({ method: "POST", url: "/v1/reports", headers: { authorization: `Bearer ${a.token}` }, payload: { userId: b.id, reason: "scam" } });
+    expect(sent.filter((s) => s.subject === "New report on Vindhu")).toHaveLength(1);
+
+    const cookie = await signIn();
+    const [r] = await db.query<{ id: string }>("SELECT id FROM reports WHERE reason = 'scam'");
+    const res = await inject("POST", `/admin/reports/${r.id}/close`, { cookie, payload: "action=dismissed" });
+    expect(res.statusCode).toBe(303);
+    const [after] = await db.query<{ status: string; closed_by: string }>("SELECT status, closed_by FROM reports WHERE id = $1", [r.id]);
+    expect(after).toEqual({ status: "dismissed", closed_by: "mod@example.com" });
+    expect(locks).toHaveLength(0);
+  });
+
+  it("refuses changes without a session or from another site", async () => {
+    const x = await person("Nadha", "female");
+    expect((await inject("POST", `/admin/users/${x.id}/ban`, { payload: "" })).statusCode).toBe(401);
+    expect((await inject("POST", `/admin/users/${x.id}/ban`, { cookie: "vindhu_admin=forged.value", payload: "" })).statusCode).toBe(401);
+    const cookie = await signIn();
+    const foreign = await inject("POST", `/admin/users/${x.id}/ban`, { cookie, payload: "", headers: { origin: "https://evil.example" } });
+    expect(foreign.statusCode).toBe(403);
+    const same = await inject("POST", `/admin/users/${x.id}/ban`, { cookie, payload: "", headers: { origin: "https://api.vindhu.test" } });
+    expect(same.statusCode).toBe(303);
+    const [u] = await db.query<{ banned: boolean }>("SELECT banned FROM users WHERE id = $1", [x.id]);
+    expect(u.banned).toBe(true);
+    expect((await inject("GET", "/admin/users/not-a-uuid", { cookie })).statusCode).toBe(404);
+  });
+
+  it("accepts the admin page's own forms under no-referrer (Origin: null), and refuses other sites", async () => {
+    // What a browser sends behind "Referrer-Policy: no-referrer": a null Origin, but an honest Sec-Fetch-Site.
+    const own = { origin: "null", "sec-fetch-site": "same-origin" };
+    const login = await inject("POST", "/admin/login", { payload: "email=mod%40example.com", headers: own });
+    expect(login.statusCode).toBe(200);
+    const code = sent.at(-1)!.subject.match(/\d{6}/)![0];
+    const verify = await inject("POST", "/admin/verify", { payload: `email=mod%40example.com&code=${code}`, headers: own });
+    expect(verify.statusCode).toBe(303);
+    const cross = { origin: "null", "sec-fetch-site": "cross-site" };
+    expect((await inject("POST", "/admin/login", { payload: "email=mod%40example.com", headers: cross })).statusCode).toBe(403);
+    const cookie = String(verify.headers["set-cookie"]).split(";")[0];
+    const x = await person("Riya", "female");
+    expect((await inject("POST", `/admin/users/${x.id}/ban`, { cookie, payload: "", headers: cross })).statusCode).toBe(403);
+    // No Sec-Fetch-Site (older clients): a null Origin is still refused.
+    expect((await inject("POST", "/admin/login", { payload: "email=mod%40example.com", headers: { origin: "null" } })).statusCode).toBe(403);
+  });
+
+  it("signs out", async () => {
+    const cookie = await signIn();
+    const out = await inject("POST", "/admin/logout", { cookie, payload: "" });
+    expect(String(out.headers["set-cookie"])).toContain("Max-Age=0");
+  });
+});

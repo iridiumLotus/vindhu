@@ -1,0 +1,209 @@
+import Foundation
+
+/// Everything the screens need. The live app talks to the API; demo mode runs on sample data.
+protocol VindhuRepository: AnyObject {
+    var isDemo: Bool { get }
+    func me() async throws -> Me
+    func saveProfile(_ input: ProfileInput) async throws -> Profile
+    /// `cursor` is the previous page's `nextCursor`; nil starts from the top.
+    func discover(_ filter: DiscoverFilter, cursor: String?) async throws -> DiscoverPage
+    func sendInterest(_ id: String) async throws -> InterestResult
+    func interests(_ box: InterestBox) async throws -> [Interest]
+    func accept(_ id: String) async throws -> InterestResult
+    func decline(_ id: String) async throws
+    /// Take back an interest I sent that hasn't been answered.
+    func withdrawInterest(_ id: String) async throws
+    func setFavorite(_ id: String, _ on: Bool) async throws
+    func favorites() async throws -> [Profile]
+    func matches() async throws -> [Match]
+    func unmatch(_ matchId: String) async throws
+    /// Share my hidden name with this match.
+    func shareName(_ matchId: String) async throws
+    func block(_ userId: String) async throws
+    /// `details` is the reporter's own words (up to 2000 characters); evidence is only what they ticked.
+    func report(_ userId: String, reason: ReportReason, details: String, evidence: [ChatMessage]) async throws
+    func deleteAccount() async throws
+}
+
+extension VindhuRepository {
+    /// A report without a description.
+    func report(_ userId: String, reason: ReportReason, evidence: [ChatMessage]) async throws {
+        try await report(userId, reason: reason, details: "", evidence: evidence)
+    }
+}
+
+final class RemoteRepository: VindhuRepository {
+    let api: APIClient
+    init(api: APIClient) { self.api = api }
+
+    var isDemo: Bool { false }
+    func me() async throws -> Me { try await api.me() }
+    func saveProfile(_ input: ProfileInput) async throws -> Profile { try await api.saveProfile(input) }
+    func discover(_ filter: DiscoverFilter, cursor: String?) async throws -> DiscoverPage { try await api.discover(filter, cursor: cursor) }
+    func sendInterest(_ id: String) async throws -> InterestResult { try await api.sendInterest(id) }
+    func interests(_ box: InterestBox) async throws -> [Interest] { try await api.interests(box) }
+    func accept(_ id: String) async throws -> InterestResult { try await api.accept(id) }
+    func decline(_ id: String) async throws { try await api.decline(id) }
+    func withdrawInterest(_ id: String) async throws { try await api.withdrawInterest(id) }
+    func setFavorite(_ id: String, _ on: Bool) async throws { try await api.setFavorite(id, on) }
+    func favorites() async throws -> [Profile] { try await api.favorites() }
+    func matches() async throws -> [Match] { try await api.matches() }
+    func unmatch(_ matchId: String) async throws { try await api.unmatch(matchId) }
+    func shareName(_ matchId: String) async throws { try await api.shareName(matchId) }
+    func block(_ userId: String) async throws { try await api.block(userId) }
+    func report(_ userId: String, reason: ReportReason, details: String, evidence: [ChatMessage]) async throws {
+        let ev = evidence.map {
+            APIClient.Evidence(sender: $0.isOwn ? "me" : "them", body: $0.body, timestamp: Int64($0.timestamp.timeIntervalSince1970 * 1000))
+        }
+        try await api.report(userId, reason: reason, details: String(details.prefix(2000)), evidence: ev.isEmpty ? nil : ev)
+    }
+    func deleteAccount() async throws { try await api.deleteAccount() }
+}
+
+final class DemoRepository: VindhuRepository {
+    private var myProfile: Profile? = DemoData.me
+    private var profiles = DemoData.profiles
+    private var favoriteIds: Set<String> = [DemoData.profiles[1].id]
+    private var sent: Set<String> = []
+    private var received = DemoData.received
+    private var matchList = DemoData.matches
+
+    var isDemo: Bool { true }
+    private func pause() async { try? await Task.sleep(for: .milliseconds(250)) }
+
+    func me() async throws -> Me {
+        await pause()
+        return Me(userId: "demo-me", profile: myProfile, matrixUserId: "@demo:vindhu.local")
+    }
+
+    func saveProfile(_ i: ProfileInput) async throws -> Profile {
+        await pause()
+        let p = Profile(id: "demo-me", displayName: i.displayName, gender: i.gender, age: DemoData.age(from: i.birthDate),
+                        atoll: i.atoll, island: i.island, job: i.job, education: i.education, heightCm: i.heightCm,
+                        maritalStatus: i.maritalStatus, about: i.about, lookingFor: i.lookingFor,
+                        nameHidden: i.nameHidden, art: i.art, artHue: i.artHue, birthDate: i.birthDate,
+                        details: i.details ?? myProfile?.details, interests: i.interests ?? myProfile?.interests)
+        myProfile = p
+        return p
+    }
+
+    func discover(_ f: DiscoverFilter, cursor: String?) async throws -> DiscoverPage {
+        await pause()
+        let matched = Set(matchList.map(\.profile.id))
+        let page: [Profile] = profiles
+            .filter { !sent.contains($0.id) && !matched.contains($0.id) && (f.minAge...f.maxAge).contains($0.age) }
+            .filter { f.atoll == nil || $0.atoll == f.atoll }
+            .map { var p = $0; p.favorite = favoriteIds.contains(p.id); return p }
+        return DiscoverPage(profiles: page, nextCursor: nil)
+    }
+
+    func sendInterest(_ id: String) async throws -> InterestResult {
+        await pause()
+        sent.insert(id)
+        return InterestResult(status: "sent")
+    }
+
+    func interests(_ box: InterestBox) async throws -> [Interest] {
+        await pause()
+        switch box {
+        case .received: return received
+        case .sent: return profiles.filter { sent.contains($0.id) }.map { Interest(profile: $0, status: "pending", sentAt: "") }
+        }
+    }
+
+    func accept(_ id: String) async throws -> InterestResult {
+        await pause()
+        guard let i = received.firstIndex(where: { $0.profile.id == id }) else { return InterestResult(status: "declined") }
+        let interest = received.remove(at: i)
+        let m = Match(id: "m-\(id)", profile: interest.profile, matrixUserId: "@demo-\(id):vindhu.local", roomId: nil, matchedAt: "")
+        matchList.insert(m, at: 0)
+        return InterestResult(status: "matched", matchId: m.id)
+    }
+
+    func decline(_ id: String) async throws { received.removeAll { $0.profile.id == id } }
+    func withdrawInterest(_ id: String) async throws { await pause(); sent.remove(id) }
+    func setFavorite(_ id: String, _ on: Bool) async throws { if on { favoriteIds.insert(id) } else { favoriteIds.remove(id) } }
+    func favorites() async throws -> [Profile] { profiles.filter { favoriteIds.contains($0.id) } }
+    func matches() async throws -> [Match] { await pause(); return matchList }
+    func unmatch(_ matchId: String) async throws { matchList.removeAll { $0.id == matchId } }
+    func shareName(_ matchId: String) async throws {
+        await pause()
+        if let i = matchList.firstIndex(where: { $0.id == matchId }) { matchList[i].nameSharedByMe = true }
+    }
+    func block(_ userId: String) async throws {
+        matchList.removeAll { $0.profile.id == userId }
+        profiles.removeAll { $0.id == userId }
+        received.removeAll { $0.profile.id == userId }
+    }
+    func report(_ userId: String, reason: ReportReason, details: String, evidence: [ChatMessage]) async throws { await pause() }
+    func deleteAccount() async throws { myProfile = nil }
+}
+
+/// Sample people for demo mode, screenshots and store review. All fictional.
+enum DemoData {
+    static func age(from birthDate: String) -> Int {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd"
+        guard let d = f.date(from: birthDate) else { return 0 }
+        return Calendar.current.dateComponents([.year], from: d, to: .now).year ?? 0
+    }
+
+    static let me = Profile(
+        id: "demo-me", displayName: "Ahmed", gender: "male", age: 30, atoll: "Kaafu", island: "Malé",
+        job: "Software engineer", education: "Degree", heightCm: 175, maritalStatus: "never_married",
+        about: "Quiet weekends, early fishing trips and good books. Looking for someone kind to build a home with.",
+        birthDate: "1996-02-14")
+
+    static let profiles: [Profile] = [
+        Profile(id: "p1", displayName: "Aishath", gender: "female", age: 28, atoll: "Gnaviyani", island: "Fuvahmulah",
+                job: "Teacher", education: "Degree", heightCm: 160, maritalStatus: "never_married",
+                about: "Happiest by the sea with a good book. Teaching is my calling, and family comes first.",
+                details: ["smoking": "no", "children": "none", "wantsChildren": "yes", "moveIsland": "maybe", "livesWith": "family", "schedule": "early"],
+                interests: ["reading", "snorkelling", "baking", "travel"]),
+        Profile(id: "p2", displayName: "Mariyam", gender: "female", age: 27, atoll: "Seenu", island: "Hithadhoo",
+                job: "Nurse", education: "Diploma", heightCm: 158, maritalStatus: "never_married",
+                about: "Night shifts taught me patience. Family means everything to me. I make the best mas huni on Addu."),
+        Profile(id: "p3", displayName: "Fathimath", gender: "female", age: 31, atoll: "Kaafu", island: "Malé",
+                job: "Civil servant", education: "Master's", heightCm: 163, maritalStatus: "divorced",
+                about: "Calm, organised and a big believer in second chances. Weekend snorkeler."),
+        Profile(id: "p4", displayName: "Hawwa", gender: "female", age: 26, atoll: "Haa Dhaalu", island: "Kulhudhuffushi",
+                job: "Accountant", education: "Degree", heightCm: 155, maritalStatus: "never_married",
+                about: "Numbers by day, baking by night. Looking for someone ready to settle down."),
+        Profile(id: "p5", displayName: "Aminath", gender: "female", age: 29, atoll: "Gaafu Dhaalu", island: "Thinadhoo",
+                job: "Doctor", education: "MBBS", heightCm: 165, maritalStatus: "never_married",
+                about: "Working at the regional hospital. I want a partner who supports each other's goals."),
+        Profile(id: "p6", displayName: "Shifa", gender: "female", age: 25, atoll: "Kaafu", island: "Hulhumalé",
+                job: "Designer", education: "Degree", heightCm: 157, maritalStatus: "never_married",
+                about: "Sketchbook always in my bag. Sunsets at the beach, long talks and kindness."),
+    ]
+
+    static let received: [Interest] = [
+        Interest(profile: Profile(id: "r1", displayName: "Nashwa", gender: "female", age: 27, atoll: "Laamu", island: "Gan",
+                                  job: "Pharmacist", education: "Degree", heightCm: 159, maritalStatus: "never_married",
+                                  about: "Simple, honest and close to my family."), status: "pending", sentAt: ""),
+        Interest(profile: Profile(id: "r2", displayName: "Raheema", gender: "female", age: 30, atoll: "Raa", island: "Ungoofaaru",
+                                  job: "Island council officer", education: "Diploma", heightCm: 161, maritalStatus: "widowed",
+                                  about: "Strong faith, warm heart. Looking for a respectful, patient partner."), status: "pending", sentAt: ""),
+    ]
+
+    static let matches: [Match] = [
+        Match(id: "m1", profile: Profile(id: "q1", displayName: "Shaha", gender: "female", age: 28, atoll: "Alifu Alifu", island: "Rasdhoo",
+                                         job: "Resort HR manager", education: "Degree", heightCm: 162, maritalStatus: "never_married",
+                                         about: "Island girl working on resorts. Love diving and family dinners."),
+              matrixUserId: "@demo-q1:vindhu.local", roomId: "!demo1:vindhu.local", matchedAt: ""),
+        Match(id: "m2", profile: Profile(id: "q2", displayName: "Liusha", gender: "female", age: 26, atoll: "Kaafu", island: "Malé",
+                                         job: "Lawyer", education: "LLB", heightCm: 156, maritalStatus: "never_married",
+                                         about: "Coffee, books and debates I usually win."),
+              matrixUserId: "@demo-q2:vindhu.local", roomId: nil, matchedAt: ""),
+    ]
+
+    static let conversations: [String: [ChatMessage]] = [
+        "m1": [
+            ChatMessage(id: "1", body: "Assalaamu alaikum! Thank you for accepting 🙂", isOwn: true, timestamp: Date(timeIntervalSince1970: 1_764_230_400)),
+            ChatMessage(id: "2", body: "Wa alaikumussalaam! Nice to meet you, Ahmed.", isOwn: false, timestamp: Date(timeIntervalSince1970: 1_764_230_700)),
+            ChatMessage(id: "3", body: "Your profile says you dive. Where's your favourite spot?", isOwn: true, timestamp: Date(timeIntervalSince1970: 1_764_231_000)),
+            ChatMessage(id: "4", body: "Rasdhoo Madivaru, hammerheads in the early morning. You should try it!", isOwn: false, timestamp: Date(timeIntervalSince1970: 1_764_231_300)),
+            ChatMessage(id: "5", body: "That sounds amazing. Maybe our families could meet first 😄", isOwn: true, timestamp: Date(timeIntervalSince1970: 1_764_231_600)),
+        ],
+    ]
+}

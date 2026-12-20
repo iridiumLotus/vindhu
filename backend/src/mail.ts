@@ -1,0 +1,59 @@
+import nodemailer from "nodemailer";
+import { EMAIL_LOGO_GIF_BASE64 } from "./emailLogo.js";
+import { LOGO_CID } from "./emails.js";
+
+/**
+ * Sends email. `html` is optional; `text` is always sent as the plain-text part. `headers` are
+ * extra headers we set ourselves (e.g. List-Unsubscribe), never user input.
+ */
+export interface Mailer {
+  send(to: string, subject: string, text: string, html?: string, headers?: Record<string, string>): Promise<void>;
+}
+
+/** Local development: prints the email instead of sending it. */
+export class LogMailer implements Mailer {
+  async send(to: string, subject: string, text: string): Promise<void> {
+    console.log(`[mail] to ${to}: ${subject} | ${text}`);
+  }
+}
+
+const logo = Buffer.from(EMAIL_LOGO_GIF_BASE64, "base64");
+
+/**
+ * Any SMTP server, configured with one URL, e.g. an account with an app password:
+ * smtps://user%40example.com:APP_PASSWORD@smtp.example.com:465
+ */
+export class SmtpMailer implements Mailer {
+  private readonly transport: ReturnType<typeof nodemailer.createTransport>;
+
+  constructor(url: string, private readonly from: string) {
+    this.transport = nodemailer.createTransport(url);
+  }
+
+  async send(to: string, subject: string, text: string, html?: string, headers?: Record<string, string>): Promise<void> {
+    // The recipient is a single address that already passed normalizeEmail. The logo is attached
+    // inline (cid:) so mail apps show it without loading remote content.
+    await this.transport.sendMail({
+      from: this.from,
+      to,
+      subject,
+      text,
+      ...(headers ? { headers } : {}),
+      ...(html
+        ? { html, attachments: [{ filename: "vindhu.gif", content: logo, contentType: "image/gif", cid: LOGO_CID, contentDisposition: "inline" as const }] }
+        : {}),
+      disableFileAccess: true,
+      disableUrlAccess: true,
+    });
+  }
+}
+
+/**
+ * Lowercases and checks a plain address (name@domain.tld). Deliberately strict: no quoted
+ * local parts, comments or display names, so nothing unusual ever reaches the mail library.
+ */
+export function normalizeEmail(input: string): string | null {
+  const email = input.trim().toLowerCase();
+  if (email.length > 254) return null;
+  return /^[a-z0-9._%+-]{1,64}@[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,24}$/.test(email) ? email : null;
+}

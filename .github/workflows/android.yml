@@ -1,0 +1,89 @@
+name: android
+
+on:
+  push:
+    branches: [main]
+    paths: ['android/**', '.github/workflows/android.yml', 'ci/android-screens.sh']
+  pull_request:
+    paths: ['android/**', '.github/workflows/android.yml', 'ci/android-screens.sh']
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      BUILD_NUMBER: ${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v4
+      # Release builds need the production API URL and the upload key, so only the signed
+      # bundle step below builds one.
+      - name: Build debug APK
+        working-directory: android
+        run: ./gradlew assembleDebug --no-configuration-cache
+      # Store bundle signed with the Play upload key. Runs once the upload-key secrets exist
+      # (see docs/RELEASING.md); the production API URL comes from the VINDHU_API_URL variable.
+      - name: Signed release bundle for Google Play
+        if: env.HAS_UPLOAD_KEY == 'true'
+        working-directory: android
+        env:
+          HAS_UPLOAD_KEY: ${{ secrets.VINDHU_UPLOAD_KEYSTORE_B64 != '' }}
+          VINDHU_API_URL: ${{ vars.VINDHU_API_URL }}
+          VINDHU_UPLOAD_KEYSTORE: ${{ runner.temp }}/vindhu-upload.jks
+          VINDHU_UPLOAD_STORE_PASSWORD: ${{ secrets.VINDHU_UPLOAD_STORE_PASSWORD }}
+          VINDHU_UPLOAD_KEY_ALIAS: ${{ secrets.VINDHU_UPLOAD_KEY_ALIAS }}
+          VINDHU_UPLOAD_KEY_PASSWORD: ${{ secrets.VINDHU_UPLOAD_KEY_PASSWORD }}
+        run: |
+          echo "${{ secrets.VINDHU_UPLOAD_KEYSTORE_B64 }}" | base64 --decode > "$VINDHU_UPLOAD_KEYSTORE"
+          ./gradlew bundleRelease --no-configuration-cache
+          rm -f "$VINDHU_UPLOAD_KEYSTORE"
+      - uses: actions/upload-artifact@v4
+        if: hashFiles('android/app/build/outputs/bundle/release/app-release.aab') != ''
+        with:
+          name: vindhu-play-bundle
+          path: android/app/build/outputs/bundle/release/app-release.aab
+          retention-days: 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vindhu-android-apks
+          path: |
+            android/app/build/outputs/apk/debug/app-debug.apk
+            android/app/build/outputs/apk/release/app-release.apk
+
+      - name: Free disk space for the emulator
+        run: |
+          (cd android && ./gradlew --stop) || true
+          rm -rf android/app/build/intermediates android/app/build/tmp
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost /usr/local/lib/node_modules
+          df -h /
+      - name: Enable KVM for the emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Screenshots (demo mode on an API 34 emulator)
+        # Best effort: CI emulators render in software, so a slow boot should not fail the build.
+        continue-on-error: true
+        timeout-minutes: 25
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          profile: pixel_7
+          cores: 4
+          ram-size: 4096M
+          disk-size: 3072M
+          emulator-boot-timeout: 900
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          script: bash ci/android-screens.sh android/app/build/outputs/apk/debug/app-debug.apk build/shots/android
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vindhu-android-screenshots
+          path: build/shots/android

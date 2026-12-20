@@ -1,0 +1,326 @@
+import Foundation
+
+struct Profile: Codable, Identifiable, Hashable {
+    var id: String
+    var displayName: String
+    var gender: String
+    var age: Int
+    var atoll: String
+    var island: String
+    var job: String = ""
+    var education: String = ""
+    var heightCm: Int?
+    var maritalStatus: String
+    var about: String = ""
+    var lookingFor: String = "marriage"
+    /// Others see "Anonymous" (the API already swaps the name) until both people share names.
+    var nameHidden: Bool = false
+    /// Flower art the person picked (0..<artStyles); nil means art generated from their id.
+    var art: Int?
+    /// Hue rotation in degrees for the art; nil keeps its original colours.
+    var artHue: Int?
+    var favorite: Bool?
+    var birthDate: String?
+    /// Optional answers keyed by `detailFields` (smoking, children, ...). Optional so older JSON still decodes.
+    var details: [String: String]?
+    var interests: [String]?
+
+    var maritalLabel: String {
+        switch maritalStatus {
+        case "never_married": "Never married"
+        case "divorced": "Divorced"
+        case "widowed": "Widowed"
+        case "married": "Married"
+        default: maritalStatus
+        }
+    }
+
+    var lookingForLabel: String { Profile.label(forLookingFor: lookingFor) }
+
+    static func label(forLookingFor value: String) -> String {
+        switch value {
+        case "marriage": "Marriage"
+        case "second_wife": "Second wife"
+        case "third_wife": "Third wife"
+        case "fourth_wife": "Fourth wife"
+        case "not_sure": "Not sure yet"
+        case "friendship": "Friendship"
+        default: value
+        }
+    }
+
+    var heightLabel: String? {
+        guard let cm = heightCm else { return nil }
+        let inches = Int(Double(cm) / 2.54)
+        return "\(inches / 12)' \(inches % 12)\" (\(cm) cm)"
+    }
+}
+
+struct ProfileInput: Codable {
+    var displayName: String
+    var gender: String
+    var birthDate: String
+    var atoll: String
+    var island: String
+    var job: String
+    var education: String
+    var heightCm: Int?
+    var maritalStatus: String
+    var about: String
+    var lookingFor: String = "marriage"
+    var nameHidden: Bool = false
+    var art: Int?
+    var artHue: Int?
+    /// Nil keeps what is saved (the sign-up form doesn't ask for these).
+    var details: [String: String]?
+    var interests: [String]?
+}
+
+struct Me: Codable {
+    var userId: String
+    var profile: Profile?
+    var matrixUserId: String
+}
+
+struct Interest: Codable, Identifiable {
+    var profile: Profile
+    var status: String
+    var sentAt: String
+    var id: String { profile.id }
+}
+
+struct Match: Codable, Identifiable, Hashable {
+    var id: String
+    var profile: Profile
+    var matrixUserId: String
+    var roomId: String?
+    var matchedAt: String
+    var nameSharedByMe: Bool = false
+    var nameSharedByThem: Bool = false
+}
+
+struct InterestResult: Codable {
+    var status: String
+    var matchId: String?
+}
+
+struct MatrixCredentials: Codable {
+    var homeserverUrl: String
+    var userId: String
+    var username: String
+    var password: String
+}
+
+struct DiscoverFilter: Equatable {
+    var minAge = 18
+    var maxAge = 60
+    var atoll: String?
+}
+
+/// One page of Discover. `nextCursor` is nil on the last page.
+struct DiscoverPage: Decodable {
+    var profiles: [Profile]
+    var nextCursor: String?
+}
+
+enum InterestBox: String { case received, sent }
+
+enum ReportReason: String, CaseIterable, Identifiable {
+    case fakeProfile = "fake_profile"
+    case harassment
+    case inappropriate
+    case scam
+    case underage
+    case other
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .fakeProfile: "Fake profile"
+        case .harassment: "Harassment"
+        case .inappropriate: "Inappropriate content"
+        case .scam: "Scam or money request"
+        case .underage: "Under 18"
+        case .other: "Something else"
+        }
+    }
+}
+
+struct ChatMessage: Identifiable, Equatable {
+    var id: String
+    var body: String
+    var isOwn: Bool
+    var timestamp: Date
+    /// Still sending (a local echo the server hasn't confirmed yet).
+    var pending = false
+    /// Sending failed (e.g. no connection); it can be retried.
+    var failed = false
+    /// The key for this message hasn't reached this device (yet).
+    var undecryptable = false
+    /// Not sent: the other person's security key changed and must be accepted first.
+    var identityChanged = false
+    /// Set for a photo message (then `body` is just "Photo").
+    var photo: ChatPhoto? = nil
+}
+
+/// A photo in a chat. `source` and `thumbnail` are opaque keys the chat service turns back into
+/// the (encrypted) files; the apps never show a photo before it's decrypted on the phone.
+struct ChatPhoto: Equatable, Hashable {
+    var source: String
+    var thumbnail: String?
+    var width: Int
+    var height: Int
+}
+
+/// A photo ready to send: already resized and re-encoded, so no location or camera data is left in it.
+struct PreparedPhoto {
+    var jpeg: Data
+    var width: Int
+    var height: Int
+    var thumb: Data
+    var thumbWidth: Int
+    var thumbHeight: Int
+}
+
+/// Dhivehi labels shown beside English ones. Have a native speaker review before release.
+enum Dv {
+    static let app = "ވިންދު"
+    static let marriage = "ކައިވެނި"
+    static let name = "ނަން"
+    static let gender = "ޖިންސު"
+    static let birthDate = "އުފަން ތާރީޚު"
+    static let atoll = "އަތޮޅު"
+    static let island = "ރަށް"
+    static let job = "ވަޒީފާ"
+    static let education = "ތަޢުލީމު"
+    static let height = "އިސްކޮޅު"
+    static let status = "ހާލަތު"
+    static let about = "ތަޢާރަފު"
+    static let lookingFor = "ހޯދަނީ"
+    static let art = "ކާޑު"
+    static let colour = "ކުލަ"
+}
+
+let atolls = [
+    "Kaafu", "Haa Alifu", "Haa Dhaalu", "Shaviyani", "Noonu", "Raa", "Baa", "Lhaviyani",
+    "Alifu Alifu", "Alifu Dhaalu", "Vaavu", "Meemu", "Faafu", "Dhaalu", "Thaa", "Laamu",
+    "Gaafu Alifu", "Gaafu Dhaalu", "Gnaviyani", "Seenu",
+]
+
+/// Standard atoll codes, as written in addresses ("Gn. Fuvahmulah").
+let atollCodes: [String: String] = [
+    "Haa Alifu": "HA", "Haa Dhaalu": "HDh", "Shaviyani": "Sh", "Noonu": "N", "Raa": "R",
+    "Baa": "B", "Lhaviyani": "Lh", "Kaafu": "K", "Alifu Alifu": "AA", "Alifu Dhaalu": "ADh",
+    "Vaavu": "V", "Meemu": "M", "Faafu": "F", "Dhaalu": "Dh", "Thaa": "Th", "Laamu": "L",
+    "Gaafu Alifu": "GA", "Gaafu Dhaalu": "GDh", "Gnaviyani": "Gn", "Seenu": "S",
+]
+
+extension Profile {
+    /// "K. Malé"; just the atoll when no island was given.
+    var islandAddress: String {
+        if island.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return atoll }
+        return atollCodes[atoll].map { "\($0). \(island)" } ?? island
+    }
+
+    /// "K. Malé", or "" when no place was given.
+    var place: String { islandAddress.trimmingCharacters(in: .whitespacesAndNewlines) }
+}
+
+/// The "Married" status and second/third/fourth-wife options are built (the API accepts them,
+/// wife options for men only) but hidden in the app for now. Flip this to offer them.
+let showMultipleWivesOptions = false
+
+let maritalOptions: [(String, String)] = [
+    ("never_married", "Never married"),
+    ("divorced", "Divorced"),
+    ("widowed", "Widowed"),
+] + (showMultipleWivesOptions ? [("married", "Married")] : [])
+
+/// Wife options only make sense for men; the API enforces the same rule.
+func lookingForOptions(gender: String) -> [(String, String)] {
+    let wives: [(String, String)] = showMultipleWivesOptions && gender == "male"
+        ? [("second_wife", "Second wife"), ("third_wife", "Third wife"), ("fourth_wife", "Fourth wife")]
+        : []
+    return [("marriage", "Marriage")] + wives + [("not_sure", "Not sure yet"), ("friendship", "Friendship")]
+}
+
+/// One answer: `choice` on the edit form, `phrase` on someone's profile.
+struct DetailOption {
+    let value: String
+    let choice: String
+    let phrase: String
+}
+
+struct DetailField {
+    let key: String
+    let label: String
+    let icon: String
+    let options: [DetailOption]
+}
+
+/// Optional "more about you" questions, asked after sign-up. Keep keys and values in step with the
+/// API (backend/src/app.ts DETAILS) and Android. Nothing that clashes with local norms or the faith.
+let detailFields: [DetailField] = [
+    DetailField(key: "smoking", label: "Smoking", icon: "lungs", options: [
+        DetailOption(value: "no", choice: "No", phrase: "Doesn't smoke"),
+        DetailOption(value: "sometimes", choice: "Sometimes", phrase: "Smokes sometimes"),
+        DetailOption(value: "yes", choice: "Yes", phrase: "Smokes"),
+    ]),
+    DetailField(key: "children", label: "Children", icon: "figure.and.child.holdinghands", options: [
+        DetailOption(value: "none", choice: "None", phrase: "No children"),
+        DetailOption(value: "have", choice: "Have children", phrase: "Has children"),
+    ]),
+    DetailField(key: "wantsChildren", label: "Want children", icon: "figure.2.and.child.holdinghands", options: [
+        DetailOption(value: "yes", choice: "Yes", phrase: "Wants children"),
+        DetailOption(value: "not_sure", choice: "Not sure", phrase: "Not sure about children"),
+        DetailOption(value: "no", choice: "No", phrase: "Doesn't want children"),
+    ]),
+    DetailField(key: "moveIsland", label: "Move islands after marriage", icon: "ferry", options: [
+        DetailOption(value: "yes", choice: "Happy to", phrase: "Happy to move islands"),
+        DetailOption(value: "maybe", choice: "Maybe", phrase: "Open to moving islands"),
+        DetailOption(value: "no", choice: "Rather not", phrase: "Would rather not move islands"),
+    ]),
+    DetailField(key: "livesWith", label: "Lives with", icon: "house", options: [
+        DetailOption(value: "family", choice: "Family", phrase: "Lives with family"),
+        DetailOption(value: "alone", choice: "Alone", phrase: "Lives alone"),
+        DetailOption(value: "others", choice: "Housemates", phrase: "Lives with housemates"),
+    ]),
+    DetailField(key: "exercise", label: "Exercise", icon: "figure.run", options: [
+        DetailOption(value: "often", choice: "Often", phrase: "Exercises often"),
+        DetailOption(value: "sometimes", choice: "Sometimes", phrase: "Exercises sometimes"),
+        DetailOption(value: "rarely", choice: "Rarely", phrase: "Rarely exercises"),
+    ]),
+    DetailField(key: "schedule", label: "Early bird or night owl", icon: "sun.horizon", options: [
+        DetailOption(value: "early", choice: "Early bird", phrase: "Early bird"),
+        DetailOption(value: "night", choice: "Night owl", phrase: "Night owl"),
+    ]),
+    DetailField(key: "personality", label: "Personality", icon: "face.smiling", options: [
+        DetailOption(value: "introvert", choice: "Introvert", phrase: "Introvert"),
+        DetailOption(value: "between", choice: "In between", phrase: "Between introvert and extrovert"),
+        DetailOption(value: "extrovert", choice: "Extrovert", phrase: "Extrovert"),
+    ]),
+]
+
+extension Profile {
+    /// The answered ones, as icon and phrase, in `detailFields` order.
+    var detailFacts: [(icon: String, text: String)] {
+        detailFields.compactMap { f in
+            f.options.first { $0.value == details?[f.key] }.map { (icon: f.icon, text: $0.phrase) }
+        }
+    }
+}
+
+let maxInterests = 5
+
+/// Interests to pick from (no free text, so nothing to moderate). Keep in step with the API and Android.
+let interestOptions: [(String, String)] = [
+    ("fishing", "Fishing"), ("diving", "Diving"), ("snorkelling", "Snorkelling"), ("surfing", "Surfing"),
+    ("swimming", "Swimming"), ("football", "Football"), ("volleyball", "Volleyball"), ("badminton", "Badminton"),
+    ("gym", "Gym"), ("running", "Running"), ("cycling", "Cycling"), ("reading", "Reading"), ("writing", "Writing"),
+    ("cooking", "Cooking"), ("baking", "Baking"), ("travel", "Travel"), ("photography", "Photography"), ("art", "Art"),
+    ("music", "Music"), ("bodu_beru", "Bodu beru"), ("gaming", "Gaming"), ("films", "Films"), ("gardening", "Gardening"),
+    ("volunteering", "Volunteering"), ("tech", "Tech"), ("business", "Business"), ("fashion", "Fashion"), ("coffee", "Coffee"),
+]
+
+func interestLabel(_ key: String) -> String? { interestOptions.first { $0.0 == key }?.1 }

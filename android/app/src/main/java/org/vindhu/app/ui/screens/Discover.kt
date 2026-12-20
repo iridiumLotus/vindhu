@@ -1,0 +1,499 @@
+package org.vindhu.app.ui.screens
+
+import android.content.Context
+import android.content.SharedPreferences
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.systemGestureExclusion
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextAlign
+import kotlin.math.roundToInt
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.LocationOn
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.School
+import androidx.compose.material.icons.outlined.Straighten
+import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material.icons.outlined.WorkOutline
+import androidx.compose.ui.text.font.FontWeight
+import org.vindhu.app.ui.theme.DarkPalette
+import org.vindhu.app.data.place
+import androidx.compose.material3.Icon
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.pager.VerticalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarBorder
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.RangeSlider
+import androidx.compose.material3.RangeSliderState
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
+import kotlinx.coroutines.launch
+import org.vindhu.app.data.DiscoverFilter
+import org.vindhu.app.data.Profile
+import org.vindhu.app.data.ReportReason
+import org.vindhu.app.data.maritalLabel
+import org.vindhu.app.ui.Atolls
+import org.vindhu.app.ui.islandAddress
+import org.vindhu.app.ui.LocalContainer
+import org.vindhu.app.ui.components.CenteredMessage
+import org.vindhu.app.ui.components.ErrorRetry
+import org.vindhu.app.ui.components.Loadable
+import org.vindhu.app.ui.components.Loading
+import org.vindhu.app.ui.components.rememberLoader
+import org.vindhu.app.ui.components.ProfileArt
+import org.vindhu.app.ui.components.ScreenHeader
+import org.vindhu.app.ui.glass.Panel
+import org.vindhu.app.ui.glass.ActionButton
+import org.vindhu.app.ui.glass.GlassIconButton
+import org.vindhu.app.ui.glass.LocalHazeState
+import org.vindhu.app.ui.theme.LocalPalette
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DiscoverScreen(openFirst: Boolean = false) {
+    val repo = LocalContainer.current.repository
+    val scope = rememberCoroutineScope()
+    val snackbar = remember { SnackbarHostState() }
+    val prefs = LocalContext.current.let { remember { it.getSharedPreferences("discover", Context.MODE_PRIVATE) } }
+    // Kept across tab switches and restarts.
+    var filter by remember { mutableStateOf(loadFilter(prefs)) }
+    val loader = rememberLoader(filter) { repo.discover(filter) }
+    // The loaded list, which then changes locally as people are sent interests, blocked, starred.
+    val profiles = remember { mutableStateListOf<Profile>() }
+    // Where the next page starts; null once everything is loaded.
+    var nextCursor by remember { mutableStateOf<String?>(null) }
+    var loadingMore by remember { mutableStateOf(false) }
+    var showFilter by remember { mutableStateOf(false) }
+    var openId by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(loader.value) {
+        loader.value?.let { profiles.clear(); profiles.addAll(it.profiles); nextCursor = it.nextCursor }
+        if (openFirst && openId == null) openId = profiles.firstOrNull()?.id
+    }
+
+    fun loadMore() {
+        val cursor = nextCursor ?: return
+        if (loadingMore) return
+        loadingMore = true
+        val f = filter
+        scope.launch {
+            runCatching { repo.discover(f, cursor) }.onSuccess { page ->
+                // A filter change or refresh started over meanwhile.
+                if (nextCursor != cursor || filter != f) return@onSuccess
+                profiles.addAll(page.profiles.filter { p -> profiles.none { it.id == p.id } })
+                nextCursor = page.nextCursor
+            }
+            loadingMore = false
+        }
+    }
+
+    fun remove(p: Profile) {
+        profiles.removeAll { it.id == p.id }
+        if (openId == p.id) openId = null
+    }
+    fun interest(p: Profile) {
+        scope.launch {
+            runCatching { repo.sendInterest(p.id) }
+                .onSuccess {
+                    remove(p)
+                    snackbar.showSnackbar(
+                        if (it.status == "matched") "It's a match. Say salaam in Chats" else "Interest sent. If they feel the same, it's a match",
+                    )
+                }
+                .onFailure { snackbar.showSnackbar("Couldn't send. Check your connection and try again.") }
+        }
+    }
+    fun favorite(p: Profile, fav: Boolean) {
+        scope.launch {
+            runCatching { repo.setFavorite(p.id, fav) }.onSuccess {
+                val i = profiles.indexOfFirst { it.id == p.id }
+                if (i >= 0) profiles[i] = profiles[i].copy(favorite = fav)
+            }
+        }
+    }
+    fun block(p: Profile) { scope.launch { runCatching { repo.block(p.id) }; remove(p) } }
+    fun report(p: Profile, reason: ReportReason) {
+        scope.launch {
+            runCatching { repo.report(p.id, reason, "", emptyList()) }
+            snackbar.showSnackbar("Thanks. Our team will review this profile.")
+        }
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize()) {
+            ScreenHeader("Discover", if (profiles.isEmpty()) null else "${profiles.size} ${if (profiles.size == 1) "person" else "people"} match your filters") {
+                GlassIconButton(Icons.Rounded.Tune, "Filters", { showFilter = true })
+            }
+            val state = loader.state
+            when {
+                state is Loadable.Loading -> Loading()
+                state is Loadable.Failed -> ErrorRetry(state.message, onRetry = loader::retry)
+                profiles.isEmpty() && nextCursor == null ->
+                    CenteredMessage("That's everyone for now", "Try widening your filters, or check back later.")
+                else -> {
+                    val pager = rememberPagerState { profiles.size }
+                    // On the last card (or none left here), fetch the next page.
+                    LaunchedEffect(pager.currentPage, profiles.size, nextCursor) {
+                        if (pager.currentPage >= profiles.lastIndex) loadMore()
+                    }
+                    VerticalPager(
+                        state = pager,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 100.dp),
+                        // Wide enough that the next card starts below the screen instead of under the tab bar.
+                        pageSpacing = 120.dp,
+                        key = { profiles[it].id },
+                    ) { page ->
+                        val p = profiles[page]
+                        ProfileCard(
+                            profile = p,
+                            onInterest = { interest(p) },
+                            onFavorite = { favorite(p, it) },
+                            onBlock = { block(p) },
+                            onReport = { report(p, it) },
+                            onOpen = { openId = p.id },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                }
+            }
+        }
+        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp))
+    }
+
+    profiles.firstOrNull { it.id == openId }?.let { p ->
+        ProfileDetail(
+            profile = p,
+            onDismiss = { openId = null },
+            onInterest = { interest(p) },
+            onFavorite = { favorite(p, it) },
+            onReport = { report(p, it) },
+            onBlock = { block(p) },
+        )
+    }
+
+    if (showFilter) {
+        ModalBottomSheet(onDismissRequest = { showFilter = false }, containerColor = LocalPalette.current.base) {
+            FilterSheet(filter) {
+                filter = it
+                saveFilter(prefs, it)
+                showFilter = false
+            }
+        }
+    }
+}
+
+private fun loadFilter(prefs: SharedPreferences) = DiscoverFilter(
+    prefs.getInt("minAge", DiscoverFilter().minAge),
+    prefs.getInt("maxAge", DiscoverFilter().maxAge),
+    prefs.getString("atoll", null),
+)
+
+private fun saveFilter(prefs: SharedPreferences, f: DiscoverFilter) {
+    prefs.edit().putInt("minAge", f.minAge).putInt("maxAge", f.maxAge).putString("atoll", f.atoll).apply()
+}
+
+
+private const val MIN_AGE = 18f
+private const val MAX_AGE = 70f
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun FilterSheet(current: DiscoverFilter, onApply: (DiscoverFilter) -> Unit) {
+    val palette = LocalPalette.current
+    val ages = remember {
+        RangeSliderState(current.minAge.toFloat(), current.maxAge.toFloat(), (MAX_AGE - MIN_AGE).toInt() - 1, MIN_AGE..MAX_AGE)
+    }
+    var atoll by remember { mutableStateOf(current.atoll) }
+    var open by remember { mutableStateOf(false) }
+    // Only the slider row spans the sheet's full width; everything else is inset.
+    val side = Modifier.padding(horizontal = 24.dp)
+    Column(Modifier.padding(bottom = 32.dp)) {
+        Text("Filters", style = MaterialTheme.typography.titleLarge, color = palette.text, modifier = side)
+        Spacer(Modifier.height(20.dp))
+        Row(side, verticalAlignment = Alignment.CenterVertically) {
+            Text("Age", style = MaterialTheme.typography.titleMedium, color = palette.text, modifier = Modifier.weight(1f))
+            val hi = ages.endValue.roundToInt()
+            Text(
+                "${ages.startValue.roundToInt()}–${if (hi >= MAX_AGE.toInt()) "$hi+" else "$hi"}",
+                style = MaterialTheme.typography.titleMedium,
+                color = palette.accent,
+            )
+        }
+        Spacer(Modifier.height(4.dp))
+        val colors = SliderDefaults.colors(
+            thumbColor = palette.accent,
+            activeTrackColor = palette.accent,
+            inactiveTrackColor = palette.accentSoft,
+        )
+        // Two round thumbs on a thin track. The whole row, edge to edge, is excluded from the system
+        // back gesture, so dragging the lower thumb never closes the sheet. Each thumb is laid out at
+        // its full 48dp touch size (the circle is drawn smaller inside it), so the slider insets its
+        // track by half of that and every part of a thumb's touch area is inside the slider and grabs it.
+        Box(Modifier.fillMaxWidth().systemGestureExclusion().padding(horizontal = 12.dp)) {
+            RangeSlider(
+                state = ages,
+                onValueChange = { ages.startValue = it.start; ages.endValue = it.endInclusive },
+                colors = colors,
+                modifier = Modifier.fillMaxWidth(),
+                startThumb = { AgeThumb() },
+                endThumb = { AgeThumb() },
+                track = { state ->
+                    SliderDefaults.Track(
+                        rangeSliderState = state,
+                        colors = colors,
+                        modifier = Modifier.height(4.dp),
+                        drawStopIndicator = null,
+                        drawTick = { _, _ -> },
+                        thumbTrackGapSize = 0.dp,
+                    )
+                },
+            )
+        }
+        Spacer(Modifier.height(16.dp))
+        Box(side) {
+            ActionButton(atoll ?: "Any atoll", { open = true }, Modifier.fillMaxWidth())
+            DropdownMenu(open, { open = false }) {
+                DropdownMenuItem(text = { Text("Any atoll") }, onClick = { atoll = null; open = false })
+                Atolls.forEach { a -> DropdownMenuItem(text = { Text(a) }, onClick = { atoll = a; open = false }) }
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+        ActionButton("Show people", {
+            onApply(DiscoverFilter(ages.startValue.roundToInt(), ages.endValue.roundToInt(), atoll))
+        }, side.fillMaxWidth(), prominent = true)
+    }
+}
+
+/** A 28dp white circle centred in its 48dp touch area. */
+@Composable
+private fun AgeThumb() {
+    val palette = LocalPalette.current
+    Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+        Box(
+            Modifier
+                .size(28.dp)
+                .shadow(3.dp, CircleShape)
+                .background(Color.White, CircleShape)
+                .border(2.dp, palette.accent, CircleShape),
+        )
+    }
+}
+/**
+ * The profile card: the person's flower or sea art fills the card, and their name, quick facts and
+ * own words sit on a dark fade at the bottom. The art is the one bright thing on the screen, so the
+ * card always uses the dark palette for its light text, in both themes.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ProfileCard(
+    profile: Profile,
+    onInterest: (() -> Unit)?,
+    onFavorite: ((Boolean) -> Unit)?,
+    modifier: Modifier = Modifier,
+    onBlock: (() -> Unit)? = null,
+    onReport: ((ReportReason) -> Unit)? = null,
+    /** Opens the full profile; tapping anywhere on the card that isn't a button. */
+    onOpen: (() -> Unit)? = null,
+) {
+    val palette = DarkPalette
+    val cardHaze = rememberHazeState()
+    var confirmBlock by remember { mutableStateOf(false) }
+    if (confirmBlock && onBlock != null) {
+        BlockConfirm(profile.displayName, onConfirm = onBlock, onDismiss = { confirmBlock = false })
+    }
+    val open = if (onOpen != null) {
+        Modifier.clickable(remember { MutableInteractionSource() }, indication = null, role = Role.Button, onClickLabel = "Open profile", onClick = onOpen)
+    } else Modifier
+    Box(modifier.clip(RoundedCornerShape(24.dp)).then(open)) {
+        // The art is the haze source for the small glass buttons on the card.
+        Box(Modifier.fillMaxSize().hazeSource(cardHaze)) {
+            ProfileArt(profile.id, profile.art, profile.artHue, Modifier.fillMaxSize())
+            Box(
+                Modifier.fillMaxSize().background(
+                    Brush.verticalGradient(
+                        0f to Color.Transparent,
+                        0.3f to Color.Transparent,
+                        0.5f to Color.Black.copy(alpha = 0.6f),
+                        1f to Color.Black.copy(alpha = 0.85f),
+                    ),
+                ),
+            )
+        }
+        CompositionLocalProvider(LocalHazeState provides cardHaze, LocalPalette provides DarkPalette) {
+            Column(Modifier.fillMaxSize()) {
+                if (onBlock != null && onReport != null) {
+                    var menu by remember { mutableStateOf(false) }
+                    Box(Modifier.align(Alignment.End).padding(12.dp)) {
+                        GlassIconButton(Icons.Rounded.MoreHoriz, "More", { menu = true }, size = 40.dp)
+                        DropdownMenu(menu, { menu = false }) {
+                            ReportReason.entries.take(4).forEach { r ->
+                                DropdownMenuItem(text = { Text("Report: ${r.label}") }, onClick = { menu = false; onReport(r) })
+                            }
+                            DropdownMenuItem(text = { Text("Block", color = palette.danger) }, onClick = { menu = false; confirmBlock = true })
+                        }
+                    }
+                }
+                Spacer(Modifier.weight(1f))
+                Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        Text(
+                            profile.displayName,
+                            style = MaterialTheme.typography.headlineMedium.merge(ContentDirection),
+                            color = palette.text,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "${profile.age}",
+                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Normal),
+                            color = palette.textMuted,
+                            modifier = Modifier.padding(bottom = 2.dp),
+                        )
+                    }
+                    FactFlow(profile)
+                    if (profile.about.isNotBlank()) {
+                        BioRow(profile.about) {
+                            var cut by remember(profile.about) { mutableStateOf(false) }
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    profile.about,
+                                    style = MaterialTheme.typography.bodyLarge.merge(ContentDirection),
+                                    color = palette.text,
+                                    textAlign = TextAlign.Start,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                    onTextLayout = { cut = it.hasVisualOverflow },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                if (cut && onOpen != null) {
+                                    Text(
+                                        "Read more",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = palette.accent,
+                                        modifier = Modifier.padding(top = 4.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (onInterest != null || onFavorite != null) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (onInterest != null) {
+                                ActionButton("I'm interested", onInterest, Modifier.weight(1f), prominent = true, icon = Icons.Outlined.FavoriteBorder)
+                            }
+                            if (onFavorite != null) {
+                                Spacer(Modifier.width(12.dp))
+                                val fav = profile.favorite == true
+                                GlassIconButton(
+                                    if (fav) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                                    if (fav) "Remove favourite" else "Add favourite",
+                                    { onFavorite(!fav) },
+                                    size = 48.dp,
+                                    iconTint = if (fav) palette.accent else null,
+                                    selected = fav,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** A person's quick facts as quiet icon-and-text items that wrap. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun FactFlow(profile: Profile, wrap: Boolean = false) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (profile.nameHidden) FactChip(Icons.Outlined.VisibilityOff, "Name hidden")
+        profile.place().takeIf { it.isNotEmpty() }?.let { FactChip(Icons.Outlined.LocationOn, it) }
+        profile.heightCm?.let { FactChip(Icons.Outlined.Straighten, "$it cm") }
+        if (profile.job.isNotBlank()) FactChip(Icons.Outlined.WorkOutline, profile.job, wrap)
+        if (profile.education.isNotBlank()) FactChip(Icons.Outlined.School, profile.education, wrap)
+        FactChip(Icons.Outlined.Person, profile.maritalLabel())
+        FactChip(Icons.Outlined.FavoriteBorder, seeking(profile.lookingFor))
+    }
+}
+
+/** What someone is looking for, as a short phrase for the card. */
+internal fun seeking(lookingFor: String): String = when (lookingFor) {
+    "marriage" -> "Looking for marriage"
+    "second_wife" -> "Looking for a second wife"
+    "third_wife" -> "Looking for a third wife"
+    "fourth_wife" -> "Looking for a fourth wife"
+    "not_sure" -> "Not sure yet"
+    "friendship" -> "Looking for friendship"
+    else -> lookingFor
+}
+
+/** One quick fact (island, job, ...): a small line icon and the words, no pill. */
+@Composable
+internal fun FactChip(icon: ImageVector, text: String, wrap: Boolean = false) {
+    val palette = LocalPalette.current
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(icon, contentDescription = null, tint = palette.textMuted, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(
+            text,
+            style = MaterialTheme.typography.bodyMedium.merge(ContentDirection),
+            color = palette.textMuted,
+            maxLines = if (wrap) Int.MAX_VALUE else 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}

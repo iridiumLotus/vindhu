@@ -1,0 +1,562 @@
+import { createHash, createHmac, randomInt, timingSafeEqual } from "node:crypto";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { z } from "zod";
+import type { Config } from "./config.js";
+import type { Db } from "./db.js";
+import { signInEmail } from "./emails.js";
+import { rateLimitKey } from "./app.js";
+import { normalizeEmail, type Mailer } from "./mail.js";
+import { matrixUserId, userIdFromMxid, type MatrixAdmin } from "./matrix.js";
+import { escapeHtml as esc } from "./pages.js";
+import { waitlistCounts } from "./waitlist.js";
+
+/**
+ * Moderation dashboard at /admin: review reports (with any messages the reporter chose to
+ * attach), resolve or dismiss them, and ban or unban people. Only the addresses in
+ * ADMIN_EMAILS can sign in, with a one-time code by email, like the apps.
+ *
+ * Everything shown here is user content, so every value goes through esc(). The session is a
+ * signed, HttpOnly, SameSite=Strict cookie, and state changes are POSTs that also check where they came from (Sec-Fetch-Site, else Origin).
+ */
+
+const COOKIE = "vindhu_admin";
+const SESSION_HOURS = 12;
+const CODE_TTL_MINUTES = 5;
+const CODE_MAX_ATTEMPTS = 5;
+/** Like fail2ban: this many wrong emails or codes from one address within a day bans it. */
+const STRIKES_TO_BAN = 5;
+const BAN_DAYS = 7;
+/** New-report emails to moderators: at most one per this many minutes. */
+const REPORT_NOTICE_MINUTES = 15;
+
+export const REASONS: Record<string, string> = {
+  fake_profile: "Fake profile",
+  harassment: "Harassment",
+  inappropriate: "Inappropriate",
+  scam: "Scam",
+  underage: "Under 18",
+  other: "Other",
+};
+
+function sign(secret: string, payload: string): string {
+  return createHmac("sha256", secret).update(`admin-session:${payload}`).digest("base64url");
+}
+
+export function makeSession(secret: string, email: string, now = Date.now()): string {
+  const payload = Buffer.from(JSON.stringify({ e: email, x: now + SESSION_HOURS * 3600_000 })).toString("base64url");
+  return `${payload}.${sign(secret, payload)}`;
+}
+
+/** The moderator's email, if the cookie is a valid, unexpired session for someone still listed. */
+/** Addresses on the server's own network (LAN, Docker, loopback). */
+export function isPrivateAddress(ip: string): boolean {
+  const v4 = ip.replace(/^::ffff:/, "").match(/^(\d+)\.(\d+)\.\d+\.\d+$/);
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])];
+    return a === 10 || a === 127 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254);
+  }
+  const l = ip.toLowerCase();
+  return l === "::1" || /^f[cd]/.test(l) || l.startsWith("fe80:");
+}
+
+export function readSession(secret: string, admins: string[], value: string | undefined, now = Date.now()): string | null {
+  if (!value) return null;
+  const [payload, sig] = value.split(".");
+  if (!payload || !sig) return null;
+  const expected = Buffer.from(sign(secret, payload));
+  const given = Buffer.from(sig);
+  if (expected.length !== given.length || !timingSafeEqual(expected, given)) return null;
+  try {
+    const { e, x } = JSON.parse(Buffer.from(payload, "base64url").toString()) as { e: string; x: number };
+    return typeof e === "string" && typeof x === "number" && x > now && admins.includes(e) ? e : null;
+  } catch {
+    return null;
+  }
+}
+
+function cookieValue(req: FastifyRequest, name: string): string | undefined {
+  for (const part of (req.headers.cookie ?? "").split(";")) {
+    const [k, ...v] = part.trim().split("=");
+    if (k === name) return v.join("=");
+  }
+  return undefined;
+}
+
+function hashCode(pepper: string, email: string, code: string): string {
+  return createHash("sha256").update(`${pepper}:admin:${email}:${code}`).digest("hex");
+}
+
+function when(d: string | Date | null): string {
+  if (!d) return "";
+  const date = new Date(d);
+  return date.toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+
+function adminPage(title: string, body: string, signedInAs?: string): string {
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<!-- The site sends "Referrer-Policy: no-referrer", under which forms post "Origin: null". Over plain
+HTTP (the LAN) browsers send no Sec-Fetch-Site either, so this keeps the real origin for our own forms. -->
+<meta name="referrer" content="same-origin">
+<title>${esc(title)} · Vindhu moderation</title>
+<style>
+  :root { color-scheme: light dark; --fg: #22102f; --muted: #6b5a78; --bg: #f6f0fa; --card: #fff; --line: #eadcf5; --accent: #6e2fa6; --danger: #b3261e; --soft: #f3eafb; }
+  @media (prefers-color-scheme: dark) { :root { --fg: #f4eefa; --muted: #b9a8c9; --bg: #120a1a; --card: #1d1328; --line: #3a2a4a; --accent: #d9a7ff; --danger: #ffb4ab; --soft: #2c1d3b; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; padding: 14px 16px; border-bottom: 1px solid var(--line); background: var(--card); }
+  header strong { font-size: 1.05rem; margin-right: auto; }
+  header a { color: var(--accent); text-decoration: none; font-weight: 600; }
+  header a.on { text-decoration: underline; }
+  main { max-width: 900px; margin: 0 auto; padding: 20px 16px 60px; }
+  h1 { font-size: 1.4rem; margin: 0 0 14px; } h2 { font-size: 1.05rem; margin: 22px 0 8px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 16px 18px; margin: 0 0 14px; }
+  .row { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: baseline; }
+  .muted { color: var(--muted); } .small { font-size: .85rem; }
+  .tag { display: inline-block; padding: 1px 10px; border-radius: 999px; background: var(--soft); color: var(--accent); font-weight: 700; font-size: .82rem; }
+  .tag.bad { color: var(--danger); }
+  a { color: var(--accent); }
+  .details { white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0 0; }
+  .evidence { margin: 10px 0 0; padding: 10px 12px; border-radius: 12px; background: var(--soft); }
+  .msg { margin: 4px 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+  .msg b { font-weight: 700; }
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  .actions form { margin: 0; }
+  button, input[type=submit] { font: inherit; font-weight: 600; padding: 8px 16px; border-radius: 999px; border: 1px solid var(--line); background: var(--soft); color: var(--fg); cursor: pointer; }
+  button.danger { background: var(--danger); border-color: var(--danger); color: #fff; }
+  @media (prefers-color-scheme: dark) { button.danger { color: #410e0b; } }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  @media (prefers-color-scheme: dark) { button.primary { color: #22102f; } }
+  input[type=email], input[type=text] { font: inherit; padding: 10px 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--card); color: var(--fg); width: 100%; max-width: 320px; }
+  dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 0; } dt { color: var(--muted); } dd { margin: 0; overflow-wrap: anywhere; }
+  .notice { padding: 10px 14px; border-radius: 12px; background: var(--soft); margin: 0 0 14px; }
+</style>
+</head>
+<body>
+${signedInAs ? `<header><strong>Vindhu moderation</strong><a href="/admin">Open reports</a><a href="/admin?status=closed">Closed</a><a href="/admin/banned">Banned</a><form method="post" action="/admin/logout" style="margin:0"><button type="submit">Sign out</button></form></header>` : ""}
+<main>${body}</main>
+</body>
+</html>`;
+}
+
+function send(reply: FastifyReply, status: number, html: string) {
+  return reply
+    .code(status)
+    .type("text/html; charset=utf-8")
+    .header("cache-control", "no-store")
+    .header("x-robots-tag", "noindex")
+    .header("content-security-policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+    .send(html);
+}
+
+interface ReportRow {
+  id: string;
+  reason: string;
+  details: string;
+  evidence: { sender: string; body: string; timestamp: number }[] | string | null;
+  created_at: string;
+  status: string;
+  closed_at: string | null;
+  closed_by: string | null;
+  reporter: string | null;
+  reported: string | null;
+  reporter_email: string | null;
+  reporter_name: string | null;
+  reported_email: string | null;
+  reported_name: string | null;
+  reported_banned: boolean | null;
+  reports_against: number;
+}
+
+const REPORT_SELECT = `
+  SELECT r.id, r.reason, r.details, r.evidence, r.created_at, r.status, r.closed_at, r.closed_by, r.reporter, r.reported,
+    ru.email AS reporter_email, rp.display_name AS reporter_name,
+    tu.email AS reported_email, tp.display_name AS reported_name, tu.banned AS reported_banned,
+    (SELECT count(*) FROM reports x WHERE x.reported = r.reported)::int AS reports_against
+  FROM reports r
+  LEFT JOIN users ru ON ru.id = r.reporter LEFT JOIN profiles rp ON rp.user_id = r.reporter
+  LEFT JOIN users tu ON tu.id = r.reported LEFT JOIN profiles tp ON tp.user_id = r.reported`;
+
+export function registerAdmin(app: FastifyInstance, deps: { db: Db; config: Config; mailer: Mailer; matrix: MatrixAdmin }) {
+  const { db, config, mailer, matrix } = deps;
+  const admins = config.adminEmails;
+  const secret = config.jwtSecret;
+
+  function moderator(req: FastifyRequest): string | null {
+    return readSession(secret, admins, cookieValue(req, COOKIE));
+  }
+
+  /** From the server's own network, not through Cloudflare (which always adds CF-Connecting-IP). */
+  const local = (req: FastifyRequest) => !req.headers["cf-connecting-ip"] && isPrivateAddress(req.ip);
+
+  /** Only over HTTPS: on the LAN the dashboard is plain HTTP, where browsers drop Secure cookies. */
+  const secureFlag = (req: FastifyRequest) => (req.protocol === "https" || req.headers["cf-connecting-ip"] ? "; Secure" : "");
+
+  async function banned(req: FastifyRequest): Promise<boolean> {
+    if (local(req)) return false;
+    return (await db.query("SELECT 1 FROM admin_bans WHERE ip = $1 AND until > now()", [rateLimitKey(req.ip)])).length > 0;
+  }
+
+  /** A wrong email or code. Enough of them bans the address (never the server's own network). */
+  async function strike(req: FastifyRequest) {
+    if (local(req)) return;
+    const ip = rateLimitKey(req.ip);
+    await db.query("DELETE FROM admin_strikes WHERE at < now() - interval '1 day'");
+    await db.query("INSERT INTO admin_strikes (ip) VALUES ($1)", [ip]);
+    const [c] = await db.query<{ n: number }>("SELECT count(*)::int AS n FROM admin_strikes WHERE ip = $1", [ip]);
+    if (c.n < STRIKES_TO_BAN) return;
+    await db.query(
+      `INSERT INTO admin_bans (ip, until) VALUES ($1, now() + interval '${BAN_DAYS} days')
+       ON CONFLICT (ip) DO UPDATE SET until = EXCLUDED.until`,
+      [ip],
+    );
+    await db.query("DELETE FROM admin_strikes WHERE ip = $1", [ip]);
+    app.log.warn({ ip }, "moderation sign-in: address banned after repeated wrong emails or codes");
+  }
+
+  const bannedPage = (reply: FastifyReply) =>
+    send(
+      reply,
+      403,
+      adminPage("Blocked", `<h1>Too many failed sign-ins</h1><p>Sign-in is blocked from your network for ${BAN_DAYS} days.</p>`),
+    );
+
+  // Local only unless ADMIN_PUBLIC, and banned addresses can't sign in.
+  app.addHook("onRequest", async (req, reply) => {
+    if (!/^\/admin(\/|\?|$)/.test(req.url) || admins.length === 0) return;
+    if (!config.adminPublic && !local(req)) return reply.code(404).send({ error: "not_found" });
+    if (!moderator(req) && (await banned(req))) return bannedPage(reply);
+  });
+
+  /** A POST from another site (no SameSite cookie would reach us, but belt and braces). */
+  function foreign(req: FastifyRequest): boolean {
+    // Browsers say where a request came from. Origin alone isn't enough: under the site-wide
+    // "Referrer-Policy: no-referrer" they send "Origin: null" even for the admin page's own forms.
+    const site = req.headers["sec-fetch-site"];
+    if (typeof site === "string") return site !== "same-origin";
+    const origin = req.headers.origin;
+    if (!origin) return false;
+    try {
+      return new URL(origin).host !== req.headers.host;
+    } catch {
+      return true;
+    }
+  }
+
+  const loginPage = (reply: FastifyReply, notice = "") =>
+    send(
+      reply,
+      200,
+      adminPage(
+        "Sign in",
+        `<h1>Vindhu moderation</h1>${notice ? `<p class="notice">${esc(notice)}</p>` : ""}
+<form method="post" action="/admin/login" class="card">
+<p>We'll email a sign-in code to moderator addresses.</p>
+<p><input type="email" name="email" required autocomplete="email" placeholder="you@example.com"></p>
+<button class="primary" type="submit">Send code</button>
+</form>`,
+      ),
+    );
+
+  const codePage = (reply: FastifyReply, email: string, notice = "") =>
+    send(
+      reply,
+      200,
+      adminPage(
+        "Enter code",
+        `<h1>Enter your code</h1>${notice ? `<p class="notice">${esc(notice)}</p>` : ""}
+<form method="post" action="/admin/verify" class="card">
+<p>If ${esc(email)} is a moderator address, a 6-digit code is on its way. It expires in ${CODE_TTL_MINUTES} minutes.</p>
+<input type="hidden" name="email" value="${esc(email)}">
+<p><input type="text" name="code" required inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="123456"></p>
+<button class="primary" type="submit">Sign in</button>
+</form>
+<p class="small"><a href="/admin">Start again</a></p>`,
+      ),
+    );
+
+  /** Wraps a handler that needs a signed-in moderator (and, for POSTs, a same-site request). */
+  function guarded(handler: (req: FastifyRequest, reply: FastifyReply, who: string) => unknown) {
+    return async (req: FastifyRequest, reply: FastifyReply) => {
+      if (admins.length === 0) return reply.code(404).send({ error: "not_found" });
+      const who = moderator(req);
+      if (!who) return req.method === "GET" ? loginPage(reply) : reply.code(401).send({ error: "unauthorized" });
+      if (req.method === "POST" && foreign(req)) return reply.code(403).send({ error: "forbidden" });
+      return handler(req, reply, who);
+    };
+  }
+
+  // ---- Sign-in --------------------------------------------------------------
+
+  app.post("/admin/login", { config: { rateLimit: { max: 5, timeWindow: "10 minutes" } } }, async (req, reply) => {
+    if (admins.length === 0) return reply.code(404).send({ error: "not_found" });
+    if (foreign(req)) return reply.code(403).send({ error: "forbidden" });
+    const raw = z.object({ email: z.string().max(320) }).parse(req.body).email;
+    const email = normalizeEmail(raw);
+    if (!email) return loginPage(reply, "That doesn't look like an email address.");
+    if (!admins.includes(email)) await strike(req);
+    // Everyone sees the same page, so this doesn't reveal who the moderators are.
+    if (admins.includes(email)) {
+      const code = String(randomInt(0, 1_000_000)).padStart(6, "0");
+      await db.query(
+        `INSERT INTO email_codes (email, code_hash, expires_at, attempts)
+         VALUES ($1, $2, now() + interval '${CODE_TTL_MINUTES} minutes', 0)
+         ON CONFLICT (email) DO UPDATE SET code_hash = EXCLUDED.code_hash, expires_at = EXCLUDED.expires_at, attempts = 0`,
+        [`admin:${email}`, hashCode(config.otpPepper, email, code)],
+      );
+      const m = signInEmail(code, CODE_TTL_MINUTES);
+      try {
+        await mailer.send(email, `Vindhu moderation: ${m.subject}`, m.text, m.html);
+      } catch (e) {
+        app.log.error({ err: e }, "sending admin code failed");
+        return loginPage(reply, "The email couldn't be sent. Try again later.");
+      }
+    }
+    return codePage(reply, email);
+  });
+
+  app.post("/admin/verify", { config: { rateLimit: { max: 10, timeWindow: "10 minutes" } } }, async (req, reply) => {
+    if (admins.length === 0) return reply.code(404).send({ error: "not_found" });
+    if (foreign(req)) return reply.code(403).send({ error: "forbidden" });
+    const body = z.object({ email: z.string().max(320), code: z.string().max(10) }).parse(req.body);
+    const email = normalizeEmail(body.email) ?? "";
+    const code = body.code.trim();
+    const rows = await db.query<{ code_hash: string }>(
+      `UPDATE email_codes SET attempts = attempts + 1
+       WHERE email = $1 AND attempts < $2 AND expires_at > now() RETURNING code_hash`,
+      [`admin:${email}`, CODE_MAX_ATTEMPTS],
+    );
+    const ok =
+      admins.includes(email) &&
+      /^\d{6}$/.test(code) &&
+      rows.length === 1 &&
+      rows[0].code_hash === hashCode(config.otpPepper, email, code) &&
+      (await db.query("DELETE FROM email_codes WHERE email = $1 RETURNING 1", [`admin:${email}`])).length === 1;
+    if (!ok) {
+      await strike(req);
+      if (await banned(req)) return bannedPage(reply);
+      return codePage(reply, email, "That code didn't work. Check it, or start again for a new one.");
+    }
+    await db.query("DELETE FROM admin_strikes WHERE ip = $1", [rateLimitKey(req.ip)]);
+    reply.header(
+      "set-cookie",
+      `${COOKIE}=${makeSession(secret, email)}; Path=/admin; Max-Age=${SESSION_HOURS * 3600}; HttpOnly${secureFlag(req)}; SameSite=Strict`,
+    );
+    return reply.redirect("/admin", 303);
+  });
+
+  app.post("/admin/logout", async (req, reply) => {
+    reply.header("set-cookie", `${COOKIE}=; Path=/admin; Max-Age=0; HttpOnly${secureFlag(req)}; SameSite=Strict`);
+    return reply.redirect("/admin", 303);
+  });
+
+  // ---- Reports --------------------------------------------------------------
+
+  function person(id: string | null, name: string | null, email: string | null, extra = ""): string {
+    if (!id) return `<span class="muted">deleted account</span>`;
+    return `<a href="/admin/users/${esc(id)}">${esc(name ?? "(no profile)")}</a> <span class="muted small">${esc(email ?? "")}</span>${extra}`;
+  }
+
+  function evidenceHtml(r: ReportRow): string {
+    const list = typeof r.evidence === "string" ? (JSON.parse(r.evidence) as ReportRow["evidence"]) : r.evidence;
+    if (!Array.isArray(list) || list.length === 0) return "";
+    const label = (mxid: string) => {
+      const uid = userIdFromMxid(mxid, config.matrix.serverName);
+      if (uid && uid === r.reporter) return "Reporter";
+      if (uid && uid === r.reported) return "Reported";
+      return mxid;
+    };
+    const items = [...list]
+      .sort((a, b) => a.timestamp - b.timestamp)
+      .map((m) => `<p class="msg"><b>${esc(label(m.sender))}</b> <span class="muted small">${esc(when(new Date(m.timestamp)))}</span><br>${esc(m.body)}</p>`)
+      .join("");
+    return `<div class="evidence"><p class="small muted" style="margin:0 0 4px">Messages the reporter attached (decrypted on their phone):</p>${items}</div>`;
+  }
+
+  function reportCard(r: ReportRow, withActions: boolean): string {
+    const banned = r.reported_banned ? ` <span class="tag bad">banned</span>` : "";
+    const count = r.reports_against > 1 ? ` <span class="tag bad">${r.reports_against} reports</span>` : "";
+    const closed =
+      r.status !== "open"
+        ? `<p class="small muted">${r.status === "resolved" ? "Resolved" : "Dismissed"} ${esc(when(r.closed_at))} by ${esc(r.closed_by ?? "")}</p>`
+        : "";
+    const actions =
+      withActions && r.status === "open"
+        ? `<div class="actions">
+<form method="post" action="/admin/reports/${esc(r.id)}/close"><input type="hidden" name="action" value="resolved"><button type="submit">Resolve</button></form>
+<form method="post" action="/admin/reports/${esc(r.id)}/close"><input type="hidden" name="action" value="dismissed"><button type="submit">Dismiss</button></form>
+${r.reported && !r.reported_banned ? `<form method="post" action="/admin/users/${esc(r.reported)}/ban"><button class="danger" type="submit">Ban reported person</button></form>` : ""}
+</div>`
+        : "";
+    return `<article class="card">
+<div class="row"><span class="tag${r.reason === "underage" || r.reason === "harassment" ? " bad" : ""}">${esc(REASONS[r.reason] ?? r.reason)}</span><span class="muted small">${esc(when(r.created_at))}</span></div>
+<p style="margin:10px 0 0">Reported: ${person(r.reported, r.reported_name, r.reported_email, banned + count)}</p>
+<p style="margin:2px 0 0" class="small">By: ${person(r.reporter, r.reporter_name, r.reporter_email)}</p>
+${r.details ? `<p class="details">${esc(r.details)}</p>` : ""}
+${evidenceHtml(r)}${closed}${actions}
+</article>`;
+  }
+
+  app.get(
+    "/admin",
+    guarded(async (req, reply, who) => {
+      const closed = (req.query as { status?: string }).status === "closed";
+      const rows = await db.query<ReportRow>(
+        `${REPORT_SELECT} WHERE r.status ${closed ? "<>" : "="} 'open' ORDER BY r.created_at ${closed ? "DESC" : "ASC"} LIMIT 200`,
+      );
+      const title = closed ? "Closed reports" : "Open reports";
+      const body =
+        rows.length === 0
+          ? `<p class="card muted">${closed ? "Nothing closed yet." : "No open reports. All clear."}</p>`
+          : rows.map((r) => reportCard(r, !closed)).join("\n");
+      // Only counts: who signed up stays out of the dashboard.
+      const w = closed ? null : await waitlistCounts(db);
+      const waiting = w
+        ? `<section class="card"><div class="row"><strong>Waiting list</strong>
+<span><span class="tag">${w.android}</span> Android</span><span><span class="tag">${w.ios}</span> iPhone</span>
+<span class="muted small">${w.people} ${w.people === 1 ? "person" : "people"} confirmed · ${w.unconfirmed} not confirmed yet</span></div></section>`
+        : "";
+      return send(reply, 200, adminPage(title, `${waiting}<h1>${title} <span class="muted">(${rows.length})</span></h1>${body}`, who));
+    }),
+  );
+
+  app.post(
+    "/admin/reports/:id/close",
+    guarded(async (req, reply, who) => {
+      const id = z.string().uuid().parse((req.params as { id: string }).id);
+      const { action } = z.object({ action: z.enum(["resolved", "dismissed"]) }).parse(req.body);
+      await db.query(
+        "UPDATE reports SET status = $2, closed_at = now(), closed_by = $3 WHERE id = $1 AND status = 'open'",
+        [id, action, who],
+      );
+      return reply.redirect("/admin", 303);
+    }),
+  );
+
+  // ---- People ---------------------------------------------------------------
+
+  async function setBanned(id: string, banned: boolean): Promise<string | null> {
+    const rows = await db.query(
+      `UPDATE users SET banned = $2, banned_at = CASE WHEN $2 THEN now() ELSE NULL END WHERE id = $1 RETURNING 1`,
+      [id, banned],
+    );
+    if (rows.length === 0) return "That account no longer exists.";
+    try {
+      // Locking stops a banned person chatting in rooms they're already in.
+      await matrix.setLocked(matrixUserId(id, config.matrix.serverName), banned);
+    } catch (e) {
+      app.log.warn({ err: e, id }, "matrix lock change failed");
+      return `Saved, but the chat account couldn't be ${banned ? "locked" : "unlocked"}. Try again.`;
+    }
+    return null;
+  }
+
+  app.post(
+    "/admin/users/:id/ban",
+    guarded(async (req, reply, who) => {
+      const id = z.string().uuid().parse((req.params as { id: string }).id);
+      const problem = await setBanned(id, true);
+      // A ban settles every open report about this person.
+      await db.query(
+        "UPDATE reports SET status = 'resolved', closed_at = now(), closed_by = $2 WHERE reported = $1 AND status = 'open'",
+        [id, who],
+      );
+      return problem ? userPage(reply, who, id, problem) : reply.redirect(`/admin/users/${id}`, 303);
+    }),
+  );
+
+  app.post(
+    "/admin/users/:id/unban",
+    guarded(async (req, reply, who) => {
+      const id = z.string().uuid().parse((req.params as { id: string }).id);
+      const problem = await setBanned(id, false);
+      return problem ? userPage(reply, who, id, problem) : reply.redirect(`/admin/users/${id}`, 303);
+    }),
+  );
+
+  async function userPage(reply: FastifyReply, who: string, id: string, notice = "") {
+    const [u] = await db.query<{
+      email: string | null; created_at: string; banned: boolean; banned_at: string | null;
+      display_name: string | null; gender: string | null; age: number | null; atoll: string | null; island: string | null;
+      job: string | null; marital_status: string | null; looking_for: string | null; about: string | null; name_hidden: boolean | null;
+      matches: number; reports_by: number;
+    }>(
+      `SELECT u.email, u.created_at, u.banned, u.banned_at, p.display_name, p.gender,
+         date_part('year', age(p.birth_date))::int AS age, p.atoll, p.island, p.job, p.marital_status, p.looking_for, p.about, p.name_hidden,
+         (SELECT count(*) FROM matches m WHERE m.user_a = u.id OR m.user_b = u.id)::int AS matches,
+         (SELECT count(*) FROM reports r WHERE r.reporter = u.id)::int AS reports_by
+       FROM users u LEFT JOIN profiles p ON p.user_id = u.id WHERE u.id = $1`,
+      [id],
+    );
+    if (!u) return send(reply, 404, adminPage("Not found", `<h1>Account not found</h1><p>It may have been deleted.</p>`, who));
+    const against = await db.query<ReportRow>(`${REPORT_SELECT} WHERE r.reported = $1 ORDER BY r.created_at DESC LIMIT 100`, [id]);
+    const field = (k: string, v: unknown) => (v === null || v === undefined || v === "" ? "" : `<dt>${k}</dt><dd>${esc(String(v))}</dd>`);
+    const action = u.banned
+      ? `<form method="post" action="/admin/users/${esc(id)}/unban"><button type="submit">Unban</button></form>`
+      : `<form method="post" action="/admin/users/${esc(id)}/ban"><button class="danger" type="submit">Ban</button></form>`;
+    const body = `<h1>${esc(u.display_name ?? "(no profile)")} ${u.banned ? `<span class="tag bad">banned</span>` : ""}</h1>
+${notice ? `<p class="notice">${esc(notice)}</p>` : ""}
+<div class="card"><dl>
+${field("Email", u.email)}${field("Joined", when(u.created_at))}${u.banned ? field("Banned", when(u.banned_at)) : ""}
+${field("Gender", u.gender)}${field("Age", u.age)}${field("Atoll", u.atoll)}${field("Island", u.island)}${field("Job", u.job)}
+${field("Status", u.marital_status)}${field("Looking for", u.looking_for)}${field("Name hidden", u.name_hidden ? "yes" : null)}
+${field("About", u.about)}${field("Matches", u.matches)}${field("Reports sent", u.reports_by)}
+</dl><div class="actions">${action}</div>
+<p class="small muted" style="margin:10px 0 0">Banning hides them from Discover, signs them out of the app and locks their chat account. Unbanning undoes all of it.</p></div>
+<h2>Reports about them (${against.length})</h2>
+${against.map((r) => reportCard(r, true)).join("\n") || `<p class="muted">None.</p>`}`;
+    return send(reply, 200, adminPage(u.display_name ?? "Account", body, who));
+  }
+
+  app.get(
+    "/admin/users/:id",
+    guarded(async (req, reply, who) => {
+      const parsed = z.string().uuid().safeParse((req.params as { id: string }).id);
+      if (!parsed.success) return send(reply, 404, adminPage("Not found", `<h1>Account not found</h1>`, who));
+      return userPage(reply, who, parsed.data);
+    }),
+  );
+
+  app.get(
+    "/admin/banned",
+    guarded(async (_req, reply, who) => {
+      const rows = await db.query<{ id: string; email: string | null; display_name: string | null; banned_at: string | null }>(
+        `SELECT u.id, u.email, p.display_name, u.banned_at FROM users u LEFT JOIN profiles p ON p.user_id = u.id
+         WHERE u.banned ORDER BY u.banned_at DESC NULLS LAST LIMIT 500`,
+      );
+      const list = rows
+        .map((r) => `<p class="card">${person(r.id, r.display_name, r.email)} <span class="muted small">banned ${esc(when(r.banned_at))}</span></p>`)
+        .join("\n");
+      return send(reply, 200, adminPage("Banned", `<h1>Banned <span class="muted">(${rows.length})</span></h1>${list || `<p class="muted">Nobody.</p>`}`, who));
+    }),
+  );
+}
+
+/**
+ * Tells moderators a report came in (no details, just a link), at most once per
+ * REPORT_NOTICE_MINUTES so a flood of reports can't flood their inbox.
+ */
+export async function notifyModerators(deps: { db: Db; config: Config; mailer: Mailer; log: (e: unknown) => void }) {
+  const { db, config, mailer } = deps;
+  if (config.adminEmails.length === 0) return;
+  const [r] = await db.query<{ n: number }>(
+    `SELECT count(*)::int AS n FROM reports WHERE created_at > now() - interval '${REPORT_NOTICE_MINUTES} minutes'`,
+  );
+  if (r.n > 1) return; // an earlier report in this window already sent the notice
+  const url = config.adminUrl ?? `${config.matrix.publicUrl.replace(/\/+$/, "")}/admin`;
+  for (const to of config.adminEmails) {
+    try {
+      await mailer.send(
+        to,
+        "New report on Vindhu",
+        `Someone sent a report. Review it in the moderation dashboard:\n\n${url}\n\n(More reports in the next ${REPORT_NOTICE_MINUTES} minutes won't send another email.)`,
+      );
+    } catch (e) {
+      deps.log(e);
+    }
+  }
+}
