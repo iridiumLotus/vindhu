@@ -681,6 +681,14 @@ export async function buildApp(deps: AppDeps) {
     if (!them || them.gender === me.gender || (await isBanned(target)) || (await isBlockedEitherWay(req.uid, target))) {
       return reply.code(404).send({ error: "not_found" });
     }
+    // The store review account only reaches our own test accounts once REVIEW_CONTACTS is set.
+    if (config.reviewEmail && config.reviewContacts?.length) {
+      const [who] = await db.query<{ me: string | null; them: string | null }>(
+        "SELECT (SELECT email FROM users WHERE id = $1) AS me, (SELECT email FROM users WHERE id = $2) AS them",
+        [req.uid, target],
+      );
+      if (who.me === config.reviewEmail && !config.reviewContacts.includes(who.them ?? "")) return { status: "sent" };
+    }
     const reverse = await db.query(
       "SELECT 1 FROM interests WHERE from_user = $1 AND to_user = $2 AND status = 'pending'",
       [target, req.uid],

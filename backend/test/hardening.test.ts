@@ -228,3 +228,33 @@ describe("sign-in mail limit", () => {
     }
   });
 });
+
+describe("store review account", () => {
+  it("only reaches the listed test accounts once REVIEW_CONTACTS is set", async () => {
+    const limited = await buildApp({
+      db, matrix,
+      config: { ...config, reviewEmail: "reviewer@hardening.test", reviewContacts: ["helper@hardening.test"] },
+    });
+    try {
+      const inj = async (method: string, url: string, token?: string, payload?: object) =>
+        (await limited.inject({ method: method as "GET", url, remoteAddress: `10.7.0.${++n % 250}`,
+          headers: token ? { authorization: `Bearer ${token}` } : {}, ...(payload ? { payload } : {}) })).json();
+      const signUp = async (local: string, gender: string) => {
+        const email = `${local}@hardening.test`;
+        const { devCode } = await inj("POST", "/v1/auth/email/request", undefined, { email });
+        const { token, userId } = await inj("POST", "/v1/auth/email/verify", undefined, { email, code: devCode });
+        await inj("PUT", "/v1/me/profile", token, { displayName: local, gender, birthDate: "1990-01-01", maritalStatus: "never_married" });
+        return { token, id: userId as string };
+      };
+      const reviewer = await signUp("reviewer", "male");
+      const helper = await signUp("helper", "female");
+      const stranger = await signUp("stranger", "female");
+      expect((await inj("POST", `/v1/interests/${stranger.id}`, reviewer.token)).status).toBe("sent");
+      expect((await inj("GET", "/v1/interests", stranger.token)).interests).toHaveLength(0);
+      expect((await inj("POST", `/v1/interests/${helper.id}`, reviewer.token)).status).toBe("sent");
+      expect((await inj("POST", `/v1/interests/${reviewer.id}`, helper.token)).status).toBe("matched");
+    } finally {
+      await limited.close();
+    }
+  });
+});

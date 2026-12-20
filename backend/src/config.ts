@@ -36,6 +36,12 @@ export interface Config {
   reviewEmail: string | null;
   reviewCode: string | null;
   /**
+   * When set, the review account's interests only reach these accounts (our own test accounts);
+   * to anyone else they look sent but go nowhere, so a reviewer never contacts real people.
+   * Empty = no limit.
+   */
+  reviewContacts?: string[];
+  /**
    * Cloudflare Turnstile secret key. When set, the website's "notify me" sign-up needs a passed
    * Turnstile check, so scripts can't make us email strangers. Unset = no check.
    */
@@ -86,6 +92,7 @@ export function loadConfig(): Config {
     mailFrom: process.env.MAIL_FROM ?? `Vindhu <${process.env.CONTACT_EMAIL ?? "noreply@example.com"}>`,
     reviewEmail: process.env.REVIEW_EMAIL?.trim().toLowerCase() || null,
     reviewCode: /^\d{6}$/.test(process.env.REVIEW_CODE ?? "") ? process.env.REVIEW_CODE! : null,
+    reviewContacts: (process.env.REVIEW_CONTACTS ?? "").split(",").map((e) => e.trim().toLowerCase()).filter(Boolean),
     turnstileSecret: process.env.TURNSTILE_SECRET?.trim() || null,
     testEmails: (process.env.TEST_EMAILS ?? "").split(",").map((e) => e.trim().toLowerCase()).filter(Boolean),
     adminEmails: (process.env.ADMIN_EMAILS ?? "").split(",").map((e) => e.trim().toLowerCase()).filter(Boolean),
