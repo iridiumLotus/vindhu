@@ -107,7 +107,7 @@ jobs:
             -destination 'generic/platform=iOS' -archivePath build/Vindhu.xcarchive \
             -clonedSourcePackagesDirPath build/SourcePackages \
             DEVELOPMENT_TEAM="$TEAM_ID" CODE_SIGN_STYLE=Automatic \
-            CURRENT_PROJECT_VERSION="$(( ${{ github.run_number }} + 15 ))" \
+            CURRENT_PROJECT_VERSION="$(( ${{ github.run_number }} + 100 ))" \
             ${API_URL:+VINDHU_API_URL="$API_URL"} \
             "${AUTH[@]}" archive > build/archive.log 2>&1 || { grep -E 'error:' build/archive.log | head -40; exit 1; }
           cat > build/ExportOptions.plist <<EOF
