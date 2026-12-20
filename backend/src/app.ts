@@ -309,6 +309,50 @@ export async function buildApp(deps: AppDeps) {
    * Ends the chat room of a match (both people are removed). Failure doesn't stop the unmatch: the
    * room is queued and the sweep below keeps trying until the homeserver no longer has it.
    */
+  /**
+   * With REVIEW_CONTACTS set, the store review account may only see and reach these accounts'
+   * emails; null when it isn't the review account or there is no limit.
+   */
+  async function reviewerLimit(uid: string): Promise<string[] | null> {
+    if (!config.reviewEmail || !config.reviewContacts?.length) return null;
+    const [u] = await db.query<{ email: string | null }>("SELECT email FROM users WHERE id = $1", [uid]);
+    return u?.email === config.reviewEmail ? config.reviewContacts : null;
+  }
+
+  async function reviewerMayReach(uid: string, target: string): Promise<boolean> {
+    const limit = await reviewerLimit(uid);
+    if (!limit) return true;
+    const [t] = await db.query<{ email: string | null }>("SELECT email FROM users WHERE id = $1", [target]);
+    return limit.includes(t?.email ?? "");
+  }
+
+  /**
+   * Ends every chat room the two share, not only the one recorded on the match: a room opened
+   * before the chat was recorded (or a second one) must not outlive an unmatch or block.
+   */
+  async function endSharedRooms(a: string, b: string, recorded: string | null) {
+    await endRoom(recorded);
+    const ma = matrixUserId(a, config.matrix.serverName);
+    const mb = matrixUserId(b, config.matrix.serverName);
+    let rooms: string[];
+    try {
+      rooms = [...new Set([...(await matrix.joinedRooms(ma)), ...(await matrix.joinedRooms(mb))])];
+    } catch (e) {
+      app.log.warn({ err: e }, "listing chat rooms to end failed");
+      return;
+    }
+    for (const room of rooms) {
+      if (room === recorded) continue;
+      try {
+        const state = await matrix.roomState(room);
+        const member = (u: string) => state?.some((e) => e.type === "m.room.member" && e.state_key === u);
+        if (member(ma) && member(mb)) await endRoom(room);
+      } catch (e) {
+        app.log.warn({ err: e, room }, "checking a shared room failed");
+      }
+    }
+  }
+
   async function endRoom(roomId: string | null) {
     if (!roomId) return;
     await db.query(
@@ -413,6 +457,8 @@ export async function buildApp(deps: AppDeps) {
       if (!email) return reply.code(400).send({ error: "invalid_email" });
       const isReview = config.reviewEmail !== null && config.reviewCode !== null && email === config.reviewEmail;
       const isTest = config.devOtp || config.testEmails.includes(email);
+      let overCap = false;
+      let deliver = true;
       // Housekeeping: expired codes and old counters aren't kept.
       await db.query("DELETE FROM email_codes WHERE expires_at < now() - interval '1 hour'");
       await db.query("DELETE FROM email_code_events WHERE at < now() - interval '1 day'");
@@ -423,19 +469,19 @@ export async function buildApp(deps: AppDeps) {
           `SELECT
              count(*) FILTER (WHERE email = $1 AND kind = 'sent')::int AS hour,
              count(*) FILTER (WHERE email = $1 AND kind = 'failed')::int AS fails,
-             count(*) FILTER (WHERE kind = 'sent')::int AS global,
+             count(*) FILTER (WHERE kind = 'sent' AND email NOT LIKE 'admin:%')::int AS global,
              extract(epoch FROM now() - max(at) FILTER (WHERE email = $1 AND kind = 'sent'))::float AS last_sent_age,
              extract(epoch FROM now() - min(at) FILTER (WHERE email = $1 AND kind = 'sent'))::float AS oldest_sent_age,
              extract(epoch FROM now() - min(at) FILTER (WHERE email = $1 AND kind = 'failed'))::float AS oldest_fail_age
            FROM email_code_events WHERE at > now() - interval '1 hour'`,
           [email],
         );
-        // Our own mail limit for new sign-ups: nothing the person did, so no timer. People who
-        // already have an account skip it, so a flood of made-up addresses can't lock them out
-        // (their own per-address limits below still apply).
+        // Our own mail limit for new sign-ups. Past it, every address gets the same answer (so the
+        // answer never tells anyone whether an address has an account), but only people who
+        // already have one get an email: a flood of made-up addresses can't lock them out.
         if (c.global >= OTP_SENDS_PER_HOUR_GLOBAL) {
-          const known = await db.query("SELECT 1 FROM users WHERE email = $1", [email]);
-          if (known.length === 0) return reply.code(429).send({ error: "try_later" });
+          overCap = true;
+          deliver = (await db.query("SELECT 1 FROM users WHERE email = $1", [email])).length > 0;
         }
         if (c.fails >= OTP_FAILS_PER_HOUR) return refuse(reply, email, "too_many_attempts", 3600 - (c.oldest_fail_age ?? 0));
         if (c.hour >= OTP_SENDS_PER_HOUR) return refuse(reply, email, "too_many_requests", 3600 - (c.oldest_sent_age ?? 0));
@@ -451,6 +497,15 @@ export async function buildApp(deps: AppDeps) {
       );
       if (isTest) return { sent: true, devCode: code };
       if (isReview) return { sent: true }; // the reviewer already has the code from the store listing
+      if (overCap) {
+        // Sent in the background: waiting for the mail server only for some addresses would show
+        // which ones have accounts.
+        if (deliver) {
+          const message = signInEmail(code, OTP_TTL_MINUTES);
+          mailer.send(email, message.subject, message.text, message.html).catch((e) => app.log.error({ err: e }, "sending sign-in email failed"));
+        }
+        return { sent: true };
+      }
       try {
         const message = signInEmail(code, OTP_TTL_MINUTES);
         await mailer.send(email, message.subject, message.text, message.html);
@@ -651,11 +706,13 @@ export async function buildApp(deps: AppDeps) {
          AND ($5::text IS NULL OR p.atoll = $5)
          -- The store reviewers' account never shows up for real users.
          AND ($7::text IS NULL OR u.email IS DISTINCT FROM $7)
+         -- With REVIEW_CONTACTS set, the reviewers see only our own test accounts.
+         AND ($10::text[] IS NULL OR u.email = ANY($10))
          -- Keyset paging: everything after the last profile of the previous page.
          AND ($8::timestamp IS NULL OR (p.updated_at AT TIME ZONE 'UTC', p.user_id) < ($8::timestamp, $9::uuid))
        ORDER BY p.updated_at DESC, p.user_id DESC
        LIMIT $6`,
-      [req.uid, want, q.minAge, q.maxAge, q.atoll ?? null, q.limit, config.reviewEmail, afterTime, afterId],
+      [req.uid, want, q.minAge, q.maxAge, q.atoll ?? null, q.limit, config.reviewEmail, afterTime, afterId, (await reviewerLimit(req.uid)) ?? null],
     );
     const last = rows.length === q.limit ? rows[rows.length - 1].cursor : null;
     return { profiles: rows.map((r) => publicProfile(r)), nextCursor: last };
@@ -665,7 +722,7 @@ export async function buildApp(deps: AppDeps) {
     const id = uuid.parse((req.params as { id: string }).id);
     if (await isBlockedEitherWay(req.uid, id)) return reply.code(404).send({ error: "not_found" });
     const p = await myProfile(id);
-    if (!p || (await isBanned(id))) return reply.code(404).send({ error: "not_found" });
+    if (!p || (await isBanned(id)) || !(await reviewerMayReach(req.uid, id))) return reply.code(404).send({ error: "not_found" });
     return publicProfile(p, await nameVisibleTo(id, req.uid));
   });
 
@@ -682,13 +739,7 @@ export async function buildApp(deps: AppDeps) {
       return reply.code(404).send({ error: "not_found" });
     }
     // The store review account only reaches our own test accounts once REVIEW_CONTACTS is set.
-    if (config.reviewEmail && config.reviewContacts?.length) {
-      const [who] = await db.query<{ me: string | null; them: string | null }>(
-        "SELECT (SELECT email FROM users WHERE id = $1) AS me, (SELECT email FROM users WHERE id = $2) AS them",
-        [req.uid, target],
-      );
-      if (who.me === config.reviewEmail && !config.reviewContacts.includes(who.them ?? "")) return { status: "sent" };
-    }
+    if (!(await reviewerMayReach(req.uid, target))) return { status: "sent" };
     const reverse = await db.query(
       "SELECT 1 FROM interests WHERE from_user = $1 AND to_user = $2 AND status = 'pending'",
       [target, req.uid],
@@ -865,7 +916,7 @@ export async function buildApp(deps: AppDeps) {
     );
     if (rows.length === 0) return reply.code(404).send({ error: "not_found" });
     const { user_a, user_b } = rows[0];
-    await endRoom(rows[0].room_id);
+    await endSharedRooms(user_a, user_b, rows[0].room_id);
     await db.query(
       "DELETE FROM interests WHERE (from_user = $1 AND to_user = $2) OR (from_user = $2 AND to_user = $1)",
       [user_a, user_b],
@@ -887,8 +938,8 @@ export async function buildApp(deps: AppDeps) {
       "DELETE FROM matches WHERE (user_a = $1 AND user_b = $2) OR (user_a = $2 AND user_b = $1) RETURNING room_id",
       [req.uid, target],
     );
-    // The blocked person must not be able to keep messaging from the old chat.
-    for (const m of ended) await endRoom(m.room_id);
+    // The blocked person must not be able to keep messaging from the old chat (or any other room).
+    await endSharedRooms(req.uid, target, ended[0]?.room_id ?? null);
     await db.query(
       "DELETE FROM interests WHERE (from_user = $1 AND to_user = $2) OR (from_user = $2 AND to_user = $1)",
       [req.uid, target],
@@ -915,6 +966,8 @@ export async function buildApp(deps: AppDeps) {
       .parse(req.body);
     // The account may have been deleted since the reporter saw it.
     if ((await db.query("SELECT 1 FROM users WHERE id = $1", [r.userId])).length === 0) return reply.code(404).send({ error: "not_found" });
+    // The store review account's reports about anyone but our test accounts go nowhere.
+    if (!(await reviewerMayReach(req.uid, r.userId))) return { reported: true };
     // Chat messages can only be real if the two were matched (the apps report before they block).
     // Without a match, attached "messages" can't be from a chat, so they aren't kept.
     const [lo, hi] = req.uid < r.userId ? [req.uid, r.userId] : [r.userId, req.uid];

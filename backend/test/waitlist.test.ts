@@ -11,7 +11,7 @@ const config: Config = {
   port: 0,
   databaseUrl: "",
   jwtSecret: "test-secret",
-  devOtp: false,
+  devOtp: true,
   otpPepper: "pepper",
   matrix: { internalUrl: "x", publicUrl: "x", serverName: "vindhu.test", registrationSharedSecret: "s", passwordPepper: "p" },
   internalToken: "internal",
@@ -31,6 +31,7 @@ const noMatrix: MatrixAdmin = {
   async setLocked() {},
   async roomState() { return null; },
   async deleteRoom() {},
+  async joinedRooms() { return []; },
 };
 
 interface Sent { to: string; subject: string; text: string; html?: string; headers?: Record<string, string> }
@@ -220,11 +221,12 @@ describe("waitlist sign-up", () => {
     expect((await waitlistCounts(db)).unconfirmed).toBe(1);
   });
 
-  it("reports a failed email and lets the person try again at once", async () => {
+  it("lets the person try again at once after a failed email", async () => {
     failNext = true;
+    // The answer can't depend on the mail server (that would show who is already on the list).
     const res = await signUpForm("email=d%40example.com&android=on", true);
-    expect(res.statusCode).toBe(502);
-    expect(res.json()).toEqual({ error: "email_failed" });
+    expect(res.json()).toEqual({ ok: true });
+    await new Promise((r) => setTimeout(r, 20));
     const retry = await signUpForm("email=d%40example.com&android=on", true);
     expect(retry.json()).toEqual({ ok: true });
     expect(sent).toHaveLength(1);
@@ -243,8 +245,32 @@ describe("waitlist sign-up", () => {
        SELECT 'bulk' || g || '@example.com', true, now() FROM generate_series(1, ${CONFIRMS_PER_HOUR_GLOBAL}) g`,
     );
     const res = await signUpForm("email=late%40example.com&android=on", true);
-    expect(res.statusCode).toBe(429);
+    expect(res.json()).toEqual({ ok: true });
     expect(sent).toHaveLength(0);
+  });
+
+  it("answers the same for new, already emailed and confirmed addresses", async () => {
+    await signUpForm("email=twice%40example.com&android=on", true);
+    const answers = [
+      await signUpForm("email=fresh%40example.com&ios=on", true),
+      await signUpForm("email=twice%40example.com&ios=on", true),
+    ];
+    for (const a of answers) expect([a.statusCode, a.json()]).toEqual([200, { ok: true }]);
+  });
+
+  it("stays off without a Turnstile key outside development", async () => {
+    const strict = await buildApp({ db, config: { ...config, devOtp: false, turnstileSecret: null }, matrix: noMatrix, mailer });
+    try {
+      const res = await strict.inject({
+        method: "POST", url: "/notify", remoteAddress: "192.0.2.200",
+        headers: { ...BROWSER, "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
+        payload: "email=nokey%40example.com&android=on",
+      });
+      expect(res.statusCode).toBe(503);
+      expect(sent).toHaveLength(0);
+    } finally {
+      await strict.close();
+    }
   });
 });
 

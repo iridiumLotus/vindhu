@@ -19,6 +19,8 @@ export interface MatrixAdmin {
   roomState(roomId: string): Promise<StateEvent[] | null>;
   /** Removes everyone from the room and purges it (used when a match ends). */
   deleteRoom(roomId: string): Promise<void>;
+  /** Rooms the account has joined ([] if it has no chat account). */
+  joinedRooms(mxid: string): Promise<string[]>;
 }
 
 export interface StateEvent {
@@ -174,6 +176,16 @@ export class SynapseAdmin implements MatrixAdmin {
     if (res.status === 404 || res.status === 400) return null;
     if (!res.ok) throw new Error(`Room state failed: ${res.status}`);
     return ((await res.json()) as { state: StateEvent[] }).state;
+  }
+
+  async joinedRooms(mxid: string): Promise<string[]> {
+    const token = await this.getAdminToken();
+    const res = await fetch(`${this.cfg.internalUrl}/_synapse/admin/v1/users/${encodeURIComponent(mxid)}/joined_rooms`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    if (res.status === 404) return [];
+    if (!res.ok) throw new Error(`Joined rooms failed: ${res.status}`);
+    return ((await res.json()) as { joined_rooms: string[] }).joined_rooms;
   }
 
   async deleteRoom(roomId: string): Promise<void> {

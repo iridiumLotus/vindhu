@@ -22,6 +22,13 @@ import { waitlistCounts } from "./waitlist.js";
 const COOKIE = "vindhu_admin";
 const SESSION_HOURS = 12;
 const CODE_TTL_MINUTES = 5;
+const ADMIN_CODES_PER_HOUR = 5;
+
+function sameText(a: string, b: string): boolean {
+  const ab = Buffer.from(a);
+  const bb = Buffer.from(b);
+  return ab.length === bb.length && timingSafeEqual(ab, bb);
+}
 const CODE_MAX_ATTEMPTS = 5;
 /** Like fail2ban: this many wrong emails or codes from one address within a day bans it. */
 const STRIKES_TO_BAN = 5;
@@ -329,8 +336,12 @@ export function registerAdmin(app: FastifyInstance, deps: { db: Db; config: Conf
     if (admins.includes(email)) {
       const code = String(randomInt(0, 1_000_000)).padStart(6, "0");
       // At most one new code per address per minute (an upsert that skips rows issued less than a
-      // minute ago), so the form can't be used to flood a moderator's inbox.
-      const issued = await db.query(
+      // minute ago) and ADMIN_CODES_PER_HOUR an hour, so the form can't flood a moderator's inbox.
+      const [h] = await db.query<{ n: number }>(
+        "SELECT count(*)::int AS n FROM email_code_events WHERE email = $1 AND kind = 'sent' AND at > now() - interval '1 hour'",
+        [`admin:${email}`],
+      );
+      const issued = h.n >= ADMIN_CODES_PER_HOUR ? [] : await db.query(
         `INSERT INTO email_codes (email, code_hash, expires_at, attempts)
          VALUES ($1, $2, now() + interval '${CODE_TTL_MINUTES} minutes', 0)
          ON CONFLICT (email) DO UPDATE SET code_hash = EXCLUDED.code_hash, expires_at = EXCLUDED.expires_at, attempts = 0
@@ -339,6 +350,7 @@ export function registerAdmin(app: FastifyInstance, deps: { db: Db; config: Conf
         [`admin:${email}`, hashCode(config.otpPepper, email, code)],
       );
       if (issued.length === 1) {
+        await db.query("INSERT INTO email_code_events (email, kind) VALUES ($1, 'sent')", [`admin:${email}`]);
         const m = signInEmail(code, CODE_TTL_MINUTES);
         // Sent in the background: waiting for the mail server only for moderator addresses would let
         // anyone tell from the response time which addresses are moderators.
@@ -365,7 +377,7 @@ export function registerAdmin(app: FastifyInstance, deps: { db: Db; config: Conf
       admins.includes(email) &&
       /^\d{6}$/.test(code) &&
       rows.length === 1 &&
-      rows[0].code_hash === hashCode(config.otpPepper, email, code) &&
+      sameText(rows[0].code_hash, hashCode(config.otpPepper, email, code)) &&
       (await db.query("DELETE FROM email_codes WHERE email = $1 RETURNING 1", [`admin:${email}`])).length === 1;
     if (!ok) {
       await strike(req);

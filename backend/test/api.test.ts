@@ -59,6 +59,7 @@ const fakeMatrix: MatrixAdmin = {
   async deleteRoom(roomId) {
     deletedRooms.push(roomId);
   },
+  async joinedRooms() { return []; },
 };
 const fakeRooms = new Map<string, StateEvent[]>();
 const deletedRooms: string[] = [];

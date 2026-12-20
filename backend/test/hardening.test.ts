@@ -25,12 +25,14 @@ const config: Config = {
 
 const rooms = new Map<string, StateEvent[]>();
 const deleted: string[] = [];
+const joined = new Map<string, string[]>();
 const matrix: MatrixAdmin = {
   async setPassword() { return "created"; },
   async deactivateUser() {},
   async setLocked() {},
   async roomState(id) { return rooms.get(id) ?? null; },
   async deleteRoom(id) { deleted.push(id); },
+  async joinedRooms(mxid) { return joined.get(mxid) ?? []; },
 };
 
 function pgDb(pg: PGlite): Db {
@@ -208,6 +210,29 @@ describe("chat rooms", () => {
     await sweep();
     expect(await db.query("SELECT 1 FROM room_deletions WHERE room_id = '!gone:x'")).toHaveLength(0);
   });
+
+  it("ends every room the two share when they unmatch or block, not just the recorded one", async () => {
+    const a = await person("Mariyam", "female");
+    const b = await person("Ismail", "male");
+    const c = await person("Aminath", "female");
+    const mx = (p: { id: string }) => matrixUserId(p.id, "vindhu.test");
+    const both = (...people: { id: string }[]) => people.map((p) => ev("m.room.member", { membership: "join" }, mx(p)));
+    rooms.set("!recorded:x", both(a, b));
+    rooms.set("!early:x", both(a, b)); // opened before the chat was recorded
+    rooms.set("!theirs:x", both(c, b)); // b's chat with someone else
+    joined.set(mx(a), ["!recorded:x", "!early:x"]);
+    joined.set(mx(b), ["!recorded:x", "!early:x", "!theirs:x"]);
+    const id = await match(a, b);
+    await db.query("UPDATE matches SET room_id = '!recorded:x' WHERE id = $1", [id]);
+    expect((await call("DELETE", `/v1/matches/${id}`, b.token)).status).toBe(200);
+    expect(deleted).toEqual(expect.arrayContaining(["!recorded:x", "!early:x"]));
+    expect(deleted).not.toContain("!theirs:x");
+    // Blocking without a match (say, after unmatching) clears shared rooms too.
+    rooms.set("!left:x", both(c, b));
+    joined.set(mx(c), ["!left:x"]);
+    expect((await call("POST", `/v1/blocks/${c.id}`, b.token)).status).toBe(200);
+    expect(deleted).toContain("!left:x");
+  });
 });
 
 describe("sign-in mail limit", () => {
@@ -219,9 +244,22 @@ describe("sign-in mail limit", () => {
       await db.query("INSERT INTO email_code_events (email, kind) SELECT 'bot' || g || '@x.test', 'sent' FROM generate_series(1, 300) g");
       const ask = (email: string) =>
         strict.inject({ method: "POST", url: "/v1/auth/email/request", remoteAddress: `10.8.0.${++n % 250}`, payload: { email } });
-      expect((await ask("stranger@hardening.test")).statusCode).toBe(429);
-      expect((await ask("known@hardening.test")).statusCode).toBe(200);
+      // Same answer either way, so it doesn't reveal who has an account; only the account gets mail.
+      const stranger = await ask("stranger@hardening.test");
+      const known = await ask("known@hardening.test");
+      expect([stranger.statusCode, stranger.json()]).toEqual([200, { sent: true }]);
+      expect([known.statusCode, known.json()]).toEqual([200, { sent: true }]);
+      await new Promise((r) => setTimeout(r, 10));
       expect(sent).toEqual(["known@hardening.test"]);
+      // Per-address limits count both the same way too.
+      for (let i = 0; i < 4; i++) {
+        await db.query("UPDATE email_code_events SET at = at - interval '1 minute' WHERE email NOT LIKE 'bot%'");
+        expect((await ask("stranger@hardening.test")).statusCode).toBe(200);
+        expect((await ask("known@hardening.test")).statusCode).toBe(200);
+      }
+      await db.query("UPDATE email_code_events SET at = at - interval '1 minute' WHERE email NOT LIKE 'bot%'");
+      expect((await ask("stranger@hardening.test")).statusCode).toBe(429);
+      expect((await ask("known@hardening.test")).statusCode).toBe(429);
     } finally {
       await strict.close();
       await db.query("DELETE FROM email_code_events");
@@ -251,6 +289,17 @@ describe("store review account", () => {
       const stranger = await signUp("stranger", "female");
       expect((await inj("POST", `/v1/interests/${stranger.id}`, reviewer.token)).status).toBe("sent");
       expect((await inj("GET", "/v1/interests", stranger.token)).interests).toHaveLength(0);
+      // Discover, profiles and reports only reach the test accounts too.
+      const seen = (await inj("GET", "/v1/discover", reviewer.token)).profiles.map((p: { id: string }) => p.id);
+      expect(seen).toContain(helper.id);
+      expect(seen).not.toContain(stranger.id);
+      const profile = await limited.inject({ method: "GET", url: `/v1/profiles/${stranger.id}`, remoteAddress: "10.7.1.1", headers: { authorization: `Bearer ${reviewer.token}` } });
+      expect(profile.statusCode).toBe(404);
+      const before = (await db.query("SELECT 1 FROM reports WHERE reported = $1", [stranger.id])).length;
+      expect((await inj("POST", "/v1/reports", reviewer.token, { userId: stranger.id, reason: "other" })).reported).toBe(true);
+      expect(await db.query("SELECT 1 FROM reports WHERE reported = $1", [stranger.id])).toHaveLength(before);
+      // Real users still see each other as usual.
+      expect((await inj("GET", "/v1/discover", helper.token)).profiles.length).toBeGreaterThan(0);
       expect((await inj("POST", `/v1/interests/${helper.id}`, reviewer.token)).status).toBe("sent");
       expect((await inj("POST", `/v1/interests/${reviewer.id}`, helper.token)).status).toBe("matched");
     } finally {

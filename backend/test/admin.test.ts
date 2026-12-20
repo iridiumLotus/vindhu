@@ -31,6 +31,7 @@ const matrix: MatrixAdmin = {
   async setLocked(mxid, locked) { locks.push([mxid, locked]); },
   async roomState() { return null; },
   async deleteRoom() {},
+  async joinedRooms() { return []; },
 };
 
 const sent: { to: string; subject: string; text: string }[] = [];
@@ -61,6 +62,7 @@ beforeEach(async () => {
   locks.length = 0;
   // Each test signs in afresh; a code issued by an earlier test would block a new one for a minute.
   await db.query("DELETE FROM email_codes WHERE email LIKE 'admin:%'");
+  await db.query("DELETE FROM email_code_events WHERE email LIKE 'admin:%'");
 });
 
 const form = { "content-type": "application/x-www-form-urlencoded" };
@@ -132,6 +134,15 @@ describe("moderation sign-in", () => {
     expect(sent).toHaveLength(1);
     expect(sent[0].to).toBe("mod@example.com");
     expect(sent[0].subject).toMatch(/^Vindhu moderation: Your Vindhu code is \d{6}$/);
+  });
+
+  it("emails a moderator at most 5 codes an hour", async () => {
+    for (let i = 0; i < 7; i++) {
+      await inject("POST", "/admin/login", { payload: "email=mod%40example.com" });
+      // Past the one-a-minute wait, as if the earlier code had nearly run out.
+      await db.query("UPDATE email_codes SET expires_at = now() WHERE email LIKE 'admin:%'");
+    }
+    expect(sent).toHaveLength(5);
   });
 
   it("signs in with the code once, with a locked-down cookie", async () => {

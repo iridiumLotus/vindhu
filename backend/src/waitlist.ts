@@ -1,4 +1,4 @@
-import { createHmac } from "node:crypto";
+import { createHmac, timingSafeEqual } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import type { Config } from "./config.js";
@@ -96,7 +96,9 @@ export function registerWaitlist(app: FastifyInstance, deps: { db: Db; config: C
     const parsed = linkInput.safeParse(query);
     if (!parsed.success) return null;
     const expected = waitlistToken(config.otpPepper, purpose, parsed.data.id);
-    return parsed.data.t === expected ? parsed.data.id : null;
+    const given = Buffer.from(parsed.data.t);
+    const want = Buffer.from(expected);
+    return given.length === want.length && timingSafeEqual(given, want) ? parsed.data.id : null;
   }
 
   const invalidLink = (reply: FastifyReply) =>
@@ -133,6 +135,12 @@ export function registerWaitlist(app: FastifyInstance, deps: { db: Db; config: C
       app.log.warn({ ip: req.ip }, "waitlist sign-up without browser headers ignored");
       return done();
     }
+    // Without a Turnstile key a script could make us email strangers, so the form stays off
+    // (except in development).
+    if (!config.turnstileSecret && !config.devOtp) {
+      app.log.warn("waitlist sign-up refused: TURNSTILE_SECRET is not set");
+      return fail(503, "not_available", "Sign-ups aren't open right now.");
+    }
     if (config.turnstileSecret && !(await verifyTurnstile(config.turnstileSecret, body["cf-turnstile-response"] ?? "", req.ip, config.siteUrl))) {
       app.log.warn({ ip: req.ip }, "waitlist sign-up failed the Turnstile check");
       return fail(400, "check_failed", "We couldn't check that you're a person. Please reload the page and try again.");
@@ -149,23 +157,26 @@ export function registerWaitlist(app: FastifyInstance, deps: { db: Db; config: C
          COALESCE(confirm_sent_at > now() - interval '${RESEND_AFTER_MINUTES} minutes', false) AS recent`,
       [email, body.android, body.ios],
     );
-    // Already confirmed (the new platform choice is saved) or just emailed: nothing to send.
+    // Every address gets the same answer at the same speed, so the form can't be used to find out
+    // who is on the list: already confirmed (the new platform choice is saved), just emailed, or
+    // over our hourly mail limit means nothing is sent, and the email goes out in the background.
     if (row.confirmed || row.recent) return done();
-
     const [g] = await db.query<{ n: number }>(
       "SELECT count(*)::int AS n FROM waitlist WHERE confirm_sent_at > now() - interval '1 hour'",
     );
-    if (g.n >= CONFIRMS_PER_HOUR_GLOBAL) return fail(429, "try_later", "Lots of people are signing up right now. Please try again in an hour.");
-
+    if (g.n >= CONFIRMS_PER_HOUR_GLOBAL) {
+      app.log.warn("waitlist confirmation skipped: hourly mail limit reached");
+      return done();
+    }
+    // Marked as sent first, so a quick second submit doesn't email twice; undone if sending fails,
+    // so the person can try again at once.
+    await db.query("UPDATE waitlist SET confirm_sent_at = now() WHERE id = $1", [row.id]);
     const platforms = PLATFORMS.filter((p) => row[p]);
     const message = waitlistConfirmEmail(platforms, waitlistUrl(config, "confirm", row.id));
-    try {
-      await mailer.send(email, message.subject, message.text, message.html);
-    } catch (e) {
+    mailer.send(email, message.subject, message.text, message.html).catch(async (e) => {
       app.log.error({ err: e }, "sending waitlist confirmation failed");
-      return fail(502, "email_failed", "We couldn't send the email. Please try again later.");
-    }
-    await db.query("UPDATE waitlist SET confirm_sent_at = now() WHERE id = $1", [row.id]);
+      await db.query("UPDATE waitlist SET confirm_sent_at = NULL WHERE id = $1", [row.id]).catch(() => {});
+    });
     return done();
   });
 

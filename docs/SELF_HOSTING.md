@@ -18,9 +18,11 @@ For production:
 7. Back up Postgres and Synapse's media and signing key. Message content is encrypted, so backups never hold readable chats.
 8. **Optional API settings.** The deploy kit passes these through from `deploy/.env` (`setup.sh` writes commented examples):
    - `SITE_URL`: your public website, used for links in emails and to check that waitlist sign-ups come from your own page. The kit defaults it to `https://$DOMAIN`.
-   - `TURNSTILE_SECRET`: a Cloudflare Turnstile secret key. When set, the website's waitlist ("notify me") form needs a passed Turnstile check, so bots can't use it to email strangers. Only matters if you serve the `web/` page, which the kit doesn't.
+   - `TURNSTILE_SECRET`: a Cloudflare Turnstile secret key. The website's waitlist ("notify me") form needs a passed Turnstile check, so bots can't use it to email strangers; without the key the form is switched off. Only matters if you serve the `web/` page, which the kit doesn't.
    - `ADMIN_EMAILS`: comma-separated moderator emails for the dashboard at `/admin` on the API host. Empty = no dashboard.
    - `ADMIN_PUBLIC`: by default the dashboard only answers requests from the server's own network. The kit publishes no API port, so behind its Caddy the dashboard can't be reached from outside unless you set this to `true` (then repeated wrong sign-ins ban the address for a while).
    - `ADMIN_URL`: dashboard link in report emails. Default: `MATRIX_PUBLIC_URL` + `/admin`.
+
+**Proxies in front of the API.** The API only believes the client address from proxies on the server's own network (loopback and private addresses), such as the kit's Caddy or a Cloudflare Tunnel connector running beside it. Rate limits and dashboard bans depend on that address. If you put a proxy in front that connects from public addresses (for example Cloudflare's proxy pointing straight at your server's IP), every visitor would look like that proxy: use a tunnel, or keep Caddy as the only thing that talks to the API.
 
 The kit's Caddyfile adds HSTS (`max-age=31536000; includeSubDomains`, which covers every subdomain of your domain, so serve them all over HTTPS), `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer` and `X-Frame-Options: DENY` to both hosts.
