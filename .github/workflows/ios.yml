@@ -17,13 +17,16 @@ on:
         type: boolean
         default: false
 
+permissions:
+  contents: read
+
 jobs:
   build:
     # Apple Silicon image with macOS 27 and Xcode 27 (the iOS 27 SDK), required for
     # App Store uploads from April 2027. Keeps the deployment target at iOS 26.0.
     runs-on: xcode-27
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Select the newest Xcode 27
         run: |
           XC=$(ls -d /Applications/Xcode_27*.app | sort -V | tail -1)
@@ -34,7 +37,7 @@ jobs:
         run: |
           brew install xcodegen
           xcodegen generate
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ios/build/SourcePackages
           key: spm-${{ hashFiles('ios/project.yml') }}
@@ -52,7 +55,7 @@ jobs:
           test -d build/Build/Products/Debug-iphonesimulator/Vindhu.app
       - name: Screenshots (demo mode)
         run: bash ci/ios-screens.sh ios/build/Build/Products/Debug-iphonesimulator/Vindhu.app build/shots/ios
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: vindhu-ios-screenshots
@@ -76,8 +79,10 @@ jobs:
           ADHOC: ${{ github.event.inputs.adhoc }}
           P12_B64: ${{ secrets.IOS_DIST_P12_B64 }}
           P12_PASSWORD: ${{ secrets.IOS_DIST_P12_PASSWORD }}
+          ASC_KEY_P8_B64: ${{ secrets.ASC_KEY_P8_B64 }}
         run: |
-          # Temporary keychain holding only the distribution certificate; deleted when the job ends.
+          # Temporary keychain holding only the distribution certificate; the cleanup step below
+          # deletes it and the API key file even when this step fails.
           KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
           KC_PASS=$(openssl rand -base64 24)
           echo "$P12_B64" | base64 --decode > "$RUNNER_TEMP/dist.p12"
@@ -93,7 +98,7 @@ jobs:
           security find-identity -v -p codesigning "$KEYCHAIN" | grep -c "valid identities found" || true
 
           KEY="$RUNNER_TEMP/AuthKey_$ASC_KEY_ID.p8"
-          echo "${{ secrets.ASC_KEY_P8_B64 }}" | base64 --decode > "$KEY"
+          printf '%s' "$ASC_KEY_P8_B64" | base64 --decode > "$KEY"
 
           # App Store profile for our certificate, created through the API key if missing.
           python3 -m pip install --quiet --break-system-packages "pyjwt[crypto]==2.10.1"
@@ -107,7 +112,7 @@ jobs:
             -destination 'generic/platform=iOS' -archivePath build/Vindhu.xcarchive \
             -clonedSourcePackagesDirPath build/SourcePackages \
             DEVELOPMENT_TEAM="$TEAM_ID" CODE_SIGN_STYLE=Automatic \
-            CURRENT_PROJECT_VERSION="$(( ${{ github.run_number }} + 100 ))" \
+            CURRENT_PROJECT_VERSION="$(( GITHUB_RUN_NUMBER + 100 ))" \
             ${API_URL:+VINDHU_API_URL="$API_URL"} \
             "${AUTH[@]}" archive > build/archive.log 2>&1 || { grep -E 'error:' build/archive.log | head -40; exit 1; }
           cat > build/ExportOptions.plist <<EOF
@@ -154,17 +159,20 @@ jobs:
             xcodebuild -exportArchive -archivePath build/Vindhu.xcarchive -exportPath build/export-adhoc \
               -exportOptionsPlist build/ExportOptionsAdHoc.plist "${AUTH[@]}"
           fi
-          rm -f "$KEY"
-          security delete-keychain "$KEYCHAIN"
+      - name: Remove signing files
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP"/AuthKey_*.p8 "$RUNNER_TEMP/dist.p12" "$RUNNER_TEMP/dist.pem"
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
       # Signed builds carry the signing team's details (and an Ad Hoc build the registered device IDs),
       # so the App Store build is not kept and the Ad Hoc one only for a day.
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: hashFiles('ios/build/export-adhoc/*.ipa') != ''
         with:
           name: vindhu-ios-adhoc
           path: ios/build/export-adhoc/*.ipa
           retention-days: 1
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: failure()
         with:
           name: xcodebuild-log

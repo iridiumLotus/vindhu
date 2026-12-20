@@ -69,20 +69,21 @@ See [docs/SELF_HOSTING.md](docs/SELF_HOSTING.md). Besides the database, Matrix a
 
 | Variable | What |
 |---|---|
-| `SMTP_URL` | Where sign-in emails are sent from, as one URL, e.g. `smtp://user%40example.com:TOKEN@smtp.example.com:587`. Unset = codes are only logged. |
+| `SMTP_URL` | Where sign-in emails are sent from, as one URL, e.g. `smtp://user%40example.com:TOKEN@smtp.example.com:587`. Required in production: the API won't start without it unless `DEV_OTP` is on (then codes are only logged). |
 | `MAIL_FROM` | Sender shown on sign-in emails, e.g. `Vindhu <noreply@example.com>` |
 | `CONTACT_EMAIL` | Shown on the privacy and account-deletion pages (`/privacy`, `/delete-account`) |
 | `REVIEW_EMAIL`, `REVIEW_CODE` | Optional app-store review login: that email accepts that fixed 6-digit code and no email is sent |
 | `ADMIN_EMAILS` | Comma-separated moderator emails. They sign in to the moderation dashboard at `/admin` on the API host (from the server's own network only; see `ADMIN_PUBLIC`) with an emailed code, and get an email when a report comes in. Unset = no dashboard. |
 | `ADMIN_PUBLIC` | `true` opens `/admin` to the internet. Then an address that gets 5 wrong emails or codes in a day can't sign in for 7 days. Default: only the server's own network (LAN, Docker, loopback) can reach it, and never through Cloudflare. |
 | `ADMIN_URL` | Dashboard link in report emails, e.g. `http://192.168.1.10:8480/admin`. Default: the API's public URL + `/admin`. |
-| `SITE_URL` | The public website, for links in the "notify me" emails (default `https://vindhu.date`) |
+| `SITE_URL` | The public website, for links in the "notify me" emails. The deploy kit sets it to `https://$DOMAIN` unless you set it. |
+| `TURNSTILE_SECRET` | Optional Cloudflare Turnstile secret key: the website's "notify me" form then needs a passed Turnstile check, so bots can't use it. |
 
 The apps only accept a chat server on the same HTTPS host as the API, so serve the Matrix client API from the API's host (the deploy kit does).
 
 ## CI
 
-GitHub Actions cover the backend (typecheck, tests, the full Docker stack plus `smoke.mjs`), Android (debug build and screenshots on an emulator, and a signed bundle when the upload key is configured) and iOS (simulator build and screenshots, and TestFlight uploads on manual runs).
+GitHub Actions cover the backend (typecheck, tests, the full Docker stack plus `smoke.mjs`), Android (debug build and screenshots on an emulator, and, on manual runs, a signed bundle when the upload key is configured) and iOS (simulator build and screenshots, and TestFlight uploads on manual runs).
 
 ## Roadmap
 

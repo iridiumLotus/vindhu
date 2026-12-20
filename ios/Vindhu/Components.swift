@@ -245,4 +245,18 @@ extension View {
     func tabScreen(_ title: String, subtitle: String? = nil) -> some View {
         tabScreen(title, subtitle: subtitle) { EmptyView() }
     }
+
+    /// Covers private content (messages, photos) whenever the app isn't in front, so the app
+    /// switcher snapshot doesn't capture it.
+    func hiddenWhenInactive() -> some View { modifier(HiddenWhenInactive()) }
+}
+
+private struct HiddenWhenInactive: ViewModifier {
+    @Environment(\.scenePhase) private var scenePhase
+
+    func body(content: Content) -> some View {
+        content.overlay {
+            if scenePhase != .active { AppBackground() }
+        }
+    }
 }

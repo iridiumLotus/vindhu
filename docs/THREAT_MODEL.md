@@ -53,8 +53,10 @@ So a forced reset either gets nothing, or makes the victim's matches see a secur
 
 1. **Trust on first use, unless you verify.** The first time two people chat, their apps accept each other's identity without a check. An attacker who controls the server *before* the first message could slip in their own identity. **Emoji verification closes this:** from the chat menu, *Verify [name]* shows both people the same 7 emoji (Matrix SAS, the same idea as Telegram's key emoji). If they compare them on a call or in person and they match, nobody is in the middle, and the chat shows **Verified**. If someone taps *They don't match*, the app warns them not to share anything sensitive and to report it. Verification is optional; the app encourages it before people meet. QR-code verification for in-person meetings is a possible later addition.
 2. **The recovery key is only as safe as where it's kept.** If someone gets a user's recovery key (for example through their Google or Apple account) and the server's copy of their backup, they can read that user's backed-up chats.
-3. **Metadata.** The server knows who matched with whom and when chats are active. Hiding that would need a very different design.
-4. **The other person.** Encryption can't stop a match from screenshotting or photographing a chat. Blocking screenshots wouldn't help (a second phone can photograph the screen), so the apps don't try.
+3. **Metadata.** The server knows who matched with whom and when chats are active. Hiding that would need a very different design. Two more things any signed-in account can do through the chat server, because Synapse has no hook to restrict them:
+   - **Look up another account's chat devices.** This shows whether someone has set up chat and when they reinstall or move phones. Device names say only "Vindhu".
+   - **Send device-to-device messages to any account.** The apps ignore these unless they come from a match.
+4. **The other person.** Encryption can't stop a match from screenshotting or photographing a chat. The Android app blocks screenshots on chat and recovery-key screens. iOS can't block screenshots, but the app hides chats and photos in the app-switcher preview. Neither stops a second phone photographing the screen.
 5. **Moderation is report-based.** Nobody can scan encrypted chats. Abuse handling relies on reports, blocking, rate limits and the match gate.
 
 ## Server-side guarantees

@@ -240,13 +240,14 @@ export async function buildApp(deps: AppDeps) {
 
   /**
    * Rate-limit key for signed-in routes: the account, so people behind one router or mobile
-   * carrier don't share a limit. The token is only decoded here; the route still verifies it.
+   * carrier don't share a limit. The signature is checked here: the limit runs before the route's
+   * own check, and a forged token naming someone else must not use up their limit.
    */
   function perAccount(req: FastifyRequest): string {
     const h = req.headers.authorization;
     if (h?.startsWith("Bearer ")) {
       try {
-        const sub = app.jwt.decode<{ sub?: string }>(h.slice(7))?.sub;
+        const sub = app.jwt.verify<{ sub?: string }>(h.slice(7))?.sub;
         if (sub) return `user:${sub}`;
       } catch {
         // fall through to the IP
@@ -304,21 +305,77 @@ export async function buildApp(deps: AppDeps) {
     return rows.length === 0 || rows[0].banned;
   }
 
-  /** Ends the chat room of a match (both people are removed). Failure doesn't stop the unmatch. */
+  /**
+   * Ends the chat room of a match (both people are removed). Failure doesn't stop the unmatch: the
+   * room is queued and the sweep below keeps trying until the homeserver no longer has it.
+   */
   async function endRoom(roomId: string | null) {
     if (!roomId) return;
+    await db.query(
+      `INSERT INTO room_deletions (room_id, tries, next_at) VALUES ($1, 1, now() + interval '2 minutes')
+       ON CONFLICT (room_id) DO UPDATE SET next_at = EXCLUDED.next_at`,
+      [roomId],
+    );
     try {
       await matrix.deleteRoom(roomId);
     } catch (e) {
-      app.log.warn({ err: e, roomId }, "matrix room delete failed");
+      app.log.warn({ err: e, roomId }, "matrix room delete failed; will retry");
     }
   }
+
+  /**
+   * Checks queued room deletions. Synapse deletes rooms in the background, so a room only leaves
+   * the queue once its state can no longer be read; until then the delete is asked for again,
+   * waiting longer each time (up to a day).
+   */
+  async function sweepRoomDeletions() {
+    const due = await db.query<{ room_id: string; tries: number }>(
+      "SELECT room_id, tries FROM room_deletions WHERE next_at <= now() ORDER BY next_at LIMIT 20",
+    );
+    for (const { room_id, tries } of due) {
+      try {
+        if ((await matrix.roomState(room_id)) === null) {
+          await db.query("DELETE FROM room_deletions WHERE room_id = $1", [room_id]);
+          continue;
+        }
+        await matrix.deleteRoom(room_id);
+      } catch (e) {
+        app.log.warn({ err: e, roomId: room_id, tries }, "queued room delete failed");
+      }
+      const waitMinutes = Math.min(24 * 60, 2 ** Math.min(tries, 11));
+      await db.query(
+        `UPDATE room_deletions SET tries = tries + 1, next_at = now() + make_interval(mins => $2) WHERE room_id = $1`,
+        [room_id, waitMinutes],
+      );
+      if (tries === 10) app.log.error({ roomId: room_id }, "a match's chat room still exists after 10 delete attempts");
+    }
+  }
+  let sweeping = false;
+  const sweepTimer = setInterval(() => {
+    if (sweeping) return;
+    sweeping = true;
+    sweepRoomDeletions()
+      .catch((e) => app.log.warn({ err: e }, "room deletion sweep failed"))
+      .finally(() => (sweeping = false));
+  }, 60_000);
+  sweepTimer.unref();
+  app.addHook("onClose", async () => clearInterval(sweepTimer));
+  app.decorate("sweepRoomDeletions", sweepRoomDeletions);
 
   async function createMatch(a: string, b: string): Promise<string> {
     const [lo, hi] = a < b ? [a, b] : [b, a];
     const rows = await db.query<{ id: string }>(
       `INSERT INTO matches (user_a, user_b) VALUES ($1, $2)
        ON CONFLICT (user_a, user_b) DO UPDATE SET user_a = EXCLUDED.user_a RETURNING id`,
+      [lo, hi],
+    );
+    // Whoever has a public name has shown it to this match already: record that as shared, so
+    // hiding it later doesn't take it back (see PUT /v1/me/profile).
+    await db.query(
+      `INSERT INTO name_shares (user_id, to_user)
+       SELECT p.user_id, CASE WHEN p.user_id = $1 THEN $2::uuid ELSE $1::uuid END
+       FROM profiles p WHERE p.user_id IN ($1, $2) AND NOT p.name_hidden
+       ON CONFLICT DO NOTHING`,
       [lo, hi],
     );
     return rows[0].id;
@@ -373,8 +430,13 @@ export async function buildApp(deps: AppDeps) {
            FROM email_code_events WHERE at > now() - interval '1 hour'`,
           [email],
         );
-        // Our own mail limit: nothing the person did, so no timer.
-        if (c.global >= OTP_SENDS_PER_HOUR_GLOBAL) return reply.code(429).send({ error: "try_later" });
+        // Our own mail limit for new sign-ups: nothing the person did, so no timer. People who
+        // already have an account skip it, so a flood of made-up addresses can't lock them out
+        // (their own per-address limits below still apply).
+        if (c.global >= OTP_SENDS_PER_HOUR_GLOBAL) {
+          const known = await db.query("SELECT 1 FROM users WHERE email = $1", [email]);
+          if (known.length === 0) return reply.code(429).send({ error: "try_later" });
+        }
         if (c.fails >= OTP_FAILS_PER_HOUR) return refuse(reply, email, "too_many_attempts", 3600 - (c.oldest_fail_age ?? 0));
         if (c.hour >= OTP_SENDS_PER_HOUR) return refuse(reply, email, "too_many_requests", 3600 - (c.oldest_sent_age ?? 0));
         if (c.last_sent_age !== null && c.last_sent_age < 30) return refuse(reply, email, "too_many_requests", 30 - c.last_sent_age);
@@ -487,6 +549,17 @@ export async function buildApp(deps: AppDeps) {
       [req.uid, p.displayName, p.gender, p.birthDate, p.atoll, p.island, p.job, p.education, p.heightCm ?? null, p.maritalStatus, p.about, p.lookingFor, p.nameHidden, p.art, p.artHue,
         p.details ? JSON.stringify(p.details) : null, p.interests ?? null],
     );
+    // A public name is shown to every match, so it counts as shared with them for good. Otherwise
+    // someone could turn their name public for a moment to read a match's shared name, then hide
+    // theirs again without ever having shared it.
+    if (!p.nameHidden) {
+      await db.query(
+        `INSERT INTO name_shares (user_id, to_user)
+         SELECT $1, CASE WHEN user_a = $1 THEN user_b ELSE user_a END FROM matches WHERE user_a = $1 OR user_b = $1
+         ON CONFLICT DO NOTHING`,
+        [req.uid],
+      );
+    }
     // Gender is fixed after the first save so people can't hop between pools.
     const row = (await myProfile(req.uid))!;
     return { ...publicProfile(row, true), birthDate: isoDate(row.birth_date) };
@@ -680,7 +753,9 @@ export async function buildApp(deps: AppDeps) {
 
   app.put("/v1/favorites/:id", { preHandler: authenticate }, async (req, reply) => {
     const target = uuid.parse((req.params as { id: string }).id);
-    if (!(await myProfile(target))) return reply.code(404).send({ error: "not_found" });
+    if (!(await myProfile(target)) || (await isBanned(target)) || (await isBlockedEitherWay(req.uid, target))) {
+      return reply.code(404).send({ error: "not_found" });
+    }
     await db.query("INSERT INTO favorites (user_id, target_id) VALUES ($1, $2) ON CONFLICT DO NOTHING", [req.uid, target]);
     return { favorite: true };
   });
@@ -714,6 +789,7 @@ export async function buildApp(deps: AppDeps) {
          EXISTS (SELECT 1 FROM name_shares s WHERE s.user_id = p.user_id AND s.to_user = $1) AS shared_by_them,
          (SELECT me.name_hidden FROM profiles me WHERE me.user_id = $1) AS my_name_hidden
        FROM matches m JOIN profiles p ON p.user_id = CASE WHEN m.user_a = $1 THEN m.user_b ELSE m.user_a END
+       JOIN users u ON u.id = p.user_id AND NOT u.banned
        WHERE m.user_a = $1 OR m.user_b = $1
        ORDER BY m.created_at DESC`,
       [req.uid],
@@ -831,9 +907,14 @@ export async function buildApp(deps: AppDeps) {
       .parse(req.body);
     // The account may have been deleted since the reporter saw it.
     if ((await db.query("SELECT 1 FROM users WHERE id = $1", [r.userId])).length === 0) return reply.code(404).send({ error: "not_found" });
+    // Chat messages can only be real if the two were matched (the apps report before they block).
+    // Without a match, attached "messages" can't be from a chat, so they aren't kept.
+    const [lo, hi] = req.uid < r.userId ? [req.uid, r.userId] : [r.userId, req.uid];
+    const matched = (await db.query("SELECT 1 FROM matches WHERE user_a = $1 AND user_b = $2", [lo, hi])).length > 0;
+    const evidence = matched && r.evidence?.length ? JSON.stringify(r.evidence) : null;
     await db.query(
-      "INSERT INTO reports (reporter, reported, reason, details, evidence) VALUES ($1, $2, $3, $4, $5)",
-      [req.uid, r.userId, r.reason, r.details, r.evidence ? JSON.stringify(r.evidence) : null],
+      "INSERT INTO reports (reporter, reported, reason, details, evidence, matched) VALUES ($1, $2, $3, $4, $5, $6)",
+      [req.uid, r.userId, r.reason, r.details, evidence, matched],
     );
     await notifyModerators({ db, config, mailer, log: (e) => app.log.warn({ err: e }, "report notice email failed") });
     return { reported: true };
@@ -844,13 +925,23 @@ export async function buildApp(deps: AppDeps) {
   app.get("/internal/may-invite", async (req, reply) => {
     const auth = req.headers.authorization ?? "";
     if (!safeEqual(auth, `Bearer ${config.internalToken}`)) return reply.code(401).send({ error: "unauthorized" });
-    const q = z.object({ inviter: z.string(), invitee: z.string() }).parse(req.query);
+    const q = z.object({ inviter: z.string(), invitee: z.string(), room: z.string().optional() }).parse(req.query);
     const a = userIdFromMxid(q.inviter, config.matrix.serverName);
     const b = userIdFromMxid(q.invitee, config.matrix.serverName);
     if (!a || !b) return { allowed: false };
     const [lo, hi] = a < b ? [a, b] : [b, a];
-    const matched = await db.query("SELECT 1 FROM matches WHERE user_a = $1 AND user_b = $2", [lo, hi]);
-    return { allowed: matched.length > 0 && !(await isBlockedEitherWay(a, b)) && !(await isBanned(a)) && !(await isBanned(b)) };
+    const matched = await db.query<{ room_id: string | null }>("SELECT room_id FROM matches WHERE user_a = $1 AND user_b = $2", [lo, hi]);
+    if (matched.length === 0) return { allowed: false };
+    // A match has one chat. Once it's recorded, no other room can bring the two together; before
+    // that, a room is only allowed if no other match has it.
+    const recorded = matched[0].room_id;
+    if (q.room !== undefined) {
+      if (recorded !== null && recorded !== q.room) return { allowed: false };
+      if (recorded === null && (await db.query("SELECT 1 FROM matches WHERE room_id = $1", [q.room])).length > 0) {
+        return { allowed: false };
+      }
+    }
+    return { allowed: !(await isBlockedEitherWay(a, b)) && !(await isBanned(a)) && !(await isBanned(b)) };
   });
 
   return app;

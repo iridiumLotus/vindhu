@@ -42,6 +42,11 @@ services:
       CONTACT_EMAIL: ${CONTACT_EMAIL}
       SMTP_URL: ${SMTP_URL:-}
       MAIL_FROM: ${MAIL_FROM:-}
+      SITE_URL: ${SITE_URL:-https://${DOMAIN}}
+      TURNSTILE_SECRET: ${TURNSTILE_SECRET:-}
+      ADMIN_EMAILS: ${ADMIN_EMAILS:-}
+      ADMIN_PUBLIC: ${ADMIN_PUBLIC:-}
+      ADMIN_URL: ${ADMIN_URL:-}
 
   synapse:
     image: matrixdotorg/synapse:v1.166.0

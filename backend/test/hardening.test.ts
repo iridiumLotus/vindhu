@@ -1,0 +1,230 @@
+import { PGlite } from "@electric-sql/pglite";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { buildApp } from "../src/app.js";
+import type { Config } from "../src/config.js";
+import { migrate, type Db } from "../src/db.js";
+import { matrixUserId, roomProblem, type MatrixAdmin, type StateEvent } from "../src/matrix.js";
+
+const config: Config = {
+  port: 0,
+  databaseUrl: "",
+  jwtSecret: "test-secret",
+  devOtp: true,
+  otpPepper: "pepper",
+  matrix: { internalUrl: "x", publicUrl: "https://api.vindhu.test", serverName: "vindhu.test", registrationSharedSecret: "s", passwordPepper: "p" },
+  internalToken: "internal",
+  contactEmail: "privacy@vindhu.test",
+  siteUrl: "https://vindhu.test",
+  smtpUrl: null,
+  mailFrom: "Vindhu <noreply@vindhu.test>",
+  reviewEmail: null,
+  reviewCode: null,
+  testEmails: [],
+  adminEmails: [],
+};
+
+const rooms = new Map<string, StateEvent[]>();
+const deleted: string[] = [];
+const matrix: MatrixAdmin = {
+  async setPassword() { return "created"; },
+  async deactivateUser() {},
+  async setLocked() {},
+  async roomState(id) { return rooms.get(id) ?? null; },
+  async deleteRoom(id) { deleted.push(id); },
+};
+
+function pgDb(pg: PGlite): Db {
+  return {
+    async query(sql, params = []) { return (await pg.query(sql, params as unknown[])).rows as never; },
+    async exec(sql) { await pg.exec(sql); },
+    async close() { await pg.close(); },
+  };
+}
+
+let db: Db;
+let app: Awaited<ReturnType<typeof buildApp>>;
+let n = 0;
+
+async function call(method: string, url: string, token?: string, body?: unknown, headers: Record<string, string> = {}) {
+  const res = await app.inject({
+    method: method as "GET",
+    url,
+    remoteAddress: `10.9.0.${++n % 250}`,
+    headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...headers },
+    ...(body === undefined ? {} : { payload: body as object }),
+  });
+  return { status: res.statusCode, body: res.body ? res.json() : null };
+}
+
+async function person(name: string, gender: "male" | "female", nameHidden = false) {
+  const email = `${name.toLowerCase()}@hardening.test`;
+  const req = await call("POST", "/v1/auth/email/request", undefined, { email });
+  const ver = await call("POST", "/v1/auth/email/verify", undefined, { email, code: req.body.devCode });
+  const token = ver.body.token as string;
+  const profile = { displayName: name, gender, birthDate: "1995-01-01", maritalStatus: "never_married", nameHidden };
+  expect((await call("PUT", "/v1/me/profile", token, profile)).status).toBe(200);
+  return { token, id: ver.body.userId as string, profile };
+}
+
+async function match(a: { token: string; id: string }, b: { token: string; id: string }): Promise<string> {
+  await call("POST", `/v1/interests/${b.id}`, a.token);
+  const r = await call("POST", `/v1/interests/${a.id}`, b.token);
+  expect(r.body.status).toBe("matched");
+  return r.body.matchId as string;
+}
+
+/** An unsigned token claiming to be `sub` (alg "none"). */
+function forged(sub: string): string {
+  const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString("base64url");
+  return `${b64({ alg: "none", typ: "JWT" })}.${b64({ sub, iat: Math.floor(Date.now() / 1000) })}.`;
+}
+
+beforeAll(async () => {
+  db = pgDb(new PGlite());
+  await migrate(db);
+  app = await buildApp({ db, config, matrix });
+});
+
+afterAll(async () => {
+  await app.close();
+  await db.close();
+});
+
+describe("rate limits", () => {
+  it("doesn't count forged tokens against the account they name", async () => {
+    const victim = await person("Victim", "female");
+    const other = await person("Other", "male");
+    for (let i = 0; i < 12; i++) {
+      expect((await call("POST", "/v1/reports", forged(victim.id), { userId: other.id, reason: "other" })).status).toBe(401);
+    }
+    expect((await call("POST", "/v1/reports", victim.token, { userId: other.id, reason: "other" })).status).toBe(200);
+  });
+});
+
+describe("hidden names", () => {
+  it("counts a public name as shared, so hiding it again can't take it back", async () => {
+    const a = await person("Aminath", "female", true);
+    const b = await person("Bilal", "male", true);
+    await match(a, b);
+    const matchesOf = async (t: string) => (await call("GET", "/v1/matches", t)).body.matches[0];
+    const shared = await matchesOf(a.token);
+    await call("POST", `/v1/matches/${shared.id}/share-name`, a.token);
+    // B turns their name public for a moment (reading A's name), then hides it again.
+    expect((await call("PUT", "/v1/me/profile", b.token, { ...b.profile, nameHidden: false })).status).toBe(200);
+    expect((await matchesOf(b.token)).profile.displayName).toBe("Aminath");
+    expect((await call("PUT", "/v1/me/profile", b.token, b.profile)).status).toBe(200);
+    // A can still see B's name: going public counted as sharing it.
+    expect((await matchesOf(a.token)).nameSharedByThem).toBe(true);
+    expect((await matchesOf(a.token)).profile.displayName).toBe("Bilal");
+  });
+
+  it("records a public name as shared when the match is made", async () => {
+    const a = await person("Mariyam", "female", true);
+    const b = await person("Shifan", "male", false);
+    await match(a, b);
+    expect((await call("GET", "/v1/matches", a.token)).body.matches[0].nameSharedByThem).toBe(true);
+  });
+});
+
+describe("matches, favorites and reports", () => {
+  it("leaves banned people out of matches, and refuses favorites across a block", async () => {
+    const a = await person("Fathimath", "female");
+    const b = await person("Ibrahim", "male");
+    await match(a, b);
+    await db.query("UPDATE users SET banned = true WHERE id = $1", [b.id]);
+    expect((await call("GET", "/v1/matches", a.token)).body.matches).toHaveLength(0);
+    await db.query("UPDATE users SET banned = false WHERE id = $1", [b.id]);
+    await call("POST", `/v1/blocks/${a.id}`, b.token);
+    expect((await call("PUT", `/v1/favorites/${b.id}`, a.token)).status).toBe(404);
+  });
+
+  it("keeps attached messages only when the two were matched", async () => {
+    const a = await person("Raufa", "female");
+    const b = await person("Nasih", "male");
+    const evidence = [{ sender: "them", body: "made up", timestamp: 1 }];
+    expect((await call("POST", "/v1/reports", a.token, { userId: b.id, reason: "harassment", evidence })).status).toBe(200);
+    const [row] = await db.query<{ evidence: unknown; matched: boolean }>("SELECT evidence, matched FROM reports WHERE reporter = $1", [a.id]);
+    expect(row).toEqual({ evidence: null, matched: false });
+    await match(a, b);
+    await call("POST", "/v1/reports", a.token, { userId: b.id, reason: "harassment", evidence });
+    const kept = await db.query<{ matched: boolean }>("SELECT matched FROM reports WHERE reporter = $1 AND evidence IS NOT NULL", [a.id]);
+    expect(kept).toEqual([{ matched: true }]);
+  });
+});
+
+describe("chat rooms", () => {
+  const ev = (type: string, content: Record<string, unknown>, state_key = "", sender = "@a:x") => ({ type, state_key, sender, content });
+  const room = (...extra: StateEvent[]): StateEvent[] => [
+    ev("m.room.create", { room_version: "11" }),
+    ev("m.room.join_rules", { join_rule: "invite" }),
+    ev("m.room.encryption", { algorithm: "m.megolm.v1.aes-sha2" }),
+    ev("m.room.member", { membership: "join" }, "@a:x"),
+    ...extra,
+  ];
+
+  it("refuses rooms someone else has ever been in, and other encryption", () => {
+    expect(roomProblem(room(ev("m.room.member", { membership: "invite" }, "@b:x")), "@a:x", "@b:x")).toBeNull();
+    expect(roomProblem(room(ev("m.room.member", { membership: "leave" }, "@c:x")), "@a:x", "@b:x")).toBe("other_members");
+    const weak = room().map((e) => (e.type === "m.room.encryption" ? ev("m.room.encryption", { algorithm: "none" }) : e));
+    expect(roomProblem(weak, "@a:x", "@b:x")).toBe("not_encrypted");
+  });
+
+  it("only lets the homeserver invite into the match's own room", async () => {
+    const a = await person("Hana", "female");
+    const b = await person("Zayan", "male");
+    const c = await person("Liya", "female");
+    const d = await person("Adam", "male");
+    const ab = await match(a, b);
+    const cd = await match(c, d);
+    const mx = (p: { id: string }) => matrixUserId(p.id, "vindhu.test");
+    const ask = async (from: { id: string }, to: { id: string }, roomId?: string) =>
+      (await call("GET", `/internal/may-invite?inviter=${encodeURIComponent(mx(from))}&invitee=${encodeURIComponent(mx(to))}${roomId ? `&room=${encodeURIComponent(roomId)}` : ""}`, undefined, undefined, { authorization: "Bearer internal" })).body.allowed;
+    expect(await ask(a, b, "!new:x")).toBe(true); // no room recorded yet
+    await db.query("UPDATE matches SET room_id = '!cd:x' WHERE id = $1", [cd]);
+    expect(await ask(a, b, "!cd:x")).toBe(false); // another match's room
+    await db.query("UPDATE matches SET room_id = '!ab:x' WHERE id = $1", [ab]);
+    expect(await ask(a, b, "!ab:x")).toBe(true);
+    expect(await ask(a, b, "!other:x")).toBe(false);
+    expect(await ask(a, c, "!ab:x")).toBe(false); // not matched
+  });
+
+  it("keeps trying to delete a match's room until it's gone", async () => {
+    const a = await person("Shaha", "female");
+    const b = await person("Yoosuf", "male");
+    const id = await match(a, b);
+    await db.query("UPDATE matches SET room_id = '!gone:x' WHERE id = $1", [id]);
+    rooms.set("!gone:x", room());
+    expect((await call("DELETE", `/v1/matches/${id}`, a.token)).status).toBe(200);
+    expect(deleted).toContain("!gone:x");
+    const sweep = (app as unknown as { sweepRoomDeletions: () => Promise<void> }).sweepRoomDeletions;
+    // Still there: asked again, later.
+    await db.query("UPDATE room_deletions SET next_at = now() - interval '1 second'");
+    await sweep();
+    expect(deleted.filter((r) => r === "!gone:x")).toHaveLength(2);
+    expect((await db.query<{ tries: number }>("SELECT tries FROM room_deletions WHERE room_id = '!gone:x'"))[0].tries).toBe(2);
+    // Gone: off the queue.
+    rooms.delete("!gone:x");
+    await db.query("UPDATE room_deletions SET next_at = now() - interval '1 second'");
+    await sweep();
+    expect(await db.query("SELECT 1 FROM room_deletions WHERE room_id = '!gone:x'")).toHaveLength(0);
+  });
+});
+
+describe("sign-in mail limit", () => {
+  it("lets existing accounts sign in when new sign-ups have used up the hourly limit", async () => {
+    const sent: string[] = [];
+    const strict = await buildApp({ db, config: { ...config, devOtp: false }, matrix, mailer: { async send(to) { sent.push(to); } } });
+    try {
+      await db.query("INSERT INTO users (email) VALUES ('known@hardening.test') ON CONFLICT DO NOTHING");
+      await db.query("INSERT INTO email_code_events (email, kind) SELECT 'bot' || g || '@x.test', 'sent' FROM generate_series(1, 300) g");
+      const ask = (email: string) =>
+        strict.inject({ method: "POST", url: "/v1/auth/email/request", remoteAddress: `10.8.0.${++n % 250}`, payload: { email } });
+      expect((await ask("stranger@hardening.test")).statusCode).toBe(429);
+      expect((await ask("known@hardening.test")).statusCode).toBe(200);
+      expect(sent).toEqual(["known@hardening.test"]);
+    } finally {
+      await strict.close();
+      await db.query("DELETE FROM email_code_events");
+    }
+  });
+});

@@ -1,7 +1,19 @@
 # HTTPS certificates are issued automatically (Let's Encrypt) once DNS points here.
 
+# Security headers for every response. "?" only sets a header the backend hasn't set itself,
+# so the dashboard's own headers (such as its Content-Security-Policy) are left alone.
+(security_headers) {
+	header {
+		?Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		?X-Content-Type-Options nosniff
+		?Referrer-Policy no-referrer
+		?X-Frame-Options DENY
+	}
+}
+
 {$DOMAIN} {
 	encode gzip
+	import security_headers
 
 	# Lets Matrix clients find the homeserver from the user ID's domain.
 	handle /.well-known/matrix/client {
@@ -24,6 +36,7 @@
 
 api.{$DOMAIN} {
 	encode gzip
+	import security_headers
 
 	# Only the Synapse match gate may call these, from inside the Docker network.
 	@internal path /internal/*

@@ -76,6 +76,7 @@ struct ChatView: View {
     // Split into parts: one long modifier chain was too much for the Swift type checker.
     var body: some View {
         resultDialogs(actionDialogs(backgroundWork(scaffold)))
+            .hiddenWhenInactive()
     }
 
     private var scaffold: some View {
@@ -734,6 +735,7 @@ private struct PhotoViewer: View {
             .accessibilityLabel("Close")
             .padding(16)
         }
+        .hiddenWhenInactive()
         .preferredColorScheme(.dark)
     }
 }

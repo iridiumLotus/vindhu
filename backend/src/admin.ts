@@ -170,10 +170,11 @@ interface ReportRow {
   reported_name: string | null;
   reported_banned: boolean | null;
   reports_against: number;
+  matched: boolean | null;
 }
 
 const REPORT_SELECT = `
-  SELECT r.id, r.reason, r.details, r.evidence, r.created_at, r.status, r.closed_at, r.closed_by, r.reporter, r.reported,
+  SELECT r.id, r.reason, r.details, r.evidence, r.matched, r.created_at, r.status, r.closed_at, r.closed_by, r.reporter, r.reported,
     ru.email AS reporter_email, rp.display_name AS reporter_name,
     tu.email AS reported_email, tp.display_name AS reported_name, tu.banned AS reported_banned,
     (SELECT count(*) FROM reports x WHERE x.reported = r.reported)::int AS reports_against
@@ -225,11 +226,36 @@ export function registerAdmin(app: FastifyInstance, deps: { db: Db; config: Conf
       adminPage("Blocked", `<h1>Too many failed sign-ins</h1><p>Sign-in is blocked from your network for ${BAN_DAYS} days.</p>`),
     );
 
-  // Local only unless ADMIN_PUBLIC, and banned addresses can't sign in.
+  /** Whether this request reached a dashboard route. Uses the route the router matched (after it
+   * decoded the path), not the raw URL, so "/%61dmin" and similar spellings can't slip past. */
+  const adminRoute = (req: FastifyRequest) => {
+    if ((req.routeOptions?.url ?? "").startsWith("/admin")) return true;
+    let path = req.url.split("?")[0];
+    try {
+      path = decodeURIComponent(path);
+    } catch {
+      return true; // undecodable: treat as the dashboard and refuse it below
+    }
+    return /^\/+admin(\/|$)/i.test(path);
+  };
+
+  /** Local only unless ADMIN_PUBLIC, and banned addresses can't sign in. Sends the refusal and returns
+   * true when the request must stop. Runs on every request and again inside each dashboard handler. */
+  async function refused(req: FastifyRequest, reply: FastifyReply): Promise<boolean> {
+    if (admins.length === 0 || (!config.adminPublic && !local(req))) {
+      reply.code(404).send({ error: "not_found" });
+      return true;
+    }
+    if (!moderator(req) && (await banned(req))) {
+      bannedPage(reply);
+      return true;
+    }
+    return false;
+  }
+
   app.addHook("onRequest", async (req, reply) => {
-    if (!/^\/admin(\/|\?|$)/.test(req.url) || admins.length === 0) return;
-    if (!config.adminPublic && !local(req)) return reply.code(404).send({ error: "not_found" });
-    if (!moderator(req) && (await banned(req))) return bannedPage(reply);
+    if (!adminRoute(req)) return;
+    if (await refused(req, reply)) return reply;
   });
 
   /** A POST from another site (no SameSite cookie would reach us, but belt and braces). */
@@ -282,7 +308,7 @@ export function registerAdmin(app: FastifyInstance, deps: { db: Db; config: Conf
   /** Wraps a handler that needs a signed-in moderator (and, for POSTs, a same-site request). */
   function guarded(handler: (req: FastifyRequest, reply: FastifyReply, who: string) => unknown) {
     return async (req: FastifyRequest, reply: FastifyReply) => {
-      if (admins.length === 0) return reply.code(404).send({ error: "not_found" });
+      if (await refused(req, reply)) return reply;
       const who = moderator(req);
       if (!who) return req.method === "GET" ? loginPage(reply) : reply.code(401).send({ error: "unauthorized" });
       if (req.method === "POST" && foreign(req)) return reply.code(403).send({ error: "forbidden" });
@@ -293,7 +319,7 @@ export function registerAdmin(app: FastifyInstance, deps: { db: Db; config: Conf
   // ---- Sign-in --------------------------------------------------------------
 
   app.post("/admin/login", { config: { rateLimit: { max: 5, timeWindow: "10 minutes" } } }, async (req, reply) => {
-    if (admins.length === 0) return reply.code(404).send({ error: "not_found" });
+    if (await refused(req, reply)) return reply;
     if (foreign(req)) return reply.code(403).send({ error: "forbidden" });
     const raw = z.object({ email: z.string().max(320) }).parse(req.body).email;
     const email = normalizeEmail(raw);
@@ -302,25 +328,30 @@ export function registerAdmin(app: FastifyInstance, deps: { db: Db; config: Conf
     // Everyone sees the same page, so this doesn't reveal who the moderators are.
     if (admins.includes(email)) {
       const code = String(randomInt(0, 1_000_000)).padStart(6, "0");
-      await db.query(
+      // At most one new code per address per minute (an upsert that skips rows issued less than a
+      // minute ago), so the form can't be used to flood a moderator's inbox.
+      const issued = await db.query(
         `INSERT INTO email_codes (email, code_hash, expires_at, attempts)
          VALUES ($1, $2, now() + interval '${CODE_TTL_MINUTES} minutes', 0)
-         ON CONFLICT (email) DO UPDATE SET code_hash = EXCLUDED.code_hash, expires_at = EXCLUDED.expires_at, attempts = 0`,
+         ON CONFLICT (email) DO UPDATE SET code_hash = EXCLUDED.code_hash, expires_at = EXCLUDED.expires_at, attempts = 0
+         WHERE email_codes.expires_at < now() + interval '${CODE_TTL_MINUTES - 1} minutes'
+         RETURNING 1`,
         [`admin:${email}`, hashCode(config.otpPepper, email, code)],
       );
-      const m = signInEmail(code, CODE_TTL_MINUTES);
-      try {
-        await mailer.send(email, `Vindhu moderation: ${m.subject}`, m.text, m.html);
-      } catch (e) {
-        app.log.error({ err: e }, "sending admin code failed");
-        return loginPage(reply, "The email couldn't be sent. Try again later.");
+      if (issued.length === 1) {
+        const m = signInEmail(code, CODE_TTL_MINUTES);
+        // Sent in the background: waiting for the mail server only for moderator addresses would let
+        // anyone tell from the response time which addresses are moderators.
+        mailer
+          .send(email, `Vindhu moderation: ${m.subject}`, m.text, m.html)
+          .catch((e) => app.log.error({ err: e }, "sending admin code failed"));
       }
     }
     return codePage(reply, email);
   });
 
   app.post("/admin/verify", { config: { rateLimit: { max: 10, timeWindow: "10 minutes" } } }, async (req, reply) => {
-    if (admins.length === 0) return reply.code(404).send({ error: "not_found" });
+    if (await refused(req, reply)) return reply;
     if (foreign(req)) return reply.code(403).send({ error: "forbidden" });
     const body = z.object({ email: z.string().max(320), code: z.string().max(10) }).parse(req.body);
     const email = normalizeEmail(body.email) ?? "";
@@ -350,6 +381,7 @@ export function registerAdmin(app: FastifyInstance, deps: { db: Db; config: Conf
   });
 
   app.post("/admin/logout", async (req, reply) => {
+    if (await refused(req, reply)) return reply;
     reply.header("set-cookie", `${COOKIE}=; Path=/admin; Max-Age=0; HttpOnly${secureFlag(req)}; SameSite=Strict`);
     return reply.redirect("/admin", 303);
   });
@@ -365,6 +397,9 @@ export function registerAdmin(app: FastifyInstance, deps: { db: Db; config: Conf
     const list = typeof r.evidence === "string" ? (JSON.parse(r.evidence) as ReportRow["evidence"]) : r.evidence;
     if (!Array.isArray(list) || list.length === 0) return "";
     const label = (mxid: string) => {
+      // The apps send "me"/"them" (from the reporter's point of view).
+      if (mxid === "me") return "Reporter";
+      if (mxid === "them") return "Reported";
       const uid = userIdFromMxid(mxid, config.matrix.serverName);
       if (uid && uid === r.reporter) return "Reporter";
       if (uid && uid === r.reported) return "Reported";
@@ -374,7 +409,7 @@ export function registerAdmin(app: FastifyInstance, deps: { db: Db; config: Conf
       .sort((a, b) => a.timestamp - b.timestamp)
       .map((m) => `<p class="msg"><b>${esc(label(m.sender))}</b> <span class="muted small">${esc(when(new Date(m.timestamp)))}</span><br>${esc(m.body)}</p>`)
       .join("");
-    return `<div class="evidence"><p class="small muted" style="margin:0 0 4px">Messages the reporter attached (decrypted on their phone):</p>${items}</div>`;
+    return `<div class="evidence"><p class="small muted" style="margin:0 0 4px">Messages the reporter attached (decrypted on their phone). Unverified: the server can't read chats, so the reporter's app could have changed these.</p>${items}</div>`;
   }
 
   function reportCard(r: ReportRow, withActions: boolean): string {
@@ -395,7 +430,7 @@ ${r.reported && !r.reported_banned ? `<form method="post" action="/admin/users/$
     return `<article class="card">
 <div class="row"><span class="tag${r.reason === "underage" || r.reason === "harassment" ? " bad" : ""}">${esc(REASONS[r.reason] ?? r.reason)}</span><span class="muted small">${esc(when(r.created_at))}</span></div>
 <p style="margin:10px 0 0">Reported: ${person(r.reported, r.reported_name, r.reported_email, banned + count)}</p>
-<p style="margin:2px 0 0" class="small">By: ${person(r.reporter, r.reporter_name, r.reporter_email)}</p>
+<p style="margin:2px 0 0" class="small">By: ${person(r.reporter, r.reporter_name, r.reporter_email)}${r.matched === false ? ` <span class="muted">(they weren't matched when this was sent)</span>` : ""}</p>
 ${r.details ? `<p class="details">${esc(r.details)}</p>` : ""}
 ${evidenceHtml(r)}${closed}${actions}
 </article>`;

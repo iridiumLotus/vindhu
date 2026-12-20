@@ -26,7 +26,7 @@ cd android && VINDHU_API_URL=https://<your-api> ./gradlew bundleRelease
 # -> android/app/build/outputs/bundle/release/app-release.aab
 ```
 
-CI builds a signed bundle once these GitHub **secrets** exist (repo → Settings → Secrets and variables → Actions):
+On manual runs (Actions → android → Run workflow; never on pushes or pull requests), CI builds a signed bundle once these GitHub **secrets** exist (repo → Settings → Secrets and variables → Actions):
 
 | Secret | Value |
 |---|---|

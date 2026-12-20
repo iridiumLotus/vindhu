@@ -566,7 +566,7 @@ class MatrixChatService(
             dataDir.mkdirs()
             cacheDir.mkdirs()
             builder(creds.homeserverUrl).build().also {
-                it.login(creds.username, creds.password, "Vindhu Android", null)
+                it.login(creds.username, creds.password, "Vindhu", null)
                 val s = it.session()
                 // Replace the API's one-time password with one only this phone knows, before
                 // keeping the session. If that fails, sign out so the next attempt starts clean.

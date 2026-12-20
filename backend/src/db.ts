@@ -185,6 +185,23 @@ CREATE TABLE IF NOT EXISTS admin_bans (
 -- Optional "more about you" answers (smoking, children, ...) and up to five interests.
 ALTER TABLE profiles ADD COLUMN IF NOT EXISTS details jsonb NOT NULL DEFAULT '{}';
 ALTER TABLE profiles ADD COLUMN IF NOT EXISTS interests text[] NOT NULL DEFAULT '{}';
+
+-- One chat room per match: a room can't be recorded for two matches (the older one keeps it).
+UPDATE matches m SET room_id = NULL
+WHERE m.room_id IS NOT NULL AND EXISTS (
+  SELECT 1 FROM matches o WHERE o.room_id = m.room_id AND (o.created_at, o.id) < (m.created_at, m.id));
+CREATE UNIQUE INDEX IF NOT EXISTS matches_room_id_unique ON matches (room_id) WHERE room_id IS NOT NULL;
+
+-- Chat rooms still to delete after an unmatch or block (retried until the homeserver confirms).
+CREATE TABLE IF NOT EXISTS room_deletions (
+  room_id   text PRIMARY KEY,
+  tries     int NOT NULL DEFAULT 0,
+  next_at   timestamptz NOT NULL DEFAULT now(),
+  added_at  timestamptz NOT NULL DEFAULT now()
+);
+
+-- Whether reporter and reported were matched when the report was sent (evidence is only kept then).
+ALTER TABLE reports ADD COLUMN IF NOT EXISTS matched boolean;
 `;
 
 export async function migrate(db: Db): Promise<void> {

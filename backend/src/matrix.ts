@@ -30,7 +30,8 @@ export interface StateEvent {
 
 /**
  * Why a room can't be a match's chat, or null if it can: it must be created by `creator`,
- * invite-only, encrypted, and nobody but the two of them may be in it or invited.
+ * invite-only, encrypted with Megolm, and nobody but the two of them may ever have been a member
+ * (someone who left still counts: a room isn't reused for a new match).
  */
 export function roomProblem(state: StateEvent[], creator: string, other: string): string | null {
   const find = (type: string) => state.find((e) => e.type === type && e.state_key === "");
@@ -39,14 +40,15 @@ export function roomProblem(state: StateEvent[], creator: string, other: string)
   if (create.sender !== creator) return "not_creator";
   if (create.content.type !== undefined) return "special_room";
   if (find("m.room.join_rules")?.content.join_rule !== "invite") return "not_invite_only";
-  if (!find("m.room.encryption")) return "not_encrypted";
+  if (find("m.room.encryption")?.content.algorithm !== MEGOLM) return "not_encrypted";
   if (find("m.room.history_visibility")?.content.history_visibility === "world_readable") return "world_readable";
-  const present = state.filter(
-    (e) => e.type === "m.room.member" && ["join", "invite", "knock"].includes(String(e.content.membership)),
-  );
-  if (present.some((e) => e.state_key !== creator && e.state_key !== other)) return "other_members";
+  const members = state.filter((e) => e.type === "m.room.member");
+  if (members.some((e) => e.state_key !== creator && e.state_key !== other)) return "other_members";
   return null;
 }
+
+/** The only room encryption the apps use (and the only one the homeserver module accepts). */
+export const MEGOLM = "m.megolm.v1.aes-sha2";
 
 export function matrixLocalpart(userId: string): string {
   return "u_" + userId.replace(/-/g, "").toLowerCase();

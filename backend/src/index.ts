@@ -24,7 +24,12 @@ if (config.testEmails.length > 0) {
   console.warn(`TEST_EMAILS is set (${config.testEmails.length} addresses get their sign-in code in the API response). Remove it after testing.`);
 }
 
-if (!config.smtpUrl && !config.devOtp) console.warn("SMTP_URL is not set: sign-in emails are only logged, not sent.");
+// Without a mail server, sign-in codes would only be written to the log, where anyone who can read
+// the logs could sign in as anyone. Refuse to start unless this is a development setup.
+if (!config.smtpUrl && !config.devOtp) {
+  console.error("SMTP_URL is not set. Set it (or DEV_OTP=true for local development only); refusing to start.");
+  process.exit(1);
+}
 const mailer = config.smtpUrl ? new SmtpMailer(config.smtpUrl, config.mailFrom) : new LogMailer();
 
 const app = await buildApp({ db, config, matrix: new SynapseAdmin(config.matrix), mailer, logger: true });

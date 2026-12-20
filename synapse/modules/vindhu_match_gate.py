@@ -1,9 +1,11 @@
 """Synapse module: chats exist only between two matched Vindhu users.
 
 - Invites: only between matched, unblocked users (the Vindhu API decides, see
-  /internal/may-invite), and only into a room where the inviter is alone, so one room can
-  never hold two different matches.
-- Joins: only with a pending invite. Nobody can walk into a room by its ID.
+  /internal/may-invite), only into the match's own room, and only into a room nobody else has
+  ever been a member of, so one room can never hold two different matches.
+- Joins: only with a pending invite that the API still allows (the match may have ended since
+  the invite was sent). Nobody can walk into a room by its ID.
+- Encryption: set once at creation, Megolm only; it can't be changed or redacted afterwards.
 - Rooms: private presets only, no aliases, never published to a room directory.
 - Room settings: after creation nobody can open a room up (join rules, power levels,
   history visibility, aliases, upgrades).
@@ -26,6 +28,7 @@ _PRIVATE_PRESETS = {"private_chat", "trusted_private_chat"}
 # being created (before the first m.room.power_levels exists).
 _LOCKED_AFTER_CREATION = {"m.room.power_levels"}
 _NEVER_ALLOWED = {"m.room.canonical_alias", "m.room.aliases", "m.room.tombstone", "m.room.third_party_invite"}
+_MEGOLM = "m.megolm.v1.aes-sha2"
 
 
 class VindhuMatchGate:
@@ -53,35 +56,52 @@ class VindhuMatchGate:
 
     # ---- Invites and joins ---------------------------------------------------
 
+    async def _api_allows(self, inviter: str, invitee: str, room_id: str) -> bool:
+        try:
+            result = await self._api.http_client.get_json(
+                self._url,
+                args={"inviter": inviter, "invitee": invitee, "room": room_id},
+                headers={"Authorization": [f"Bearer {self._token}"]},
+            )
+        except Exception:
+            # Fail closed: if the API is down, nobody can start or join chats.
+            logger.exception("vindhu_match_gate: API call failed")
+            return False
+        return result.get("allowed") is True
+
     async def user_may_invite(self, inviter: str, invitee: str, room_id: str) -> Union["NOT_SPAM", Codes]:
         if inviter in self._admins:
             return NOT_SPAM
-        # One room per match: the inviter must be alone in the room (nobody else joined or invited).
+        # One room per match: nobody but these two may ever have been in the room. Members who
+        # left count too, so a room can't be emptied and reused for someone else.
         try:
             state = await self._api.get_room_state(room_id, [("m.room.member", None)])
         except Exception:
             logger.exception("vindhu_match_gate: reading room state failed")
             return Codes.FORBIDDEN
-        for (_, member), event in state.items():
-            if member != inviter and event.content.get("membership") in ("join", "invite", "knock"):
+        for (_, member), _event in state.items():
+            if member not in (inviter, invitee):
                 return Codes.FORBIDDEN
-        try:
-            result = await self._api.http_client.get_json(
-                self._url,
-                args={"inviter": inviter, "invitee": invitee},
-                headers={"Authorization": [f"Bearer {self._token}"]},
-            )
-        except Exception:
-            # Fail closed: if the API is down, nobody can start new chats.
-            logger.exception("vindhu_match_gate: API call failed")
-            return Codes.FORBIDDEN
-        return NOT_SPAM if result.get("allowed") is True else Codes.FORBIDDEN
+        return NOT_SPAM if await self._api_allows(inviter, invitee, room_id) else Codes.FORBIDDEN
 
     async def user_may_join_room(self, user: str, room: str, is_invited: bool) -> Union["NOT_SPAM", Codes]:
         # Not called for the creator's own join during room creation.
-        if user in self._admins or is_invited:
+        if user in self._admins:
             return NOT_SPAM
-        return Codes.FORBIDDEN
+        if not is_invited:
+            return Codes.FORBIDDEN
+        # The invite may be older than an unmatch or block: ask again, as the person who invited.
+        try:
+            state = await self._api.get_room_state(room, [("m.room.member", user)])
+        except Exception:
+            logger.exception("vindhu_match_gate: reading room state failed")
+            return Codes.FORBIDDEN
+        invite = state.get(("m.room.member", user))
+        if invite is None or invite.content.get("membership") != "invite":
+            return Codes.FORBIDDEN
+        if invite.sender in self._admins:
+            return NOT_SPAM
+        return NOT_SPAM if await self._api_allows(invite.sender, user, room) else Codes.FORBIDDEN
 
     async def user_may_send_3pid_invite(self, inviter: str, medium: str, address: str, room_id: str) -> Union["NOT_SPAM", Codes]:
         return Codes.FORBIDDEN
@@ -125,12 +145,25 @@ class VindhuMatchGate:
             return False
         if event_type == "m.room.history_visibility" and content.get("history_visibility") == "world_readable":
             return False
+        if event_type == "m.room.encryption" and content.get("algorithm") != _MEGOLM:
+            return False
         # m.room.guest_access is left alone: the private presets set "can_join", and guest
         # accounts are disabled on this server anyway.
         return True
 
     async def check_event_allowed(self, event: Any, state_events: Any) -> Tuple[bool, Optional[dict]]:
-        if not event.is_state() or event.sender in self._admins:
+        if event.sender in self._admins:
             return True, None
+        if event.type == "m.room.redaction":
+            # Redacting a room setting would strip it (an encryption event without its algorithm,
+            # for one), so current state can't be redacted.
+            target = getattr(event, "redacts", None) or event.content.get("redacts")
+            if target and any(getattr(ev, "event_id", None) == target for ev in state_events.values()):
+                return False, None
+            return True, None
+        if not event.is_state():
+            return True, None
+        if event.type == "m.room.encryption" and ("m.room.encryption", "") in state_events:
+            return False, None  # set once, never changed
         creating = ("m.room.power_levels", "") not in state_events
         return self._state_allowed(event.type, event.content, creating), None

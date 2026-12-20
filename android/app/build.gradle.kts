@@ -39,7 +39,12 @@ val uploadKey: Map<String, String>? = run {
  * emulator URL or the debug key would ship a build that can't be trusted, so the build stops.
  */
 val releaseProblems: List<String> = buildList {
-    if (System.getenv("VINDHU_API_URL").isNullOrBlank()) add("VINDHU_API_URL is not set.")
+    val apiUrl = System.getenv("VINDHU_API_URL")
+    if (apiUrl.isNullOrBlank()) {
+        add("VINDHU_API_URL is not set.")
+    } else if (!apiUrl.startsWith("https://")) {
+        add("VINDHU_API_URL must start with https:// (it is $apiUrl).")
+    }
     val key = uploadKey
     if (key == null || key.values.any { it.isNullOrBlank() }) {
         add("The upload keystore is not set up (VINDHU_KEYSTORE_PROPERTIES or VINDHU_UPLOAD_KEYSTORE + passwords).")

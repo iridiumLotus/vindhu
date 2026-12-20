@@ -378,7 +378,13 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
     }
 
     private func makeBuilder(homeserver: String) throws -> ClientBuilder {
-        try FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
+        var data = dataDir
+        try FileManager.default.createDirectory(at: data, withIntermediateDirectories: true)
+        // The store's passphrase is a this-device-only Keychain item, so a copy of the store in an
+        // iCloud or computer backup could never be opened again anyway: keep it out of backups.
+        var noBackup = URLResourceValues()
+        noBackup.isExcludedFromBackup = true
+        try data.setResourceValues(noBackup)
         try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
         let store = SqliteStoreBuilder(dataPath: dataDir.path, cachePath: cacheDir.path)
             .passphrase(passphrase: Keychain.matrixStorePassphrase())
@@ -496,8 +502,13 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
                 throw ChatSetupError.rateLimited
             }
             try checkHomeserver(creds.homeserverUrl)
+            // Start from an empty store. Files left by a setup that failed half way, or a store
+            // restored from a backup without its this-device-only Keychain passphrase, can't be
+            // opened and would make this new device's setup fail.
+            try? FileManager.default.removeItem(at: dataDir)
+            try? FileManager.default.removeItem(at: cacheDir)
             c = try await makeBuilder(homeserver: creds.homeserverUrl).build()
-            try await c.login(username: creds.username, password: creds.password, initialDeviceName: "Vindhu iOS", deviceId: nil)
+            try await c.login(username: creds.username, password: creds.password, initialDeviceName: "Vindhu", deviceId: nil)
             let s = try c.session()
             // Replace the API's one-time password with one only this phone knows, before keeping
             // the session. If that fails, sign out so the next attempt starts clean.
@@ -901,8 +912,16 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         req.setValue("Bearer \(saved.accessToken)", forHTTPHeaderField: "Authorization")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = Data("{}".utf8)
-        _ = try await URLSession.shared.data(for: req)
+        _ = try await Self.http.data(for: req)
     }
+
+    /// For the few Matrix calls made outside the SDK: no shared cookies, cache or credential
+    /// store, the same as APIClient's session.
+    private static let http: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 30
+        return URLSession(configuration: config)
+    }()
 
     /// Matrix client-server API: change password, authenticating with the current one.
     private func changePassword(homeserver: String, accessToken: String, userId: String, current: String, new: String) async throws {
@@ -920,7 +939,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
             ],
         ]
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
-        let (_, response) = try await URLSession.shared.data(for: req)
+        let (_, response) = try await Self.http.data(for: req)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard status == 200 else { throw ChatSetupError.couldNotSecureAccount(status) }
     }

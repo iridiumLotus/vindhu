@@ -56,9 +56,11 @@ afterAll(async () => {
   await db.close();
 });
 
-beforeEach(() => {
+beforeEach(async () => {
   sent.length = 0;
   locks.length = 0;
+  // Each test signs in afresh; a code issued by an earlier test would block a new one for a minute.
+  await db.query("DELETE FROM email_codes WHERE email LIKE 'admin:%'");
 });
 
 const form = { "content-type": "application/x-www-form-urlencoded" };
@@ -71,6 +73,14 @@ function inject(method: "GET" | "POST", url: string, opts: { cookie?: string; pa
     headers: { host: "api.vindhu.test", ...(opts.payload !== undefined ? form : {}), ...(opts.cookie ? { cookie: opts.cookie } : {}), ...opts.headers },
     ...(opts.payload !== undefined ? { payload: opts.payload } : {}),
   });
+}
+
+/** Matches two people through the real app API (both send an interest). */
+async function match(a: { token: string; id: string }, b: { token: string; id: string }) {
+  for (const [from, to] of [[a, b], [b, a]]) {
+    const r = await app.inject({ method: "POST", url: `/v1/interests/${to.id}`, headers: { authorization: `Bearer ${from.token}` } });
+    expect(r.statusCode).toBe(200);
+  }
 }
 
 /** Signs a person up through the real app API and returns their token and id. */
@@ -97,6 +107,16 @@ async function signIn(): Promise<string> {
 }
 
 describe("moderation sign-in", () => {
+  it("can't be reached from the internet by spelling the path differently", async () => {
+    const outside = { "cf-connecting-ip": "203.0.113.7" };
+    for (const url of ["/admin", "/%61dmin", "/%61dmin/banned", "/admin%2F", "/ADMIN"]) {
+      expect((await inject("GET", url, { headers: outside })).statusCode, url).toBe(404);
+    }
+    const login = await inject("POST", "/%61dmin/login", { payload: "email=mod%40example.com", headers: outside });
+    expect(login.statusCode).toBe(404);
+    expect(sent).toHaveLength(0);
+  });
+
   it("shows the sign-in page, and emails a code only to moderators", async () => {
     const page = await inject("GET", "/admin");
     expect(page.statusCode).toBe(200);
@@ -232,6 +252,7 @@ describe("moderating reports", () => {
   it("lists reports with evidence safely, resolves them, and bans and unbans", async () => {
     const aisha = await person("Aisha", "female");
     const mal = await person("Mal", "male");
+    await match(aisha, mal); // evidence is only kept from a match
     sent.length = 0;
 
     // A report with hostile content in every free-text field.
