@@ -75,21 +75,23 @@ def mul(a, b):
     return [[sum(a[i][k] * b[k][j] for k in range(3)) for j in range(3)] for i in range(3)]
 
 
+def fmt(v, d):
+    s = f"{v:.{d}f}".rstrip("0").rstrip(".")
+    return "0" if s in ("-0", "") else s
+
+
 def T(x, y): return [[1, 0, x], [0, 1, y], [0, 0, 1]]
 def S(k): return [[k, 0, 0], [0, k, 0], [0, 0, 1]]
 
 
-def matrix(p, scale, rotation, dx, dy, mirror):
-    """Piece-local pixels -> SVG user units, composed like AnimatedLogo's withTransform."""
-    r = math.radians(rotation)
-    rot = [[math.cos(r), -math.sin(r), 0], [math.sin(r), math.cos(r), 0], [0, 0, 1]]
-    m = T(p.x, p.y)
-    m = mul(mul(T(p.cx, p.cy), mul(S(scale), T(-p.cx, -p.cy))), m)
-    m = mul(mul(T(p.cx, p.cy), mul(rot, T(-p.cx, -p.cy))), m)
-    m = mul(T(dx, dy), m)
-    if mirror:
-        m = mul([[-1, 0, 2 * AXIS], [0, 1, 0], [0, 0, 1]], m)
-    return mul(T(PAD, PAD), m)
+def transform(p, scale, rotation, dx, dy, mirror):
+    """Piece-local pixels -> SVG user units, composed like AnimatedLogo's withTransform. Always the same
+    list of steps with plain numbers, so the browser blends each number on its own between keyframes
+    (a matrix() would be blended through an angle in -180..180 and spin the long way round)."""
+    ox = PAD + (2 * AXIS if mirror else 0)
+    return (f"translate({fmt(ox, 2)}px,{fmt(PAD, 2)}px) scale({-1 if mirror else 1},1) "
+            f"translate({fmt(dx + p.cx, 2)}px,{fmt(dy + p.cy, 2)}px) rotate({fmt(rotation, 2)}deg) "
+            f"scale({fmt(scale, 4)}) translate({fmt(p.x - p.cx, 2)}px,{fmt(p.y - p.cy, 2)}px)")
 
 
 # Every drawn instance: (piece, function of u -> (alpha, scale, rotation, dx, dy), mirror), in draw order.
@@ -123,21 +125,16 @@ used = {}
 css, body = [], []
 
 
-def fmt(v, d):
-    s = f"{v:.{d}f}".rstrip("0").rstrip(".")
-    return "0" if s in ("-0", "") else s
-
-
 for k, (p, fn, mirror) in enumerate(inst):
     used.setdefault(p.name, None)
     stops = []
     for j in range(n + 1):
-        u = (j * STEP_MS) % LOOP_MS if j < n else LOOP_MS - 0.001
-        a, sc, rot, dx, dy = fn(u if j < n else 0.0)  # last stop repeats the first, so the loop joins
+        # The last stop is the end of the loop: the same picture as the start, with the blossoms
+        # four fifths of a turn on (they have five petals), so no stop spins them back.
+        u = j * STEP_MS if j < n else LOOP_MS - 0.001
+        a, sc, rot, dx, dy = fn(u)
         sc = max(sc, 0.0001)
-        m = matrix(p, sc, rot, dx, dy, mirror)
-        val = (f"matrix({fmt(m[0][0], 4)},{fmt(m[1][0], 4)},{fmt(m[0][1], 4)},{fmt(m[1][1], 4)},"
-               f"{fmt(m[0][2], 2)},{fmt(m[1][2], 2)})", fmt(a, 3))
+        val = (transform(p, sc, rot, dx, dy, mirror), fmt(a, 3))
         stops.append((j * 100.0 / n, val))
     # Drop stops in the middle of runs that don't change.
     kept = [stops[0]]
