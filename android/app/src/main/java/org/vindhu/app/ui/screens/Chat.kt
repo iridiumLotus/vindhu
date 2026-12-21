@@ -656,13 +656,16 @@ private fun sendStatus(m: ChatMessage): String? = when {
  * Decrypted photos kept in memory while the app runs (never written to storage), so scrolling
  * back doesn't fetch and decrypt them again. Sized in kilobytes: about a sixteenth of the app's memory.
  */
-private object PhotoMemory {
+internal object PhotoMemory {
     private val cache = object : LruCache<String, ImageBitmap>((Runtime.getRuntime().maxMemory() / 1024 / 16).toInt()) {
         override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4 / 1024
     }
 
     operator fun get(key: String): ImageBitmap? = cache.get(key)
     operator fun set(key: String, value: ImageBitmap) { cache.put(key, value) }
+
+    /** On sign-out, account deletion and account switch: no decrypted photo outlives the session. */
+    fun clear() = cache.evictAll()
 }
 
 /** Loads a chat photo (or its thumbnail), decrypting it on the phone. Null while loading; [failed] if it can't be. */

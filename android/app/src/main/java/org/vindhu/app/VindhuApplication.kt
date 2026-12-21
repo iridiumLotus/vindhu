@@ -12,6 +12,8 @@ import org.vindhu.app.data.VindhuRepository
 import org.vindhu.app.data.RemoteRepository
 import org.vindhu.app.data.SessionStore
 import org.vindhu.app.data.ThemeSettings
+import org.vindhu.app.ui.screens.PhotoMemory
+import kotlinx.coroutines.flow.MutableSharedFlow
 
 class VindhuApplication : Application() {
     lateinit var container: AppContainer
@@ -26,7 +28,9 @@ class VindhuApplication : Application() {
 class AppContainer(context: Context) {
     val store = SessionStore(context)
     val themeSettings = ThemeSettings(context)
-    val api = ApiClient(BuildConfig.API_URL) { store.apiToken() }
+    /** Fires when the API rejects the saved token while the app is in use (see [AppViewModel]). */
+    val tokenRejected = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val api = ApiClient(BuildConfig.API_URL, { store.apiToken() }, { tokenRejected.tryEmit(Unit) })
     /** Online/offline, for retrying when the connection comes back. */
     val connectivity = Connectivity(context)
     private val remote = RemoteRepository(api)
@@ -55,6 +59,7 @@ class AppContainer(context: Context) {
 
     /** Account deletion: everything on this phone goes, chats included. */
     suspend fun wipe() {
+        PhotoMemory.clear()
         if (!demo) {
             matrixChat.signOut()
             store.clear()
@@ -67,6 +72,7 @@ class AppContainer(context: Context) {
      * keys and the recovery key stay, so signing in again restores everything.
      */
     suspend fun sessionExpired() {
+        PhotoMemory.clear()
         if (!demo) {
             matrixChat.pause()
             store.setApiToken(null)
@@ -76,6 +82,7 @@ class AppContainer(context: Context) {
 
     /** Signed in as [matrixUserId]: chats kept from a different account are removed. */
     suspend fun signedInAs(matrixUserId: String) {
+        PhotoMemory.clear()
         if (!demo) matrixChat.forgetOtherAccount(matrixUserId)
     }
 }

@@ -68,4 +68,7 @@ enum PhotoMemory {
         let cost = Int(image.size.width * image.size.height * image.scale * image.scale * 4)
         cache.setObject(image, forKey: key as NSString, cost: cost)
     }
+
+    /// On sign-out, account deletion and account switch: no decrypted photo outlives the session.
+    static func clear() { cache.removeAllObjects() }
 }

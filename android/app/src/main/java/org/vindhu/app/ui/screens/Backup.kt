@@ -54,17 +54,21 @@ import org.vindhu.app.ui.theme.LocalPalette
 
 /** Keeps the recovery key in Google Password Manager, which syncs it to the user's new phone. */
 object RecoveryKeyVault {
-    private const val ID = "Vindhu chat recovery key"
+    /** Saved before keys were per account; still accepted when restoring. */
+    private const val LEGACY_ID = "Vindhu chat recovery key"
 
-    suspend fun save(context: Context, key: String): Boolean = runCatching {
-        CredentialManager.create(context).createCredential(context, CreatePasswordRequest(ID, key))
+    /** One entry per chat account, so two accounts on one Google account don't replace each other's key. */
+    private fun id(userId: String?) = if (userId == null) LEGACY_ID else "$LEGACY_ID ($userId)"
+
+    suspend fun save(context: Context, key: String, userId: String?): Boolean = runCatching {
+        CredentialManager.create(context).createCredential(context, CreatePasswordRequest(id(userId), key))
         true
     }.getOrDefault(false)
 
-    /** Asks the user to pick the saved key. Null if there's none or they cancel. */
-    suspend fun load(context: Context): String? = runCatching {
+    /** Asks the user to pick the saved key. Null if there's none, they cancel, or it's another account's. */
+    suspend fun load(context: Context, userId: String?): String? = runCatching {
         val result = CredentialManager.create(context).getCredential(context, GetCredentialRequest(listOf(GetPasswordOption())))
-        (result.credential as? PasswordCredential)?.takeIf { it.id == ID }?.password
+        (result.credential as? PasswordCredential)?.takeIf { it.id == id(userId) || it.id == LEGACY_ID }?.password
     }.getOrNull()
 }
 
@@ -102,14 +106,14 @@ fun BackupPrompts(chat: ChatService) {
     val status by chat.backup.collectAsState()
     var restoreDismissed by remember { mutableStateOf(false) }
 
-    keyToSave?.let { key -> SaveKeyDialog(key, onDone = chat::recoveryKeySaveHandled) }
+    keyToSave?.let { key -> SaveKeyDialog(chat, key, onDone = chat::recoveryKeySaveHandled) }
     if (status == BackupStatus.NeedsKey && !restoreDismissed) {
         RestoreDialog(chat, onDismiss = { restoreDismissed = true })
     }
 }
 
 @Composable
-private fun SaveKeyDialog(key: String, onDone: () -> Unit) {
+private fun SaveKeyDialog(chat: ChatService, key: String, onDone: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var note by remember { mutableStateOf<String?>(null) }
@@ -130,7 +134,7 @@ private fun SaveKeyDialog(key: String, onDone: () -> Unit) {
         confirmButton = {
             TextButton(onClick = {
                 scope.launch {
-                    if (RecoveryKeyVault.save(context, key)) {
+                    if (RecoveryKeyVault.save(context, key, chat.myUserId())) {
                         onDone()
                     } else {
                         copyKey(context, key)
@@ -213,7 +217,7 @@ fun RestoreDialog(chat: ChatService, onDismiss: () -> Unit) {
             } else {
                 TextButton(enabled = !busy, onClick = {
                     scope.launch {
-                        val saved = RecoveryKeyVault.load(context)
+                        val saved = RecoveryKeyVault.load(context, chat.myUserId())
                         if (saved != null) restore(saved) else typing = true
                     }
                 }) { Text("Use saved key") }
@@ -276,7 +280,7 @@ fun BackupSection(chat: ChatService) {
                             val key = chat.recoveryKey()
                             note = when {
                                 key == null -> "This phone doesn't have the key. Use the copy you saved."
-                                RecoveryKeyVault.save(context, key) -> "Saved to Google Password Manager."
+                                RecoveryKeyVault.save(context, key, chat.myUserId()) -> "Saved to Google Password Manager."
                                 else -> "Couldn't save it. Copy the key and keep it somewhere safe."
                             }
                         }

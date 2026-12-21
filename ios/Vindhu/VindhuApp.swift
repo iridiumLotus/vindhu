@@ -101,6 +101,7 @@ final class AppModel {
         do {
             let me = try await repository.me()
             // Chats kept on this phone from a different account must not show up for this one.
+            PhotoMemory.clear()
             if !isDemo { await matrixChat.forgetOtherAccount(matrixUserId: me.matrixUserId) }
             if let p = me.profile { return .ready(p) }
             return .needsProfile
@@ -137,6 +138,7 @@ final class AppModel {
     /// The API rejected the token (expired or revoked). Only the token is forgotten: chats, their
     /// keys and the recovery key stay, so signing in again restores everything.
     private func sessionExpired() async {
+        PhotoMemory.clear()
         if !isDemo {
             await matrixChat.pause()
             Keychain.set("api_token", nil)
@@ -155,6 +157,7 @@ final class AppModel {
 
     /// Account deletion: everything on this phone goes, chats included.
     private func signOutQuietly() async {
+        PhotoMemory.clear()
         if !isDemo {
             await matrixChat.signOut()
             Keychain.clearAll()

@@ -17,7 +17,12 @@ class ApiException(val status: Int, val code: String, val retryAfterSeconds: Int
     Exception(apiErrorMessage(status, code, retryAfterSeconds) ?: "Something went wrong. Try again.")
 
 /** Thin client for the Vindhu API. Every call is a suspend function on the IO dispatcher. */
-class ApiClient(private val baseUrl: String, private val tokenProvider: suspend () -> String?) {
+class ApiClient(
+    private val baseUrl: String,
+    private val tokenProvider: suspend () -> String?,
+    /** Called when the server rejects our token (expired, revoked, account gone). */
+    private val onUnauthorized: () -> Unit = {},
+) {
     private val http = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
@@ -28,7 +33,8 @@ class ApiClient(private val baseUrl: String, private val tokenProvider: suspend 
 
     suspend fun raw(method: String, path: String, body: String? = null): String = withContext(Dispatchers.IO) {
         val builder = Request.Builder().url(baseUrl.trimEnd('/') + path)
-        tokenProvider()?.let { builder.header("Authorization", "Bearer $it") }
+        val token = tokenProvider()
+        token?.let { builder.header("Authorization", "Bearer $it") }
         val reqBody = when {
             body != null -> body.toRequestBody(jsonType)
             method == "GET" || method == "DELETE" -> null
@@ -38,6 +44,7 @@ class ApiClient(private val baseUrl: String, private val tokenProvider: suspend 
         http.newCall(builder.build()).execute().use { res ->
             val text = res.body.string()
             if (!res.isSuccessful) {
+                if (res.code == 401 && token != null) onUnauthorized()
                 val obj = runCatching { json.decodeFromString<JsonObject>(text) }.getOrNull()
                 val code = runCatching { obj?.get("error")?.jsonPrimitive?.content }.getOrNull()
                 val retryAfter = runCatching { obj?.get("retryAfter")?.jsonPrimitive?.content?.toIntOrNull() }.getOrNull()

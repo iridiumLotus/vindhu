@@ -112,6 +112,8 @@ interface ChatService {
     val recoveryKeyToSave: StateFlow<String?>
     fun recoveryKeySaveHandled()
     suspend fun recoveryKey(): String?
+    /** The signed-in chat account, or null if chat isn't set up on this phone. */
+    suspend fun myUserId(): String?
     /** Unlocks the backup on this phone: old chats become readable and this phone is trusted again. */
     suspend fun restoreBackup(recoveryKey: String)
     /** No recovery key: start over with a new security key and a new backup. Old chats stay unreadable. */
@@ -206,6 +208,7 @@ class DemoChatService : ChatService {
     override val recoveryKeyToSave: StateFlow<String?> = MutableStateFlow(null)
     override fun recoveryKeySaveHandled() = Unit
     override suspend fun recoveryKey(): String = "EsTb Qa7s 3kVp Xm2N 8rHd Lw4G yT6c Jz9F Bn5K Pq1V Rf3M Ud8S"
+    override suspend fun myUserId(): String? = null
     override suspend fun restoreBackup(recoveryKey: String) = Unit
     override suspend fun startFresh() = Unit
 
@@ -345,6 +348,7 @@ class MatrixChatService(
     override val recoveryKeyToSave: StateFlow<String?> = keyToSave
     override fun recoveryKeySaveHandled() { keyToSave.value = null }
     override suspend fun recoveryKey(): String? = store.recoveryKey()
+    override suspend fun myUserId(): String? = store.matrixSession()?.userId
 
     private val verificationDelegate = object : SessionVerificationControllerDelegate {
         override fun didReceiveVerificationRequest(details: SessionVerificationRequestDetails) {

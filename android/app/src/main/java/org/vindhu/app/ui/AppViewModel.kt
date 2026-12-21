@@ -47,6 +47,15 @@ class AppViewModel(val container: AppContainer, launchDemo: DemoStart? = null) :
                 state = if (container.store.apiToken() == null) AppState.SignedOut else loadMe()
             }
         }
+        // The server rejected our token while the app was open: sign out (chats stay on the phone).
+        viewModelScope.launch {
+            container.tokenRejected.collect {
+                if (state is AppState.Ready || state is AppState.NeedsProfile) {
+                    container.sessionExpired()
+                    state = AppState.SignedOut
+                }
+            }
+        }
         // Try again by itself when the connection comes back.
         viewModelScope.launch {
             container.connectivity.online.collect { online ->
