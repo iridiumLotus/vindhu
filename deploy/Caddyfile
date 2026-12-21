@@ -46,6 +46,13 @@ api.{$DOMAIN} {
 	@pushers path_regexp ^/_matrix/client/[^/]+/pushers/set$
 	respond @pushers 403
 
+	# Identity-server bind, unbind and 3pid delete make Synapse POST to an "id_server" the user
+	# chooses (the apps don't use them). A handle block above the proxies, so the refusal runs first.
+	@threepid path_regexp ^/_matrix/client/.+/account/3pid/(bind|unbind|delete)/?$
+	handle @threepid {
+		respond 403
+	}
+
 	# The Matrix client API lives on the same host as the API: the apps refuse a chat server
 	# on any other host. The admin API (/_synapse/admin) and federation stay private.
 	@client path /_matrix/client/* /_matrix/media/* /_matrix/key/*
