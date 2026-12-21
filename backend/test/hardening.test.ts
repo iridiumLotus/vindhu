@@ -342,6 +342,12 @@ describe("store review account", () => {
       // Favorites, accepting and incoming interests are limited the same way.
       const fav = await limited.inject({ method: "PUT", url: `/v1/favorites/${stranger.id}`, remoteAddress: "10.7.1.2", headers: { authorization: `Bearer ${reviewer.token}` } });
       expect(fav.statusCode).toBe(404);
+      // A favorite saved before the limit was switched on doesn't show either.
+      await db.query("INSERT INTO favorites (user_id, target_id) VALUES ($1, $2) ON CONFLICT DO NOTHING", [reviewer.id, stranger.id]);
+      expect((await inj("GET", "/v1/favorites", reviewer.token)).profiles.map((p: { id: string }) => p.id)).not.toContain(stranger.id);
+      // Blocking someone outside the limit (or no one at all) answers the same and changes nothing.
+      expect((await inj("POST", `/v1/blocks/${stranger.id}`, reviewer.token)).blocked).toBe(true);
+      expect(await db.query("SELECT 1 FROM blocks WHERE blocker = $1", [reviewer.id])).toHaveLength(0);
       expect((await inj("POST", `/v1/interests/${reviewer.id}`, stranger.token)).status).toBe("sent");
       expect((await inj("GET", "/v1/interests", reviewer.token)).interests).toHaveLength(0);
       await db.query("INSERT INTO interests (from_user, to_user, status) VALUES ($1, $2, 'pending') ON CONFLICT DO NOTHING", [stranger.id, reviewer.id]);
@@ -354,6 +360,13 @@ describe("store review account", () => {
     } finally {
       await limited.close();
     }
+  });
+});
+
+describe("blocking", () => {
+  it("answers the same for an account that doesn't exist", async () => {
+    const p = await person("Shaira", "female");
+    expect((await call("POST", "/v1/blocks/00000000-0000-4000-8000-000000000000", p.token)).status).toBe(200);
   });
 });
 

@@ -45,8 +45,8 @@ targets:
           UIImageName: LaunchCircle
           UIImageRespectsSafeAreaInsets: false
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
-        NSAppTransportSecurity:
-          NSAllowsLocalNetworking: true
+        # No App Transport Security exceptions, so store builds only talk HTTPS. To point a
+        # local build at a plain-HTTP dev stack, add NSAllowsLocalNetworking here locally.
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: org.vindhu.app

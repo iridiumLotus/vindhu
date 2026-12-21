@@ -872,8 +872,9 @@ export async function buildApp(deps: AppDeps) {
          JOIN users u ON u.id = p.user_id
        WHERE f.user_id = $1 AND NOT u.banned
          AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.blocker = $1 AND b.blocked = p.user_id) OR (b.blocker = p.user_id AND b.blocked = $1))
+         AND ($2::text[] IS NULL OR u.email = ANY($2::text[]))
        ORDER BY f.created_at DESC`,
-      [req.uid],
+      [req.uid, await reviewerLimit(req.uid)],
     );
     return { profiles: rows.map((r) => publicProfile(r)) };
   });
@@ -978,7 +979,12 @@ export async function buildApp(deps: AppDeps) {
   app.post("/v1/blocks/:id", { preHandler: authenticate, config: { rateLimit: { max: 30, timeWindow: "1 hour", keyGenerator: perAccount } } }, async (req, reply) => {
     const target = uuid.parse((req.params as { id: string }).id);
     if (target === req.uid) return reply.code(400).send({ error: "self" });
-    await db.query("INSERT INTO blocks (blocker, blocked) VALUES ($1, $2) ON CONFLICT DO NOTHING", [req.uid, target]);
+    // The same answer whether or not the account exists (or the review account may reach it).
+    if (!(await reviewerMayReach(req.uid, target))) return { blocked: true };
+    await db.query(
+      "INSERT INTO blocks (blocker, blocked) SELECT $1, $2 WHERE EXISTS (SELECT 1 FROM users WHERE id = $2) ON CONFLICT DO NOTHING",
+      [req.uid, target],
+    );
     const ended = await db.query<{ room_id: string | null }>(
       "DELETE FROM matches WHERE (user_a = $1 AND user_b = $2) OR (user_a = $2 AND user_b = $1) RETURNING room_id",
       [req.uid, target],
