@@ -49,6 +49,13 @@ jobs:
           sudo xcode-select -s "$XC"
           brew install xcodegen
           cd ios && xcodegen generate
+          # CodeQL's build tracer can't start the sandbox Xcode reads package manifests in
+          # ("Bad CPU type in executable"), so turn that sandbox off and fetch the packages
+          # before tracing starts.
+          defaults write com.apple.dt.Xcode IDEPackageSupportDisableManifestSandbox -bool YES
+          defaults write com.apple.dt.Xcode IDEPackageSupportUseBuiltinSCM -bool YES
+          xcodebuild -resolvePackageDependencies -project Vindhu.xcodeproj -scheme Vindhu \
+            -derivedDataPath build -clonedSourcePackagesDirPath build/SourcePackages
 
       - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
@@ -67,7 +74,9 @@ jobs:
         run: |
           xcodebuild -project Vindhu.xcodeproj -scheme Vindhu -configuration Debug \
             -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' ARCHS=arm64 \
-            -derivedDataPath build CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO build
+            -derivedDataPath build -clonedSourcePackagesDirPath build/SourcePackages \
+            -disableAutomaticPackageResolution -skipPackagePluginValidation -skipMacroValidation \
+            CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO build
 
       - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
