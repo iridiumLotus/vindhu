@@ -110,7 +110,7 @@ describe("waitlist sign-up", () => {
     expect(mail.html).toContain("cid:logo@vindhu.date");
     // The same link in the text part, and in the HTML button, the fallback link and its text.
     const path = lastLink();
-    const htmlHref = path.replace("&", "&amp;");
+    const htmlHref = path.replaceAll("&", "&amp;");
     expect(mail.html!.split(`https://vindhu.test${htmlHref}`).length - 1).toBe(3);
 
     // Opening the link (or a mail scanner opening it) only shows a page.

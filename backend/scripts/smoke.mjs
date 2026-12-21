@@ -45,7 +45,7 @@ async function signUp(name, profile) {
   const creds = await json("POST", `${API}/v1/me/matrix-credentials`, { token, body: {} });
   const login = await matrixLogin(creds.body.username, creds.body.password);
   // What the apps do next: replace the API-issued password with one only the phone knows.
-  const devicePassword = "device-only-" + Math.random().toString(36).slice(2) + Date.now();
+  const devicePassword = "device-only-" + crypto.randomUUID();
   const rotated = await json("POST", `${MX}/_matrix/client/v3/account/password`, {
     token: login.body?.access_token,
     body: {
