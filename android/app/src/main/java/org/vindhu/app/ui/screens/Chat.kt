@@ -241,6 +241,16 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
                 item {
                     Column(Modifier.fillMaxWidth().padding(bottom = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         EncryptedBadge("Messages are end-to-end encrypted. Vindhu can't read them.")
+                        // Encryption only keeps others out if this really is the match's phone.
+                        if (!verified && !ended) {
+                            Text(
+                                "To be sure it's really ${live.profile.displayName}'s phone, verify them from the menu and compare emojis.",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.textMuted,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(top = 6.dp, start = 24.dp, end = 24.dp),
+                            )
+                        }
                         nameHint(live.profile.nameHidden, myNameHidden, sharedByMe, live.nameSharedByThem)?.let { hint ->
                             Text(
                                 hint,

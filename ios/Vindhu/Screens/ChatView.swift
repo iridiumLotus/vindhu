@@ -84,6 +84,14 @@ struct ChatView: View {
             LazyVStack(spacing: 8) {
                 VStack(spacing: 6) {
                     EncryptedBadge(text: "Messages are end-to-end encrypted. Vindhu can't read them.")
+                    // Encryption only keeps others out if this really is the match's phone.
+                    if !verified && !ended {
+                        Text("To be sure it's really \(current.profile.displayName)'s phone, verify them from the menu and compare emojis.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 24)
+                    }
                     if let nameHint {
                         Text(nameHint)
                             .font(.caption)
