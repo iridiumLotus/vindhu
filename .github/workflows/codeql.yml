@@ -1,0 +1,74 @@
+name: codeql
+
+# Code scanning for every language in the repo. The apps are built the same way as in
+# android.yml and ios.yml: CodeQL can't build them on its own (the Xcode project is
+# generated, and a release Android build needs the upload key).
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: '17 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    name: analyze (${{ matrix.language }})
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { language: actions, build-mode: none, runner: ubuntu-latest }
+          - { language: javascript-typescript, build-mode: none, runner: ubuntu-latest }
+          - { language: python, build-mode: none, runner: ubuntu-latest }
+          - { language: java-kotlin, build-mode: manual, runner: ubuntu-latest }
+          - { language: swift, build-mode: manual, runner: xcode-27 }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - if: matrix.language == 'java-kotlin'
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - if: matrix.language == 'java-kotlin'
+        uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+
+      - if: matrix.language == 'swift'
+        name: Select Xcode and generate the project
+        run: |
+          XC=$(ls -d /Applications/Xcode_27*.app | sort -V | tail -1)
+          sudo xcode-select -s "$XC"
+          brew install xcodegen
+          cd ios && xcodegen generate
+
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+          queries: security-extended
+
+      # Debug builds only, with no build cache, so the compiler really runs and CodeQL sees it.
+      - if: matrix.language == 'java-kotlin'
+        name: Build the Android app
+        working-directory: android
+        run: ./gradlew assembleDebug --no-configuration-cache --no-build-cache --no-daemon
+      - if: matrix.language == 'swift'
+        name: Build the iOS app
+        working-directory: ios
+        run: |
+          xcodebuild -project Vindhu.xcodeproj -scheme Vindhu -configuration Debug \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' ARCHS=arm64 \
+            -derivedDataPath build CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO build
+
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: /language:${{ matrix.language }}
