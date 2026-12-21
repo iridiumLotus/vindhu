@@ -1,4 +1,11 @@
-# Vindhu · ވިންދު
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/logo-dark.svg">
+    <img src="docs/images/logo-light.svg" width="260" alt="The Vindhu logo: a heart that fills with blossoms">
+  </picture>
+</p>
+
+<h1 align="center">Vindhu<br>ވިންދު</h1>
 
 A free, open-source marriage app with end-to-end encrypted chat, for Android and iPhone.
 
