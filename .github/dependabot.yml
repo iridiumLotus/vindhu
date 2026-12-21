@@ -12,15 +12,27 @@ updates:
     schedule: { interval: weekly }
     groups:
       minor-and-patch: { update-types: [minor, patch] }
+    ignore:
+      # The Matrix SDK's API changes between releases and must match the iOS package version,
+      # so both apps move to a new one together, by hand.
+      - dependency-name: org.matrix.rustcomponents:sdk-android
   - package-ecosystem: swift
     directory: /ios
     schedule: { interval: weekly }
+    ignore:
+      # Moves together with the Android SDK, by hand (see above).
+      - dependency-name: github.com/element-hq/matrix-rust-components-swift
   - package-ecosystem: docker
     directories: [/backend]
     schedule: { interval: weekly }
   - package-ecosystem: docker-compose
     directory: /deploy
     schedule: { interval: weekly }
+    ignore:
+      # A new Postgres major version won't start on an existing data folder: it needs a dump and
+      # restore (or pg_upgrade), so major upgrades are done by hand with release notes.
+      - dependency-name: postgres
+        update-types: [version-update:semver-major]
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly }
