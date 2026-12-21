@@ -1,9 +1,8 @@
-import { createHash, createHmac, randomInt, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import type { Config } from "./config.js";
 import type { Db } from "./db.js";
-import { signInEmail } from "./emails.js";
 import { rateLimitKey } from "./app.js";
 import { normalizeEmail, type Mailer } from "./mail.js";
 import { matrixUserId, userIdFromMxid, type MatrixAdmin } from "./matrix.js";
@@ -13,7 +12,7 @@ import { waitlistCounts } from "./waitlist.js";
 /**
  * Moderation dashboard at /admin: review reports (with any messages the reporter chose to
  * attach), resolve or dismiss them, and ban or unban people. Only the addresses in
- * ADMIN_EMAILS can sign in, with a one-time code by email, like the apps.
+ * ADMIN_EMAILS can sign in, with a long one-time code by email (see adminCodeEmail).
  *
  * Everything shown here is user content, so every value goes through esc(). The session is a
  * signed, HttpOnly, SameSite=Strict cookie, and state changes are POSTs that also check where they came from (Sec-Fetch-Site, else Origin).
@@ -91,6 +90,22 @@ function cookieValue(req: FastifyRequest, name: string): string | undefined {
 
 function hashCode(pepper: string, email: string, code: string): string {
   return createHash("sha256").update(`${pepper}:admin:${email}:${code}`).digest("hex");
+}
+
+/** Moderator codes are 128 random bits (32 hex characters), not the apps' 6 digits: the per-code and
+ * per-hour limits still allow 25 guesses an hour, and the per-address ban can be dodged by changing
+ * address, so the code itself has to be unguessable. */
+const ADMIN_CODE = /^[0-9a-f]{32}$/;
+
+/** The moderator sign-in email. Plain text, like the report notice, with the code kept out of the subject. */
+function adminCodeEmail(code: string): { subject: string; text: string } {
+  return {
+    subject: "Vindhu moderation: your sign-in code",
+    text:
+      `Your Vindhu moderation sign-in code is:\n\n${code}\n\n` +
+      `Paste it into the dashboard's sign-in page. It expires in ${CODE_TTL_MINUTES} minutes.\n\n` +
+      `If you didn't ask for this code, you can ignore this email. Someone may have typed your address by mistake.`,
+  };
 }
 
 function when(d: string | Date | null): string {
@@ -303,9 +318,9 @@ export function registerAdmin(app: FastifyInstance, deps: { db: Db; config: Conf
         "Enter code",
         `<h1>Enter your code</h1>${notice ? `<p class="notice">${esc(notice)}</p>` : ""}
 <form method="post" action="/admin/verify" class="card">
-<p>If ${esc(email)} is a moderator address, a 6-digit code is on its way. It expires in ${CODE_TTL_MINUTES} minutes.</p>
+<p>If ${esc(email)} is a moderator address, a sign-in code is on its way. It expires in ${CODE_TTL_MINUTES} minutes.</p>
 <input type="hidden" name="email" value="${esc(email)}">
-<p><input type="text" name="code" required inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="123456"></p>
+<p><input type="text" name="code" required autocomplete="one-time-code" autocapitalize="off" spellcheck="false" maxlength="64" placeholder="Paste the code from the email"></p>
 <button class="primary" type="submit">Sign in</button>
 </form>
 <p class="small"><a href="/admin">Start again</a></p>`,
@@ -335,7 +350,7 @@ export function registerAdmin(app: FastifyInstance, deps: { db: Db; config: Conf
     // moderators are. Sign-ins are rate-limited; wrong codes strike in /admin/verify.
     // Everyone sees the same page, so this doesn't reveal who the moderators are.
     if (admins.includes(email)) {
-      const code = String(randomInt(0, 1_000_000)).padStart(6, "0");
+      const code = randomBytes(16).toString("hex"); // must match ADMIN_CODE
       // At most one new code per address per minute (an upsert that skips rows issued less than a
       // minute ago) and ADMIN_CODES_PER_HOUR an hour, so the form can't flood a moderator's inbox.
       const [h] = await db.query<{ n: number }>(
@@ -352,11 +367,11 @@ export function registerAdmin(app: FastifyInstance, deps: { db: Db; config: Conf
       );
       if (issued.length === 1) {
         await db.query("INSERT INTO email_code_events (email, kind) VALUES ($1, 'sent')", [`admin:${email}`]);
-        const m = signInEmail(code, CODE_TTL_MINUTES);
+        const m = adminCodeEmail(code);
         // Sent in the background: waiting for the mail server only for moderator addresses would let
         // anyone tell from the response time which addresses are moderators.
         mailer
-          .send(email, `Vindhu moderation: ${m.subject}`, m.text, m.html)
+          .send(email, m.subject, m.text)
           .catch((e) => app.log.error({ err: e }, "sending admin code failed"));
       }
     }
@@ -366,9 +381,9 @@ export function registerAdmin(app: FastifyInstance, deps: { db: Db; config: Conf
   app.post("/admin/verify", { config: { rateLimit: { max: 10, timeWindow: "10 minutes" } } }, async (req, reply) => {
     if (await refused(req, reply)) return reply;
     if (foreign(req)) return reply.code(403).send({ error: "forbidden" });
-    const body = z.object({ email: z.string().max(320), code: z.string().max(10) }).parse(req.body);
+    const body = z.object({ email: z.string().max(320), code: z.string().max(64) }).parse(req.body);
     const email = normalizeEmail(body.email) ?? "";
-    const code = body.code.trim();
+    const code = body.code.trim().toLowerCase();
     const rows = await db.query<{ code_hash: string }>(
       `UPDATE email_codes SET attempts = attempts + 1
        WHERE email = $1 AND attempts < $2 AND expires_at > now() RETURNING code_hash`,
@@ -376,7 +391,7 @@ export function registerAdmin(app: FastifyInstance, deps: { db: Db; config: Conf
     );
     const ok =
       admins.includes(email) &&
-      /^\d{6}$/.test(code) &&
+      ADMIN_CODE.test(code) &&
       rows.length === 1 &&
       sameText(rows[0].code_hash, hashCode(config.otpPepper, email, code)) &&
       (await db.query("DELETE FROM email_codes WHERE email = $1 RETURNING 1", [`admin:${email}`])).length === 1;

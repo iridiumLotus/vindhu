@@ -36,6 +36,10 @@ const matrix: MatrixAdmin = {
 
 const sent: { to: string; subject: string; text: string }[] = [];
 const mailer = { async send(to: string, subject: string, text: string) { sent.push({ to, subject, text }); } };
+/** The code in the latest moderator sign-in email. */
+const lastCode = () => sent.at(-1)!.text.match(/[0-9a-f]{32}/)![0];
+/** A well-formed code that isn't this one. */
+const otherCode = (code: string) => (code[0] === "0" ? "1" : "0") + code.slice(1);
 
 let db: Db;
 let app: Awaited<ReturnType<typeof buildApp>>;
@@ -102,7 +106,7 @@ async function person(name: string, gender: "male" | "female") {
 async function signIn(): Promise<string> {
   const login = await inject("POST", "/admin/login", { payload: "email=Mod%40Example.com" });
   expect(login.statusCode).toBe(200);
-  const code = sent.at(-1)!.subject.match(/\d{6}/)![0];
+  const code = lastCode();
   const verify = await inject("POST", "/admin/verify", { payload: `email=mod%40example.com&code=${code}` });
   expect(verify.statusCode).toBe(303);
   return String(verify.headers["set-cookie"]).split(";")[0];
@@ -133,7 +137,9 @@ describe("moderation sign-in", () => {
     await inject("POST", "/admin/login", { payload: "email=mod%40example.com" });
     expect(sent).toHaveLength(1);
     expect(sent[0].to).toBe("mod@example.com");
-    expect(sent[0].subject).toMatch(/^Vindhu moderation: Your Vindhu code is \d{6}$/);
+    // A 128-bit code (32 hex characters) in the body, never in the subject.
+    expect(sent[0].subject).toBe("Vindhu moderation: your sign-in code");
+    expect(sent[0].text).toMatch(/^Your Vindhu moderation sign-in code is:\n\n[0-9a-f]{32}\n/);
   });
 
   it("emails a moderator at most 5 codes an hour", async () => {
@@ -147,10 +153,14 @@ describe("moderation sign-in", () => {
 
   it("signs in with the code once, with a locked-down cookie", async () => {
     await inject("POST", "/admin/login", { payload: "email=mod%40example.com" });
-    const code = sent.at(-1)!.subject.match(/\d{6}/)![0];
-    const wrong = await inject("POST", "/admin/verify", { payload: `email=mod%40example.com&code=${code === "000000" ? "111111" : "000000"}` });
+    const code = lastCode();
+    const wrong = await inject("POST", "/admin/verify", { payload: `email=mod%40example.com&code=${otherCode(code)}` });
     expect(wrong.body).toContain("That code didn&#39;t work");
-    const ok = await inject("POST", "/admin/verify", { payload: `email=mod%40example.com&code=${code}` });
+    // Six-digit codes like the apps' are never accepted here.
+    const short = await inject("POST", "/admin/verify", { payload: "email=mod%40example.com&code=123456" });
+    expect(short.body).toContain("That code didn&#39;t work");
+    // Pasted with stray spaces or in capitals still works.
+    const ok = await inject("POST", "/admin/verify", { payload: `email=mod%40example.com&code=%20${code.toUpperCase()}%20` });
     expect(ok.statusCode).toBe(303);
     const cookie = String(ok.headers["set-cookie"]);
     // Plain HTTP on the LAN, so no Secure flag (browsers would drop the cookie); see the HTTPS case below.
@@ -162,8 +172,8 @@ describe("moderation sign-in", () => {
 
   it("locks a code after 5 wrong tries", async () => {
     await inject("POST", "/admin/login", { payload: "email=mod%40example.com" });
-    const code = sent.at(-1)!.subject.match(/\d{6}/)![0];
-    const bad = code === "999999" ? "999998" : "999999";
+    const code = lastCode();
+    const bad = otherCode(code);
     for (let i = 0; i < 5; i++) await inject("POST", "/admin/verify", { payload: `email=mod%40example.com&code=${bad}` });
     const right = await inject("POST", "/admin/verify", { payload: `email=mod%40example.com&code=${code}` });
     expect(right.statusCode).toBe(200);
@@ -185,7 +195,7 @@ describe("moderation sign-in", () => {
 
   it("marks the cookie Secure over HTTPS", async () => {
     await inject("POST", "/admin/login", { payload: "email=mod%40example.com" });
-    const code = sent.at(-1)!.subject.match(/\d{6}/)![0];
+    const code = lastCode();
     const ok = await inject("POST", "/admin/verify", { payload: `email=mod%40example.com&code=${code}`, headers: { "x-forwarded-proto": "https" } });
     expect(String(ok.headers["set-cookie"])).toContain("; HttpOnly; Secure; SameSite=Strict");
   });
@@ -216,8 +226,7 @@ describe("moderation sign-in", () => {
 
     // Wrong codes for the real moderator address (asking for a code isn't a strike).
     await from("198.51.100.3", "POST", "/admin/login", "email=mod%40example.com");
-    const code = sent.at(-1)!.subject.match(/\d{6}/)![0];
-    const bad = code === "999999" ? "999998" : "999999";
+    const bad = otherCode(lastCode());
     for (let i = 0; i < 4; i++) expect((await from("198.51.100.3", "POST", "/admin/verify", `email=mod%40example.com&code=${bad}`)).statusCode).toBe(200);
     const blocked = await from("198.51.100.3", "POST", "/admin/verify", `email=mod%40example.com&code=${bad}`);
     expect(blocked.statusCode).toBe(403);
@@ -357,7 +366,7 @@ describe("moderating reports", () => {
     const own = { origin: "null", "sec-fetch-site": "same-origin" };
     const login = await inject("POST", "/admin/login", { payload: "email=mod%40example.com", headers: own });
     expect(login.statusCode).toBe(200);
-    const code = sent.at(-1)!.subject.match(/\d{6}/)![0];
+    const code = lastCode();
     const verify = await inject("POST", "/admin/verify", { payload: `email=mod%40example.com&code=${code}`, headers: own });
     expect(verify.statusCode).toBe(303);
     const cross = { origin: "null", "sec-fetch-site": "cross-site" };
