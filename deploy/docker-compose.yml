@@ -80,6 +80,7 @@ services:
       - "443:443"
     environment:
       DOMAIN: ${DOMAIN}
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data

@@ -1,5 +1,19 @@
 # HTTPS certificates are issued automatically (Let's Encrypt) once DNS points here.
 
+# Visitor addresses, which rate limits and dashboard bans depend on. By default Caddy believes only
+# the address that connected to it: the visitor's own when DNS points straight here. If a Cloudflare
+# Tunnel connector or Cloudflare's proxy sits in front, list its addresses in TRUSTED_PROXIES in
+# deploy/.env (see docs/SELF_HOSTING.md) and Caddy takes the visitor's address from the
+# CF-Connecting-IP header that Cloudflare sets. Never list addresses visitors can connect from.
+# Each reverse_proxy below sends that one address as X-Forwarded-For, not a list: the API reads
+# the last entry and Synapse the first, and a visitor can start the list with any address.
+{
+	servers {
+		trusted_proxies static 127.0.0.1/32 {$TRUSTED_PROXIES}
+		client_ip_headers CF-Connecting-IP
+	}
+}
+
 # Security headers for every response. "?" only sets a header the backend hasn't set itself,
 # so the dashboard's own headers (such as its Content-Security-Policy) are left alone.
 (security_headers) {
@@ -23,10 +37,14 @@
 	}
 
 	handle /privacy {
-		reverse_proxy api:8080
+		reverse_proxy api:8080 {
+			header_up X-Forwarded-For {client_ip}
+		}
 	}
 	handle /delete-account {
-		reverse_proxy api:8080
+		reverse_proxy api:8080 {
+			header_up X-Forwarded-For {client_ip}
+		}
 	}
 
 	handle {
@@ -57,10 +75,14 @@ api.{$DOMAIN} {
 	# on any other host. The admin API (/_synapse/admin) and federation stay private.
 	@client path /_matrix/client/* /_matrix/media/* /_matrix/key/*
 	handle @client {
-		reverse_proxy synapse:8008
+		reverse_proxy synapse:8008 {
+			header_up X-Forwarded-For {client_ip}
+		}
 	}
 
 	handle {
-		reverse_proxy api:8080
+		reverse_proxy api:8080 {
+			header_up X-Forwarded-For {client_ip}
+		}
 	}
 }

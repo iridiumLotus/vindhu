@@ -29,6 +29,9 @@ MAIL_FROM=
 # ADMIN_PUBLIC=false
 # Dashboard link in report emails (default: https://api.$DOMAIN/admin).
 # ADMIN_URL=
+# Addresses of a Cloudflare Tunnel connector or Cloudflare's proxy in front of Caddy (empty = none;
+# see docs/SELF_HOSTING.md). Separate them with spaces and keep the double quotes, for example:
+# TRUSTED_PROXIES="173.245.48.0/20 103.21.244.0/22"
 POSTGRES_PASSWORD=$(rnd)
 JWT_SECRET=$(rnd)
 OTP_PEPPER=$(rnd)
