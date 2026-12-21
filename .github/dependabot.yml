@@ -16,6 +16,10 @@ updates:
       # The Matrix SDK's API changes between releases and must match the iOS package version,
       # so both apps move to a new one together, by hand.
       - dependency-name: org.matrix.rustcomponents:sdk-android
+      # CodeQL's Kotlin extractor lags new Kotlin minor releases (2.27.7 refuses 2.5), so only
+      # patch releases come automatically; move up a minor once CodeQL supports it.
+      - dependency-name: org.jetbrains.kotlin*
+        update-types: [version-update:semver-minor, version-update:semver-major]
   - package-ecosystem: swift
     directory: /ios
     schedule: { interval: weekly }
