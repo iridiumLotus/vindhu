@@ -164,6 +164,12 @@ describe("chat rooms", () => {
     ...extra,
   ];
 
+  it("refuses a room its creator already left", () => {
+    const left = room(ev("m.room.member", { membership: "invite" }, "@b:x")).map((e) =>
+      e.type === "m.room.member" && e.state_key === "@a:x" ? ev("m.room.member", { membership: "leave" }, "@a:x") : e);
+    expect(roomProblem(left, "@a:x", "@b:x")).toBe("creator_left");
+  });
+
   it("refuses rooms someone else has ever been in, and other encryption", () => {
     expect(roomProblem(room(ev("m.room.member", { membership: "invite" }, "@b:x")), "@a:x", "@b:x")).toBeNull();
     expect(roomProblem(room(ev("m.room.member", { membership: "leave" }, "@c:x")), "@a:x", "@b:x")).toBe("other_members");
@@ -211,27 +217,60 @@ describe("chat rooms", () => {
     expect(await db.query("SELECT 1 FROM room_deletions WHERE room_id = '!gone:x'")).toHaveLength(0);
   });
 
-  it("ends every room the two share when they unmatch or block, not just the recorded one", async () => {
+  it("ends every room the two are both still in when they unmatch or block, and retries if that fails", async () => {
     const a = await person("Mariyam", "female");
     const b = await person("Ismail", "male");
     const c = await person("Aminath", "female");
     const mx = (p: { id: string }) => matrixUserId(p.id, "vindhu.test");
-    const both = (...people: { id: string }[]) => people.map((p) => ev("m.room.member", { membership: "join" }, mx(p)));
-    rooms.set("!recorded:x", both(a, b));
-    rooms.set("!early:x", both(a, b)); // opened before the chat was recorded
-    rooms.set("!theirs:x", both(c, b)); // b's chat with someone else
-    joined.set(mx(a), ["!recorded:x", "!early:x"]);
-    joined.set(mx(b), ["!recorded:x", "!early:x", "!theirs:x"]);
+    joined.set(mx(a), ["!recorded:x", "!early:x", "!aleft:x"]);
+    joined.set(mx(b), ["!recorded:x", "!early:x", "!theirs:x"]); // b's chat with someone else
+    joined.set(mx(c), ["!theirs:x"]);
     const id = await match(a, b);
     await db.query("UPDATE matches SET room_id = '!recorded:x' WHERE id = $1", [id]);
     expect((await call("DELETE", `/v1/matches/${id}`, b.token)).status).toBe(200);
     expect(deleted).toEqual(expect.arrayContaining(["!recorded:x", "!early:x"]));
     expect(deleted).not.toContain("!theirs:x");
-    // Blocking without a match (say, after unmatching) clears shared rooms too.
-    rooms.set("!left:x", both(c, b));
-    joined.set(mx(c), ["!left:x"]);
+    expect(deleted).not.toContain("!aleft:x");
+    expect(await db.query("SELECT 1 FROM pair_cleanups")).toHaveLength(0);
+
+    // The homeserver is down during a block: the pair stays queued and the sweep finishes it.
+    const real = matrix.joinedRooms;
+    matrix.joinedRooms = async () => { throw new Error("down"); };
     expect((await call("POST", `/v1/blocks/${c.id}`, b.token)).status).toBe(200);
-    expect(deleted).toContain("!left:x");
+    expect(deleted).not.toContain("!theirs:x");
+    expect(await db.query("SELECT 1 FROM pair_cleanups")).toHaveLength(1);
+    matrix.joinedRooms = real;
+    await db.query("UPDATE pair_cleanups SET next_at = now() - interval '1 second'");
+    await (app as unknown as { sweepRoomDeletions: () => Promise<void> }).sweepRoomDeletions();
+    expect(deleted).toContain("!theirs:x");
+    expect(await db.query("SELECT 1 FROM pair_cleanups")).toHaveLength(0);
+  });
+
+  it("doesn't end the new chat of a pair that matched again before a retry", async () => {
+    const a = await person("Nashwa", "female");
+    const b = await person("Hamid", "male");
+    const mx = (p: { id: string }) => matrixUserId(p.id, "vindhu.test");
+    const [lo, hi] = a.id < b.id ? [a.id, b.id] : [b.id, a.id];
+    await db.query("INSERT INTO pair_cleanups (user_a, user_b, next_at) VALUES ($1, $2, now() - interval '1 second')", [lo, hi]);
+    await match(a, b);
+    joined.set(mx(a), ["!new:x"]);
+    joined.set(mx(b), ["!new:x"]);
+    await (app as unknown as { sweepRoomDeletions: () => Promise<void> }).sweepRoomDeletions();
+    expect(deleted).not.toContain("!new:x");
+    expect(await db.query("SELECT 1 FROM pair_cleanups WHERE user_a = $1", [lo])).toHaveLength(0);
+  });
+
+  it("can't re-create a match while a block is being handled, and hides blocked matches", async () => {
+    const a = await person("Fathmath", "female");
+    const b = await person("Ibrahim", "male");
+    await call("POST", `/v1/interests/${b.id}`, a.token); // a likes b, still pending
+    await db.query("INSERT INTO blocks (blocker, blocked) VALUES ($1, $2)", [a.id, b.id]); // the block's first step
+    expect((await call("POST", `/v1/interests/${a.id}/accept`, b.token)).status).toBe(404);
+    // Even a match row left over can't show up for either of them.
+    const [lo, hi] = a.id < b.id ? [a.id, b.id] : [b.id, a.id];
+    await db.query("INSERT INTO matches (user_a, user_b) VALUES ($1, $2) ON CONFLICT DO NOTHING", [lo, hi]);
+    expect((await call("GET", "/v1/matches", a.token)).body.matches).toHaveLength(0);
+    expect((await call("GET", "/v1/matches", b.token)).body.matches).toHaveLength(0);
   });
 });
 
@@ -254,10 +293,12 @@ describe("sign-in mail limit", () => {
       // Per-address limits count both the same way too.
       for (let i = 0; i < 4; i++) {
         await db.query("UPDATE email_code_events SET at = at - interval '1 minute' WHERE email NOT LIKE 'bot%'");
+        await db.query("UPDATE email_codes SET expires_at = expires_at - interval '1 minute'");
         expect((await ask("stranger@hardening.test")).statusCode).toBe(200);
         expect((await ask("known@hardening.test")).statusCode).toBe(200);
       }
       await db.query("UPDATE email_code_events SET at = at - interval '1 minute' WHERE email NOT LIKE 'bot%'");
+        await db.query("UPDATE email_codes SET expires_at = expires_at - interval '1 minute'");
       expect((await ask("stranger@hardening.test")).statusCode).toBe(429);
       expect((await ask("known@hardening.test")).statusCode).toBe(429);
     } finally {
@@ -298,12 +339,65 @@ describe("store review account", () => {
       const before = (await db.query("SELECT 1 FROM reports WHERE reported = $1", [stranger.id])).length;
       expect((await inj("POST", "/v1/reports", reviewer.token, { userId: stranger.id, reason: "other" })).reported).toBe(true);
       expect(await db.query("SELECT 1 FROM reports WHERE reported = $1", [stranger.id])).toHaveLength(before);
+      // Favorites, accepting and incoming interests are limited the same way.
+      const fav = await limited.inject({ method: "PUT", url: `/v1/favorites/${stranger.id}`, remoteAddress: "10.7.1.2", headers: { authorization: `Bearer ${reviewer.token}` } });
+      expect(fav.statusCode).toBe(404);
+      expect((await inj("POST", `/v1/interests/${reviewer.id}`, stranger.token)).status).toBe("sent");
+      expect((await inj("GET", "/v1/interests", reviewer.token)).interests).toHaveLength(0);
+      await db.query("INSERT INTO interests (from_user, to_user, status) VALUES ($1, $2, 'pending') ON CONFLICT DO NOTHING", [stranger.id, reviewer.id]);
+      const acc = await limited.inject({ method: "POST", url: `/v1/interests/${stranger.id}/accept`, remoteAddress: "10.7.1.3", headers: { authorization: `Bearer ${reviewer.token}` } });
+      expect(acc.statusCode).toBe(404);
       // Real users still see each other as usual.
       expect((await inj("GET", "/v1/discover", helper.token)).profiles.length).toBeGreaterThan(0);
       expect((await inj("POST", `/v1/interests/${helper.id}`, reviewer.token)).status).toBe("sent");
       expect((await inj("POST", `/v1/interests/${reviewer.id}`, helper.token)).status).toBe("matched");
     } finally {
       await limited.close();
+    }
+  });
+});
+
+describe("account deletion", () => {
+  it("keeps the account (and says so) when the chat account can't be erased", async () => {
+    const p = await person("Raniya", "female");
+    const real = matrix.deactivateUser;
+    matrix.deactivateUser = async () => { throw new Error("down"); };
+    try {
+      expect((await call("DELETE", "/v1/me", p.token)).status).toBe(503);
+      expect(await db.query("SELECT 1 FROM users WHERE id = $1", [p.id])).toHaveLength(1);
+    } finally {
+      matrix.deactivateUser = real;
+    }
+    expect((await call("DELETE", "/v1/me", p.token)).status).toBe(200);
+    expect(await db.query("SELECT 1 FROM users WHERE id = $1", [p.id])).toHaveLength(0);
+  });
+});
+
+describe("sign-in codes", () => {
+  it("sends one code when two requests for an address arrive at once", async () => {
+    const sent: string[] = [];
+    const strict = await buildApp({ db, config: { ...config, devOtp: false }, matrix, mailer: { async send(to) { sent.push(to); } } });
+    try {
+      const ask = () => strict.inject({ method: "POST", url: "/v1/auth/email/request", remoteAddress: `10.6.0.${++n % 250}`, payload: { email: "twice@hardening.test" } });
+      const codes = (await Promise.all([ask(), ask(), ask()])).map((r) => r.statusCode).sort();
+      expect(codes).toEqual([200, 429, 429]);
+      expect(sent).toEqual(["twice@hardening.test"]);
+    } finally {
+      await strict.close();
+      await db.query("DELETE FROM email_code_events");
+    }
+  });
+
+  it("doesn't count skipped emails against the hourly mail limit", async () => {
+    const strict = await buildApp({ db, config: { ...config, devOtp: false }, matrix, mailer: { async send() {} } });
+    try {
+      await db.query("INSERT INTO email_code_events (email, kind) SELECT 'bot' || g || '@x.test', 'sent' FROM generate_series(1, 300) g");
+      await strict.inject({ method: "POST", url: "/v1/auth/email/request", remoteAddress: "10.6.1.1", payload: { email: "nobody@hardening.test" } });
+      const [k] = await db.query<{ kind: string }>("SELECT kind FROM email_code_events WHERE email = 'nobody@hardening.test'");
+      expect(k.kind).toBe("suppressed");
+    } finally {
+      await strict.close();
+      await db.query("DELETE FROM email_code_events");
     }
   });
 });

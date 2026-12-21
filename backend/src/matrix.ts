@@ -47,6 +47,7 @@ export function roomProblem(state: StateEvent[], creator: string, other: string)
   if (find("m.room.history_visibility")?.content.history_visibility === "world_readable") return "world_readable";
   const members = state.filter((e) => e.type === "m.room.member");
   if (members.some((e) => e.state_key !== creator && e.state_key !== other)) return "other_members";
+  if (members.find((e) => e.state_key === creator)?.content.membership !== "join") return "creator_left";
   const theirs = members.find((e) => e.state_key === other)?.content.membership;
   if (theirs !== "invite" && theirs !== "join") return "other_not_invited";
   return null;

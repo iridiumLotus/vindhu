@@ -189,6 +189,11 @@ describe("waitlist sign-up", () => {
     const confirmed = await signUpForm("email=b%40example.com&ios=on");
     expect(confirmed.body).toContain("Check your email");
     expect(sent).toHaveLength(2);
+    // Anyone can type an address, so the form can't add a platform to a confirmed sign-up.
+    await db.query("UPDATE waitlist SET android = false WHERE email = 'b@example.com'");
+    await signUpForm("email=b%40example.com&android=on");
+    const [after] = await db.query<{ android: boolean }>("SELECT android FROM waitlist WHERE email = 'b@example.com'");
+    expect(after.android).toBe(false);
   });
 
   it("deletes unconfirmed sign-ups after 7 days", async () => {

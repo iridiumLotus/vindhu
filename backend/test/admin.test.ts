@@ -203,31 +203,29 @@ describe("moderation sign-in", () => {
     expect((await app.inject({ method: "GET", url: "/privacy", remoteAddress: "203.0.113.9" })).statusCode).toBe(200);
   });
 
-  it("bans an address after 5 wrong emails or codes, like fail2ban (ADMIN_PUBLIC)", async () => {
+  it("bans an address after 5 wrong codes, like fail2ban (ADMIN_PUBLIC)", async () => {
     const pub = await buildApp({ db, config: { ...config, adminPublic: true }, matrix, mailer });
     const from = (remoteAddress: string, method: "GET" | "POST", url: string, payload?: string) =>
       pub.inject({ method, url, remoteAddress, headers: { host: "api.vindhu.test", ...(payload ? form : {}) }, ...(payload ? { payload } : {}) });
 
-    // Wrong emails.
-    for (let i = 0; i < 4; i++) expect((await from("198.51.100.1", "POST", "/admin/login", `email=guess${i}%40example.com`)).body).toContain("Enter your code");
+    // Asking for codes never strikes, for moderator and other addresses alike: otherwise the ban
+    // would show which addresses are moderators.
+    for (let i = 0; i < 5; i++) expect((await from("198.51.100.1", "POST", "/admin/login", `email=guess${i}%40example.com`)).body).toContain("Enter your code");
     expect((await from("198.51.100.1", "GET", "/admin")).statusCode).toBe(200);
-    await from("198.51.100.1", "POST", "/admin/login", "email=guess4%40example.com");
-    const blocked = await from("198.51.100.1", "GET", "/admin");
-    expect(blocked.statusCode).toBe(403);
-    expect(blocked.body).toContain("Too many failed sign-ins");
-    expect((await from("198.51.100.1", "POST", "/admin/login", "email=mod%40example.com")).statusCode).toBe(403);
     expect(sent).toHaveLength(0);
-    expect((await from("198.51.100.2", "GET", "/admin")).statusCode).toBe(200); // other addresses are fine
 
     // Wrong codes for the real moderator address (asking for a code isn't a strike).
     await from("198.51.100.3", "POST", "/admin/login", "email=mod%40example.com");
     const code = sent.at(-1)!.subject.match(/\d{6}/)![0];
     const bad = code === "999999" ? "999998" : "999999";
     for (let i = 0; i < 4; i++) expect((await from("198.51.100.3", "POST", "/admin/verify", `email=mod%40example.com&code=${bad}`)).statusCode).toBe(200);
-    expect((await from("198.51.100.3", "POST", "/admin/verify", `email=mod%40example.com&code=${bad}`)).statusCode).toBe(403);
+    const blocked = await from("198.51.100.3", "POST", "/admin/verify", `email=mod%40example.com&code=${bad}`);
+    expect(blocked.statusCode).toBe(403);
+    expect((await from("198.51.100.3", "GET", "/admin")).body).toContain("Too many failed sign-ins");
+    expect((await from("198.51.100.2", "GET", "/admin")).statusCode).toBe(200); // other addresses are fine
 
     // A right code clears earlier strikes, and the server's own network is never banned.
-    for (let i = 0; i < 5; i++) await from("10.9.9.9", "POST", "/admin/login", `email=typo${i}%40example.com`);
+    for (let i = 0; i < 5; i++) await from("10.9.9.9", "POST", "/admin/verify", `email=typo${i}%40example.com&code=123456`);
     expect((await from("10.9.9.9", "GET", "/admin")).statusCode).toBe(200);
     await pub.close();
   });

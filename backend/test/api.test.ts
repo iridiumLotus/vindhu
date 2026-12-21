@@ -419,6 +419,7 @@ describe("email sign-in", () => {
     // A new code at most every 30 seconds per address.
     expect((await post("/v1/auth/email/request", { email: "mariyam@example.com" })).status).toBe(429);
     await mailDb.query("UPDATE email_code_events SET at = at - interval '1 minute'");
+    await mailDb.query("UPDATE email_codes SET expires_at = expires_at - interval '1 minute'");
     expect((await post("/v1/auth/email/request", { email: "mariyam@example.com" })).status).toBe(200);
     const again = await post("/v1/auth/email/verify", { email: "mariyam@example.com", code: sent[1].subject.match(/\d{6}/)![0] });
     expect(again.body.userId).toBe(ok.body.userId);
@@ -479,6 +480,7 @@ describe("email sign-in", () => {
     expect((await post("/v1/auth/email/verify", { email, code: codes[0] })).status).toBe(401);
     // A new code doesn't reset the hourly count of wrong guesses.
     await mailDb.query("UPDATE email_code_events SET at = at - interval '1 minute'");
+    await mailDb.query("UPDATE email_codes SET expires_at = expires_at - interval '1 minute'");
     expect((await post("/v1/auth/email/request", { email })).status).toBe(200);
     for (let i = 0; i < 5; i++) await post("/v1/auth/email/verify", { email, code: wrong(codes[1]) });
     const locked = await post("/v1/auth/email/verify", { email, code: codes[1] });
@@ -545,6 +547,7 @@ describe("email sign-in", () => {
     for (let i = 0; i < 5; i++) {
       expect((await request()).statusCode).toBe(200);
       await mailDb.query("UPDATE email_code_events SET at = at - interval '1 minute'");
+    await mailDb.query("UPDATE email_codes SET expires_at = expires_at - interval '1 minute'");
     }
     expect((await request()).statusCode).toBe(429);
     await mailApp.close();

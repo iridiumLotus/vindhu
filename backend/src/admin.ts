@@ -331,7 +331,8 @@ export function registerAdmin(app: FastifyInstance, deps: { db: Db; config: Conf
     const raw = z.object({ email: z.string().max(320) }).parse(req.body).email;
     const email = normalizeEmail(raw);
     if (!email) return loginPage(reply, "That doesn't look like an email address.");
-    if (!admins.includes(email)) await strike(req);
+    // No strike here: striking only non-moderator addresses would let anyone find out who the
+    // moderators are. Sign-ins are rate-limited; wrong codes strike in /admin/verify.
     // Everyone sees the same page, so this doesn't reveal who the moderators are.
     if (admins.includes(email)) {
       const code = String(randomInt(0, 1_000_000)).padStart(6, "0");

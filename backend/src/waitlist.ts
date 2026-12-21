@@ -152,13 +152,17 @@ export function registerWaitlist(app: FastifyInstance, deps: { db: Db; config: C
     await db.query("DELETE FROM waitlist WHERE confirmed_at IS NULL AND created_at < now() - interval '7 days'");
     const [row] = await db.query<{ id: string; android: boolean; ios: boolean; confirmed: boolean; recent: boolean }>(
       `INSERT INTO waitlist (email, android, ios) VALUES ($1, $2, $3)
-       ON CONFLICT (email) DO UPDATE SET android = waitlist.android OR EXCLUDED.android, ios = waitlist.ios OR EXCLUDED.ios
+       ON CONFLICT (email) DO UPDATE SET
+         -- A confirmed sign-up keeps what was confirmed: anyone can type an address, so the form
+         -- can't add a platform to it (that would send launch emails nobody confirmed).
+         android = CASE WHEN waitlist.confirmed_at IS NULL THEN waitlist.android OR EXCLUDED.android ELSE waitlist.android END,
+         ios = CASE WHEN waitlist.confirmed_at IS NULL THEN waitlist.ios OR EXCLUDED.ios ELSE waitlist.ios END
        RETURNING id, android, ios, confirmed_at IS NOT NULL AS confirmed,
          COALESCE(confirm_sent_at > now() - interval '${RESEND_AFTER_MINUTES} minutes', false) AS recent`,
       [email, body.android, body.ios],
     );
     // Every address gets the same answer at the same speed, so the form can't be used to find out
-    // who is on the list: already confirmed (the new platform choice is saved), just emailed, or
+    // who is on the list: already confirmed, just emailed, or
     // over our hourly mail limit means nothing is sent, and the email goes out in the background.
     if (row.confirmed || row.recent) return done();
     const [g] = await db.query<{ n: number }>(

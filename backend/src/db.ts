@@ -147,7 +147,7 @@ CREATE INDEX IF NOT EXISTS email_code_events_email_at ON email_code_events (emai
 CREATE INDEX IF NOT EXISTS email_code_events_at ON email_code_events (at);
 -- 'refused': a sign-in step turned away by a limit (to tell people from scripts).
 ALTER TABLE email_code_events DROP CONSTRAINT IF EXISTS email_code_events_kind_check;
-ALTER TABLE email_code_events ADD CONSTRAINT email_code_events_kind_check CHECK (kind IN ('sent', 'failed', 'refused'));
+ALTER TABLE email_code_events ADD CONSTRAINT email_code_events_kind_check CHECK (kind IN ('sent', 'failed', 'refused', 'suppressed'));
 
 -- Moderation: a report stays open until a moderator resolves or dismisses it in /admin.
 ALTER TABLE reports ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT 'open';
@@ -202,6 +202,14 @@ CREATE TABLE IF NOT EXISTS room_deletions (
 
 -- Whether reporter and reported were matched when the report was sent (evidence is only kept then).
 ALTER TABLE reports ADD COLUMN IF NOT EXISTS matched boolean;
+-- Pairs whose shared chat rooms still have to be ended (unmatch or block), retried until done.
+CREATE TABLE IF NOT EXISTS pair_cleanups (
+  user_a uuid NOT NULL,
+  user_b uuid NOT NULL,
+  tries int NOT NULL DEFAULT 0,
+  next_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (user_a, user_b)
+);
 `;
 
 export async function migrate(db: Db): Promise<void> {
