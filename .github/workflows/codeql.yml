@@ -30,7 +30,9 @@ jobs:
           - { language: javascript-typescript, build-mode: none, runner: ubuntu-latest }
           - { language: python, build-mode: none, runner: ubuntu-latest }
           - { language: java-kotlin, build-mode: manual, runner: ubuntu-latest }
-          - { language: swift, build-mode: manual, runner: xcode-27 }
+          # CodeQL's build tracer can't start the arm64e helpers on the newer xcode-27 image
+          # ("Bad CPU type in executable"), so Swift is analysed on macOS 26 with Xcode 26.
+          - { language: swift, build-mode: manual, runner: macos-26 }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -45,7 +47,8 @@ jobs:
       - if: matrix.language == 'swift'
         name: Select Xcode and generate the project
         run: |
-          XC=$(ls -d /Applications/Xcode_27*.app | sort -V | tail -1)
+          XC=$(ls -d /Applications/Xcode_26*.app | grep -v -i beta | sort -V | tail -1)
+          echo "Using $XC"
           sudo xcode-select -s "$XC"
           brew install xcodegen
           cd ios && xcodegen generate
