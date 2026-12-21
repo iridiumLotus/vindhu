@@ -69,7 +69,7 @@ See [docs/SELF_HOSTING.md](docs/SELF_HOSTING.md). Besides the database, Matrix a
 
 | Variable | What |
 |---|---|
-| `SMTP_URL` | Where sign-in emails are sent from, as one URL, e.g. `smtp://user%40example.com:TOKEN@smtp.example.com:587`. Required in production: the API won't start without it unless `DEV_OTP` is on (then codes are only logged). |
+| `SMTP_URL` | Where sign-in emails are sent from, as one URL, e.g. `smtp://user%40example.com:TOKEN@smtp.example.com:587`. An `smtp://` server must offer STARTTLS: mail is never sent unencrypted. Required in production: the API won't start without it unless `DEV_OTP` is on (then codes are only logged). |
 | `MAIL_FROM` | Sender shown on sign-in emails, e.g. `Vindhu <noreply@example.com>` |
 | `CONTACT_EMAIL` | Shown on the privacy and account-deletion pages (`/privacy`, `/delete-account`) |
 | `REVIEW_EMAIL`, `REVIEW_CODE` | Optional app-store review login: that email accepts that fixed 6-digit code and no email is sent |

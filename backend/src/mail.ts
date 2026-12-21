@@ -28,6 +28,16 @@ export class SmtpMailer implements Mailer {
 
   constructor(url: string, private readonly from: string) {
     this.transport = nodemailer.createTransport(url);
+    // Sign-in codes and the SMTP password must never go out unencrypted. A session that doesn't
+    // start in TLS (smtp://, or a ?service= preset with secure off) only switches to TLS when the
+    // server's EHLO reply lists STARTTLS, so anyone on the path who removes that line would get the
+    // password and the mail in plaintext. requireTLS makes such a session use STARTTLS or fail.
+    // These are the transport's final options (URL and preset merged), the object every connection
+    // is opened with, and "starts in TLS" is decided the way the connection decides it: secure set,
+    // or secure unset and port 465. Sessions that start in TLS are left as they were.
+    const options = (this.transport.transporter as unknown as { options: { secure?: unknown; port?: unknown; requireTLS?: boolean } }).options;
+    const startsInTls = Boolean(options.secure) || (options.secure === undefined && Number(options.port) === 465);
+    if (!startsInTls) options.requireTLS = true;
   }
 
   async send(to: string, subject: string, text: string, html?: string, headers?: Record<string, string>): Promise<void> {
