@@ -49,7 +49,7 @@ services:
       ADMIN_URL: ${ADMIN_URL:-}
 
   synapse:
-    image: matrixdotorg/synapse:v1.166.0
+    image: matrixdotorg/synapse:v1.167.1
     restart: unless-stopped
     depends_on:
       db:
