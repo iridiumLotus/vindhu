@@ -1,4 +1,5 @@
-# Weekly update pull requests for the API, the apps, the Docker images and the CI actions.
+# Weekly update pull requests for the API, the Android app, the Docker images and the CI actions
+# (the iOS packages are listed in project.yml, which Dependabot cannot read).
 # Security fixes come as soon as an advisory is published, whatever the schedule.
 version: 2
 updates:
@@ -20,12 +21,6 @@ updates:
       # patch releases come automatically; move up a minor once CodeQL supports it.
       - dependency-name: org.jetbrains.kotlin*
         update-types: [version-update:semver-minor, version-update:semver-major]
-  - package-ecosystem: swift
-    directory: /ios
-    schedule: { interval: weekly }
-    ignore:
-      # Moves together with the Android SDK, by hand (see above).
-      - dependency-name: github.com/element-hq/matrix-rust-components-swift
   - package-ecosystem: docker
     directories: [/backend]
     schedule: { interval: weekly }
