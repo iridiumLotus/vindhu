@@ -32,8 +32,9 @@ export interface StateEvent {
 
 /**
  * Why a room can't be a match's chat, or null if it can: it must be created by `creator`,
- * invite-only, encrypted with Megolm, and nobody but the two of them may ever have been a member
- * (someone who left still counts: a room isn't reused for a new match).
+ * invite-only, encrypted with Megolm, nobody but the two of them may ever have been a member
+ * (someone who left still counts: a room isn't reused for a new match), and `other` must be invited
+ * or already in it (otherwise a room nobody can join could take the match's one chat).
  */
 export function roomProblem(state: StateEvent[], creator: string, other: string): string | null {
   const find = (type: string) => state.find((e) => e.type === type && e.state_key === "");
@@ -46,6 +47,8 @@ export function roomProblem(state: StateEvent[], creator: string, other: string)
   if (find("m.room.history_visibility")?.content.history_visibility === "world_readable") return "world_readable";
   const members = state.filter((e) => e.type === "m.room.member");
   if (members.some((e) => e.state_key !== creator && e.state_key !== other)) return "other_members";
+  const theirs = members.find((e) => e.state_key === other)?.content.membership;
+  if (theirs !== "invite" && theirs !== "join") return "other_not_invited";
   return null;
 }
 

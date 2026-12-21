@@ -137,7 +137,12 @@ describe("rate limit keys", () => {
 describe("match rooms", () => {
   it("accepts only a private encrypted room of the two people, created by the caller", () => {
     expect(roomProblem(goodRoom("@a:x", "@b:x"), "@a:x", "@b:x")).toBeNull();
-    expect(roomProblem(goodRoom("@a:x"), "@a:x", "@b:x")).toBeNull();
+    // The match must be invited (or already in): an empty room can't take the match's one chat.
+    expect(roomProblem(goodRoom("@a:x"), "@a:x", "@b:x")).toBe("other_not_invited");
+    const rejected = goodRoom("@a:x", "@b:x").map((e) => (e.state_key === "@b:x" ? { ...e, content: { membership: "leave" } } : e));
+    expect(roomProblem(rejected, "@a:x", "@b:x")).toBe("other_not_invited");
+    const joined = goodRoom("@a:x", "@b:x").map((e) => (e.state_key === "@b:x" ? { ...e, content: { membership: "join" } } : e));
+    expect(roomProblem(joined, "@a:x", "@b:x")).toBeNull();
     expect(roomProblem(goodRoom("@b:x", "@a:x"), "@a:x", "@b:x")).toBe("not_creator");
     expect(roomProblem(goodRoom("@a:x", "@b:x", "@c:x"), "@a:x", "@b:x")).toBe("other_members");
     expect(roomProblem(goodRoom("@a:x", "@b:x").filter((e) => e.type !== "m.room.encryption"), "@a:x", "@b:x")).toBe("not_encrypted");

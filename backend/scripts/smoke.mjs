@@ -127,10 +127,11 @@ if (room.status === 200) {
     token: ahmed.mxToken,
   });
   check("room is end-to-end encrypted by default", state.body?.algorithm === "m.megolm.v1.aes-sha2", JSON.stringify(state.body));
+  // Like the apps: record the room straight after creating it, while the match is only invited.
+  const rec = await json("PUT", `${API}/v1/matches/${acc.body.matchId}/room`, { token: ahmed.token, body: { roomId } });
+  check("room recorded on the match", rec.body?.roomId === roomId, JSON.stringify(rec.body));
   const join = await json("POST", `${MX}/_matrix/client/v3/join/${encodeURIComponent(roomId)}`, { token: aisha.mxToken, body: {} });
   check("invitee can join", join.status === 200);
-  const rec = await json("PUT", `${API}/v1/matches/${acc.body.matchId}/room`, { token: ahmed.token, body: { roomId } });
-  check("room recorded on the match", rec.body?.roomId === roomId);
 }
 
 await json("POST", `${API}/v1/blocks/${ahmed.id}`, { token: aisha.token });
