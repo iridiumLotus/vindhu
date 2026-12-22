@@ -359,7 +359,10 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
                     onTrust = {
                         scope.launch {
                             runCatching { container.chat.trustNewIdentity(match) }
-                                .onFailure { error = "Couldn't update ${match.profile.displayName}'s security key." }
+                                .onFailure {
+                                    if (it is ChatEndedException) ended = true
+                                    else error = it.userMessage("Couldn't update ${match.profile.displayName}'s security key.")
+                                }
                         }
                     },
                 )

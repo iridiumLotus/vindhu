@@ -41,7 +41,7 @@ enum Keychain {
     static func matrixStorePassphrase() -> String {
         if let existing = get("matrix_store_passphrase") { return existing }
         var bytes = [UInt8](repeating: 0, count: 32)
-        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        precondition(SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess)
         let pass = Data(bytes).base64EncodedString()
         set("matrix_store_passphrase", pass)
         return pass

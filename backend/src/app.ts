@@ -222,6 +222,10 @@ export function windowLimiter(max: number, windowMs: number) {
       if (uses.size > 10_000) for (const [k, v] of uses) if (v.every((t) => now - t >= windowMs)) uses.delete(k);
       return true;
     },
+    /** Gives back the last use: it turned out not to count. */
+    refund(key: string): void {
+      uses.get(key)?.pop();
+    },
   };
 }
 
@@ -543,9 +547,12 @@ export async function buildApp(deps: AppDeps) {
     return reply.code(429).header("retry-after", String(retryAfter)).send({ error, retryAfter });
   }
 
-  /** This hour's ceiling for emails past the global limit (see OTP_MEMBER_SENDS_SPREAD). */
-  function memberSendCeiling(): number {
-    const hour = Math.floor(Date.now() / 3_600_000);
+  /**
+   * This clock hour's ceiling for emails past the global limit (see OTP_MEMBER_SENDS_SPREAD). They
+   * are counted by the same clock hour: with a sliding one, places under the ceiling would free up
+   * one at a time, which is what the spread is there to prevent.
+   */
+  function memberSendCeiling(hour: number): number {
     const n = createHmac("sha256", config.otpPepper).update(`member-send-ceiling:${hour}`).digest().readUInt32BE(0);
     return OTP_MEMBER_SENDS_PER_HOUR_OVER_LIMIT - (n % OTP_MEMBER_SENDS_SPREAD);
   }
@@ -567,6 +574,7 @@ export async function buildApp(deps: AppDeps) {
       await db.query("DELETE FROM email_codes WHERE expires_at < now() - interval '1 hour'");
       await db.query("DELETE FROM email_code_events WHERE at < now() - interval '1 day'");
       if (!isTest) {
+        const clockHour = Math.floor(Date.now() / 3_600_000);
         const [c] = await db.query<{
           hour: number; fails: number; global: number; over_cap: number; last_sent_age: number | null; oldest_sent_age: number | null; oldest_fail_age: number | null;
         }>(
@@ -574,12 +582,12 @@ export async function buildApp(deps: AppDeps) {
              count(*) FILTER (WHERE email = $1 AND kind IN ('sent', 'suppressed', 'sent_over_cap'))::int AS hour,
              count(*) FILTER (WHERE email = $1 AND kind = 'failed')::int AS fails,
              count(*) FILTER (WHERE kind = 'sent' AND email NOT LIKE 'admin:%')::int AS global,
-             count(*) FILTER (WHERE kind = 'sent_over_cap')::int AS over_cap,
+             count(*) FILTER (WHERE kind = 'sent_over_cap' AND at >= to_timestamp($2))::int AS over_cap,
              extract(epoch FROM now() - max(at) FILTER (WHERE email = $1 AND kind IN ('sent', 'suppressed', 'sent_over_cap')))::float AS last_sent_age,
              extract(epoch FROM now() - min(at) FILTER (WHERE email = $1 AND kind IN ('sent', 'suppressed', 'sent_over_cap')))::float AS oldest_sent_age,
              extract(epoch FROM now() - min(at) FILTER (WHERE email = $1 AND kind = 'failed'))::float AS oldest_fail_age
            FROM email_code_events WHERE at > now() - interval '1 hour'`,
-          [email],
+          [email, clockHour * 3600],
         );
         // Our own mail limit for new sign-ups. Past it, every address gets the same answer (so the
         // answer never tells anyone whether an address has an account), but only people who
@@ -590,7 +598,7 @@ export async function buildApp(deps: AppDeps) {
             (await db.query("SELECT 1 FROM users WHERE email = $1", [email])).length > 0 &&
             // Not an exact number: with one, someone holding many accounts could fill it to the last
             // place and tell from their own inbox whether another address used that place.
-            c.over_cap < memberSendCeiling();
+            c.over_cap < memberSendCeiling(clockHour);
         }
         if (c.fails >= OTP_FAILS_PER_HOUR) return refuse(reply, email, "too_many_attempts", 3600 - (c.oldest_fail_age ?? 0));
         if (c.hour >= OTP_SENDS_PER_HOUR) return refuse(reply, email, "too_many_requests", 3600 - (c.oldest_sent_age ?? 0));
@@ -648,6 +656,7 @@ export async function buildApp(deps: AppDeps) {
         // Only this request's own code: a send that took over 30 seconds to fail mustn't expire a
         // newer code that a retry meanwhile sent.
         if (event) {
+          sendsByIp.refund(ipAndEmail);
           await db.query("DELETE FROM email_code_events WHERE email = $1 AND kind = $2 AND at = $3::timestamptz", [email, event.kind, event.at]);
         }
         await db.query("UPDATE email_codes SET expires_at = now() - interval '1 second' WHERE email = $1 AND code_hash = $2", [email, codeHash]);
@@ -673,8 +682,9 @@ export async function buildApp(deps: AppDeps) {
           [email],
         );
         if (f.fails >= OTP_FAILS_PER_HOUR) return refuse(reply, email, "too_many_attempts", 3600 - (f.oldest_fail_age ?? 0));
-        const ipWait = failsByIp.wait(ipAndEmail);
-        if (ipWait > 0) return refuseIp(reply, "too_many_attempts", ipWait);
+        // Counted before anything is awaited, so parallel guesses can't all slip in under the limit.
+        // Given back below if it wasn't a wrong code.
+        if (!failsByIp.take(ipAndEmail)) return refuseIp(reply, "too_many_attempts", failsByIp.wait(ipAndEmail));
       }
       // The attempt is counted before comparing, in one statement, so parallel guesses can't
       // all slip in under the limit.
@@ -685,6 +695,7 @@ export async function buildApp(deps: AppDeps) {
       );
       const expected = hashOtp(config.otpPepper, `email:${email}`, body.code);
       if (rows.length === 0) {
+        if (!isTest) failsByIp.refund(ipAndEmail);
         // No usable code: say why, so the app can offer a new one.
         const [state] = await db.query<{ used_up: boolean; expired: boolean }>(
           "SELECT attempts >= $2 AS used_up, expires_at <= now() AS expired FROM email_codes WHERE email = $1",
@@ -694,12 +705,10 @@ export async function buildApp(deps: AppDeps) {
         return reply.code(401).send({ error });
       }
       if (!safeEqual(rows[0].code_hash, expected)) {
-        if (!isTest) {
-          failsByIp.take(ipAndEmail);
-          await db.query("INSERT INTO email_code_events (email, kind) VALUES ($1, 'failed')", [email]);
-        }
+        if (!isTest) await db.query("INSERT INTO email_code_events (email, kind) VALUES ($1, 'failed')", [email]);
         return reply.code(401).send({ error: "invalid_code" });
       }
+      if (!isTest) failsByIp.refund(ipAndEmail);
       // Single use, even if two correct requests race.
       const used = await db.query("DELETE FROM email_codes WHERE email = $1 AND code_hash = $2 RETURNING 1", [email, expected]);
       if (used.length === 0) return reply.code(401).send({ error: "invalid_code" });

@@ -526,8 +526,10 @@ describe("per-account limits", () => {
 
 describe("one IP address", () => {
   it("can't lock someone else out of signing in", async () => {
-    const mailDb = pgDb(new PGlite());
-    await migrate(mailDb);
+    const pg = pgDb(new PGlite());
+    await migrate(pg);
+    // Answers after a moment, like a real database, so requests sent at once do overlap.
+    const mailDb: Db = { ...pg, async query(sql, params) { await new Promise((r) => setTimeout(r, 5)); return pg.query(sql, params); } };
     const codes: string[] = [];
     const mailApp = await buildApp({
       db: mailDb, config: { ...config, devOtp: false }, matrix,
@@ -552,9 +554,47 @@ describe("one IP address", () => {
     await mailDb.query("UPDATE email_codes SET attempts = 0");
     expect(await post("verify", "10.7.0.1", wrong())).toBe(401);
     expect(await post("verify", "10.7.0.1", wrong())).toBe(429);
+    // Nor with the last guesses sent all at once.
+    await mailDb.query("DELETE FROM email_code_events");
+    await later();
+    expect(await post("request", "10.7.0.3")).toBe(200);
+    for (let i = 0; i < 4; i++) expect(await post("verify", "10.7.0.3", wrong())).toBe(401);
+    await later();
+    expect(await post("request", "10.7.0.3")).toBe(200);
+    await Promise.all(Array.from({ length: 5 }, () => post("verify", "10.7.0.3", wrong())));
+    const [{ fails }] = await mailDb.query<{ fails: number }>("SELECT count(*)::int AS fails FROM email_code_events WHERE kind = 'failed'");
+    expect(fails).toBe(5);
+    await later();
     // The owner, from their own connection, still gets a code and signs in.
     expect(await post("request", "10.7.0.2")).toBe(200);
     expect(await post("verify", "10.7.0.2", { code: codes.at(-1) })).toBe(200);
+    await mailApp.close();
+    await mailDb.close();
+  });
+});
+
+describe("the ceiling for emails past the mail limit", () => {
+  it("frees no places while the hour lasts", async () => {
+    const mailDb = pgDb(new PGlite());
+    await migrate(mailDb);
+    const sent: string[] = [];
+    const mailApp = await buildApp({ db: mailDb, config: { ...config, devOtp: false }, matrix, mailer: { async send(to) { sent.push(to); } } });
+    await mailDb.query("INSERT INTO users (email) VALUES ('m1@example.com'), ('m2@example.com')");
+    await mailDb.query("INSERT INTO email_code_events (email, kind) SELECT 'f' || g || '@example.com', 'sent' FROM generate_series(1, 300) g");
+    const ask = async (email: string, ip: string) => {
+      await mailApp.inject({ method: "POST", url: "/v1/auth/email/request", payload: { email }, remoteAddress: ip });
+      await new Promise((r) => setTimeout(r, 20));
+    };
+    // Sent last hour: not counted against this hour's ceiling, however recent.
+    await mailDb.query(
+      "INSERT INTO email_code_events (email, kind, at) SELECT 'g' || g || '@example.com', 'sent_over_cap', date_trunc('hour', now()) - interval '1 second' FROM generate_series(1, 300) g",
+    );
+    await ask("m1@example.com", "10.8.0.1");
+    expect(sent).toEqual(["m1@example.com"]);
+    // Sent this hour: they fill it.
+    await mailDb.query("INSERT INTO email_code_events (email, kind) SELECT 'h' || g || '@example.com', 'sent_over_cap' FROM generate_series(1, 300) g");
+    await ask("m2@example.com", "10.8.0.2");
+    expect(sent).toEqual(["m1@example.com"]);
     await mailApp.close();
     await mailDb.close();
   });

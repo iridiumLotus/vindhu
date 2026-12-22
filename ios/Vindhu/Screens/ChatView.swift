@@ -348,8 +348,12 @@ struct ChatView: View {
                 .foregroundStyle(.secondary)
             Button {
                 Task {
-                    do { try await model.chat.trustNewIdentity(of: match) } catch {
-                        self.error = "Couldn't update \(match.profile.displayName)'s security key."
+                    do {
+                        try await model.chat.trustNewIdentity(of: match)
+                    } catch ChatRoomError.ended {
+                        chatEnded()
+                    } catch {
+                        self.error = friendlyMessage(error, fallback: "Couldn't update \(match.profile.displayName)'s security key.")
                     }
                 }
             } label: {
