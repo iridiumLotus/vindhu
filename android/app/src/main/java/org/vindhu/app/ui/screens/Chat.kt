@@ -615,6 +615,20 @@ private fun IdentityChangedBanner(name: String, onTrust: () -> Unit) {
 
 @Composable
 private fun Bubble(m: ChatMessage, onOpenPhoto: (ChatPhoto) -> Unit, onRetry: () -> Unit) {
+    if (!m.unconfirmedSender) return BubbleBody(m, onOpenPhoto, onRetry)
+    Column {
+        BubbleBody(m, onOpenPhoto, onRetry)
+        Text(
+            "⚠ Couldn't confirm this came from their phone. Check with them before you trust it.",
+            style = MaterialTheme.typography.labelSmall,
+            color = LocalPalette.current.textMuted,
+            modifier = Modifier.widthIn(max = 290.dp).padding(start = 6.dp, top = 4.dp),
+        )
+    }
+}
+
+@Composable
+private fun BubbleBody(m: ChatMessage, onOpenPhoto: (ChatPhoto) -> Unit, onRetry: () -> Unit) {
     val palette = LocalPalette.current
     val shape = RoundedCornerShape(
         topStart = 18.dp, topEnd = 18.dp,

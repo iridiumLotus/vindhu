@@ -675,19 +675,27 @@ class MatrixChatService(
      */
     private suspend fun roomFor(match: Match, membersFromServer: Boolean = true): Room {
         val c = client()
-        var roomId = match.roomId ?: roomIds[match.id]
-        if (roomId == null) {
-            val created = c.createRoom(
-                CreateRoomParameters(
-                    name = null,
-                    isEncrypted = true,
-                    isDirect = true,
-                    visibility = RoomVisibility.Private,
-                    preset = RoomPreset.TRUSTED_PRIVATE_CHAT,
-                    invite = listOf(match.matrixUserId),
-                ),
-            )
-            roomId = try {
+        // The match list on screen may be older than the other person opening the chat: ask the API
+        // for the match's chat before creating one (the server refuses a second room once it has one).
+        suspend fun recordedRoom(): String? = runCatching { api.matches().firstOrNull { it.id == match.id }?.roomId }.getOrNull()
+        val roomId: String = match.roomId ?: roomIds[match.id] ?: recordedRoom() ?: run {
+            val created = try {
+                c.createRoom(
+                    CreateRoomParameters(
+                        name = null,
+                        isEncrypted = true,
+                        isDirect = true,
+                        visibility = RoomVisibility.Private,
+                        preset = RoomPreset.TRUSTED_PRIVATE_CHAT,
+                        invite = listOf(match.matrixUserId),
+                    ),
+                )
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                // They may have opened it in the meantime.
+                return@run recordedRoom() ?: throw e
+            }
+            val recorded = try {
                 api.setMatchRoom(match.id, created) ?: created
             } catch (e: ApiException) {
                 // The API refused the room (bad_room), so it must not be used for this match.
@@ -695,7 +703,8 @@ class MatrixChatService(
                 if (e.code == "bad_room") throw UntrustedChatException()
                 throw e
             }
-            if (roomId != created) runCatching { c.getRoom(created)?.leave() }
+            if (recorded != created) runCatching { c.getRoom(created)?.leave() }
+            recorded
         }
         roomIds[match.id] = roomId
         // Only rooms the match invited us to are joined: never join a room by its ID alone.
@@ -1043,8 +1052,12 @@ private fun TimelineItem.toMessage(allowedSenders: Set<String>): ChatMessage? {
     if (event.sender !in allowedSenders) return null
     // A message that wasn't encrypted could have been written by the server (or a modified app),
     // and would look like a real one: it isn't shown. Local echoes have no shield.
-    val shield = runCatching { event.lazyProvider.getShields(false) }.getOrNull()
-    if (shield is ShieldState.Red && shield.code == TimelineEventShieldStateCode.SENT_IN_CLEAR) return null
+    val shield = runCatching { event.lazyProvider.getShields(false) }.getOrNull() as? ShieldState.Red
+    // Encrypted by someone other than the account it claims to be from: not shown either.
+    if (shield?.code == TimelineEventShieldStateCode.SENT_IN_CLEAR || shield?.code == TimelineEventShieldStateCode.MISMATCHED_SENDER) return null
+    // Any other red shield: from a device the sender never confirmed (or that changed). That can be
+    // innocent (a new phone still settling in) but could also be a device someone else added.
+    val unconfirmed = shield != null && !event.isOwn
     val content = event.content as? TimelineItemContent.MsgLike ?: return null
     val id = uniqueId().id
     val ts = event.timestamp.toLong()
@@ -1070,6 +1083,7 @@ private fun TimelineItem.toMessage(allowedSenders: Set<String>): ChatMessage? {
             pending = event.localSendState is EventSendState.NotSentYet,
             failed = (event.localSendState as? EventSendState.SendingFailed)?.let { it.error !is QueueWedgeError.IdentityViolations } == true,
             identityChanged = (event.localSendState as? EventSendState.SendingFailed)?.error is QueueWedgeError.IdentityViolations,
+            unconfirmedSender = unconfirmed,
         )
         is MsgLikeKind.UnableToDecrypt -> ChatMessage(id, "", event.isOwn, ts, undecryptable = true)
         else -> null

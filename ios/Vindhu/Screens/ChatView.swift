@@ -409,6 +409,22 @@ struct ChatView: View {
 
     @ViewBuilder
     private func bubble(_ m: ChatMessage) -> some View {
+        if m.unconfirmedSender {
+            VStack(alignment: .leading, spacing: 4) {
+                bubbleBody(m)
+                Text("⚠ Couldn't confirm this came from their phone. Check with them before you trust it.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .padding(.leading, 6)
+                    .padding(.trailing, 60)
+            }
+        } else {
+            bubbleBody(m)
+        }
+    }
+
+    @ViewBuilder
+    private func bubbleBody(_ m: ChatMessage) -> some View {
         let text = m.undecryptable ? "🔒 Waiting for this message's key…" : m.body
         HStack {
             if m.isOwn { Spacer(minLength: 60) }

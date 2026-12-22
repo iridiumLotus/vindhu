@@ -208,6 +208,8 @@ struct RestoreCard: View {
             PromptButton(title: "Not now") { onDismiss() }.disabled(busy)
         }
         .multilineTextAlignment(.center)
+        // The typed key isn't left in the app switcher's snapshot.
+        .hiddenWhenInactive()
         .alert("Start over without old chats?", isPresented: $confirmFresh) {
             Button("Start over", role: .destructive) { startFresh() }
             Button("Cancel", role: .cancel) {}

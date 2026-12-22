@@ -105,6 +105,11 @@ data class ChatMessage(
     val identityChanged: Boolean = false,
     /** Set for a photo message (then [body] is just "Photo"). */
     val photo: ChatPhoto? = null,
+    /**
+     * Encrypted, but the app couldn't confirm it came from the other person's own phone (a device
+     * they never set up, or one that changed). Shown with a warning; see docs/THREAT_MODEL.md.
+     */
+    val unconfirmedSender: Boolean = false,
 )
 
 /**

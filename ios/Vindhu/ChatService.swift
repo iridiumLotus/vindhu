@@ -625,28 +625,44 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
     /// checks it's still a private, encrypted chat between just the two of us before it's used.
     private func room(for match: Match, membersFromServer: Bool = true) async throws -> Room {
         let c = try await getClient()
+        // The match list on screen may be older than the other person opening the chat: ask the API
+        // for the match's chat before creating one (the server refuses a second room once it has one).
+        let api = self.api
+        func recordedRoom() async -> String? {
+            (try? await api.matches())?.first(where: { $0.id == match.id })?.roomId
+        }
         var roomId = match.roomId ?? clientLock.withLockUnchecked { roomIds[match.id] }
+        if roomId == nil { roomId = await recordedRoom() }
         if roomId == nil {
-            let created = try await c.createRoom(request: CreateRoomParameters(
-                name: nil,
-                isEncrypted: true,
-                isDirect: true,
-                visibility: .private,
-                preset: .trustedPrivateChat,
-                invite: [match.matrixUserId]
-            ))
-            let recorded: String
+            var created: String?
             do {
-                recorded = try await api.setMatchRoom(match.id, roomId: created) ?? created
-            } catch let e as APIError {
-                // The API refused the room (bad_room), so it must not be used for this match.
-                try? await c.getRoom(roomId: created)?.leave()
-                if e.code == "bad_room" { throw ChatRoomError.untrusted }
-                throw e
+                created = try await c.createRoom(request: CreateRoomParameters(
+                    name: nil,
+                    isEncrypted: true,
+                    isDirect: true,
+                    visibility: .private,
+                    preset: .trustedPrivateChat,
+                    invite: [match.matrixUserId]
+                ))
+            } catch {
+                // They may have opened it in the meantime.
+                guard let theirs = await recordedRoom() else { throw error }
+                roomId = theirs
             }
-            if recorded != created { try? await c.getRoom(roomId: created)?.leave() }
-            roomId = recorded
-            clientLock.withLockUnchecked { roomIds[match.id] = recorded }
+            if let created {
+                let recorded: String
+                do {
+                    recorded = try await api.setMatchRoom(match.id, roomId: created) ?? created
+                } catch let e as APIError {
+                    // The API refused the room (bad_room), so it must not be used for this match.
+                    try? await c.getRoom(roomId: created)?.leave()
+                    if e.code == "bad_room" { throw ChatRoomError.untrusted }
+                    throw e
+                }
+                if recorded != created { try? await c.getRoom(roomId: created)?.leave() }
+                roomId = recorded
+            }
+            if let roomId { clientLock.withLockUnchecked { roomIds[match.id] = roomId } }
         }
         guard let roomId else { throw ChatRoomError.notReady }
         // Only rooms the match invited us to are joined: never join a room by its ID alone.
@@ -1185,7 +1201,14 @@ private final class TimelineCollector: TimelineListener, @unchecked Sendable {
         guard allowedSenders.contains(event.sender) else { return nil }
         // A message that wasn't encrypted could have been written by the server (or a modified app),
         // and would look like a real one: it isn't shown. Local echoes have no shield.
-        if case .red(let code) = event.lazyProvider.getShields(strict: false), code == .sentInClear { return nil }
+        var unconfirmedSender = false
+        if case .red(let code) = event.lazyProvider.getShields(strict: false) {
+            // Encrypted by someone other than the account it claims to be from: not shown either.
+            if code == .sentInClear || code == .mismatchedSender { return nil }
+            // Any other red shield: from a device the sender never confirmed (or that changed). That
+            // can be innocent (a new phone still settling in) but could also be a device someone else added.
+            unconfirmedSender = !event.isOwn
+        }
         let id = item.uniqueId().id
         let date = Date(timeIntervalSince1970: TimeInterval(event.timestamp) / 1000)
         switch content.kind {
@@ -1218,7 +1241,8 @@ private final class TimelineCollector: TimelineListener, @unchecked Sendable {
                 )
             }
             return ChatMessage(id: id, body: photo == nil ? message.body : "Photo", isOwn: event.isOwn, timestamp: date,
-                               pending: pending, failed: failed, identityChanged: identityChanged, photo: photo)
+                               pending: pending, failed: failed, identityChanged: identityChanged, photo: photo,
+                               unconfirmedSender: unconfirmedSender)
         case .unableToDecrypt:
             return ChatMessage(id: id, body: "", isOwn: event.isOwn, timestamp: date, undecryptable: true)
         default:
