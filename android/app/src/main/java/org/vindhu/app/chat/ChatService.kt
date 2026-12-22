@@ -956,9 +956,14 @@ class MatrixChatService(
         }
         // The recovery key outlives the session (moving chats keeps it), so it's checked on its own:
         // after a move that didn't finish, it can be the only thing left of the last account.
+        // A key saved before owners were recorded is only known to be someone else's when another
+        // account's session is still here; with no session (a move that didn't finish) it stays.
         val owner = store.recoveryKeyOwner()
         val saved = store.matrixSession()
-        if (store.recoveryKey() != null && owner != matrixUserId && (owner != null || saved?.userId != matrixUserId)) {
+        val key = store.recoveryKey()
+        if (key != null && owner == null && saved?.userId == matrixUserId) {
+            store.setRecoveryKey(key, matrixUserId)
+        } else if (key != null && (if (owner != null) owner != matrixUserId else saved != null && saved.userId != matrixUserId)) {
             store.setRecoveryKey(null, null)
         }
         if (saved != null && saved.userId != matrixUserId) signOut()
@@ -1050,7 +1055,9 @@ private fun TimelineItem.toMessage(allowedSenders: Set<String>): ChatMessage? {
             body = if (kind.content.msgType is MessageType.Image) "Photo" else kind.content.body,
             photo = (kind.content.msgType as? MessageType.Image)?.content?.let { img ->
                 val source = img.source.toJson()
-                if (!isEncryptedMedia(source)) return null
+                // Our own photo, while it uploads, points at a local copy: only what came back from
+                // the server is checked.
+                if (event.localSendState == null && !isEncryptedMedia(source)) return null
                 ChatPhoto(
                     source = source,
                     thumbnail = img.info?.thumbnailSource?.toJson()?.takeIf(::isEncryptedMedia),

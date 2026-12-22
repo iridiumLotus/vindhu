@@ -617,7 +617,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
             try await handle.reset(auth: .password(passwordDetails: AuthDataPasswordDetails(
                 identifier: userId, password: password, session: session)))
         }
-        Keychain.set(Self.recoveryKeyName, nil)
+        Self.saveRecoveryKey(nil, owner: nil)
         await createBackup(enc)
     }
 
@@ -917,11 +917,18 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         }
         // The recovery key outlives the session (moving chats keeps it), so it's checked on its own:
         // after a move that didn't finish, it can be the only thing left of the last account.
+        // A key saved before owners were recorded is only known to be someone else's when another
+        // account's session is still here; with no session (a move that didn't finish) it stays.
         let owner = Keychain.get(Self.recoveryKeyOwnerName)
         let savedUser = Self.savedSession()?.userId
-        if Keychain.get(Self.recoveryKeyName) != nil, owner != matrixUserId,
-           owner != nil || savedUser != matrixUserId {
-            Self.saveRecoveryKey(nil, owner: nil)
+        if let key = Keychain.get(Self.recoveryKeyName) {
+            if owner == nil, savedUser == matrixUserId {
+                Self.saveRecoveryKey(key, owner: matrixUserId)
+            } else if let owner, owner != matrixUserId {
+                Self.saveRecoveryKey(nil, owner: nil)
+            } else if owner == nil, let savedUser, savedUser != matrixUserId {
+                Self.saveRecoveryKey(nil, owner: nil)
+            }
         }
         guard let savedUser, savedUser != matrixUserId else { return }
         await signOut()
@@ -1199,7 +1206,9 @@ private final class TimelineCollector: TimelineListener, @unchecked Sendable {
             var photo: ChatPhoto?
             if case .image(let image) = message.msgType {
                 let source = image.source.toJson()
-                guard isEncryptedMedia(source) else { return nil }
+                // Our own photo, while it uploads, points at a local copy: only what came back from
+                // the server is checked.
+                guard event.localSendState != nil || isEncryptedMedia(source) else { return nil }
                 let thumbnail = image.info?.thumbnailSource?.toJson()
                 photo = ChatPhoto(
                     source: source,
