@@ -213,8 +213,12 @@ export function registerAdmin(app: FastifyInstance, deps: { db: Db; config: Conf
     return readSession(secret, admins, cookieValue(req, COOKIE));
   }
 
-  /** From the server's own network, not through Cloudflare (which always adds CF-Connecting-IP). */
-  const local = (req: FastifyRequest) => !req.headers["cf-connecting-ip"] && isPrivateAddress(req.ip);
+  /** From the server's own network, not through Cloudflare (which always adds CF-Connecting-IP), and
+   * not from Docker's gateway: Docker hands some outside visitors' connections over from there. */
+  const local = (req: FastifyRequest) =>
+    !req.headers["cf-connecting-ip"] &&
+    isPrivateAddress(req.ip) &&
+    !(config.dockerGateway && req.ip.replace(/^::ffff:/, "") === config.dockerGateway);
 
   /** Only over HTTPS: on the LAN the dashboard is plain HTTP, where browsers drop Secure cookies. */
   const secureFlag = (req: FastifyRequest) => (req.protocol === "https" || req.headers["cf-connecting-ip"] ? "; Secure" : "");
@@ -410,6 +414,7 @@ export function registerAdmin(app: FastifyInstance, deps: { db: Db; config: Conf
 
   app.post("/admin/logout", async (req, reply) => {
     if (await refused(req, reply)) return reply;
+    if (foreign(req)) return reply.code(403).send({ error: "forbidden" });
     reply.header("set-cookie", `${COOKIE}=; Path=/admin; Max-Age=0; HttpOnly${secureFlag(req)}; SameSite=Strict`);
     return reply.redirect("/admin", 303);
   });

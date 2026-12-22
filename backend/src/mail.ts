@@ -23,7 +23,14 @@ const logo = Buffer.from(EMAIL_LOGO_GIF_BASE64, "base64");
  * Any SMTP server, configured with one URL, e.g. an account with an app password:
  * smtps://user%40example.com:APP_PASSWORD@smtp.example.com:465
  */
-type TransportSettings = { secure?: unknown; port?: unknown; requireTLS?: boolean; ignoreTLS?: boolean; opportunisticTLS?: boolean };
+type TransportSettings = {
+  secure?: unknown;
+  port?: unknown;
+  requireTLS?: boolean;
+  ignoreTLS?: boolean;
+  opportunisticTLS?: boolean;
+  tls?: Record<string, unknown>;
+};
 
 export class SmtpMailer implements Mailer {
   private readonly transport: ReturnType<typeof nodemailer.createTransport>;
@@ -42,6 +49,8 @@ export class SmtpMailer implements Mailer {
     const options = (this.transport.transporter as unknown as { options: TransportSettings }).options;
     const startsInTls = Boolean(options.secure) || (options.secure === undefined && Number(options.port) === 465);
     if (!startsInTls) Object.assign(options, { requireTLS: true, ignoreTLS: false, opportunisticTLS: false });
+    // And the TLS itself must be real: a checked certificate (whatever the URL says) and TLS 1.2 or later.
+    options.tls = { ...(options.tls ?? {}), rejectUnauthorized: true, minVersion: "TLSv1.2" };
   }
 
   async send(to: string, subject: string, text: string, html?: string, headers?: Record<string, string>): Promise<void> {

@@ -127,6 +127,18 @@ describe("SmtpMailer never sends without TLS", () => {
   });
 
   it.each([
+    `smtp://${auth}@127.0.0.1:587`,
+    `smtps://${auth}@127.0.0.1:465`,
+    `smtp://${auth}@127.0.0.1:587?tls.rejectUnauthorized=false`,
+    `smtps://${auth}@127.0.0.1:465?tls.rejectUnauthorized=false&tls.minVersion=TLSv1`,
+    `smtps://${auth}@127.0.0.1?service=Outlook365`,
+  ])("always checks the certificate and needs TLS 1.2 or later: %s", (url) => {
+    const settings = settingsOf(new SmtpMailer(url, from)) as { tls?: Record<string, unknown> };
+    expect(settings.tls?.rejectUnauthorized).toBe(true);
+    expect(settings.tls?.minVersion).toBe("TLSv1.2");
+  });
+
+  it.each([
     `smtps://${auth}@127.0.0.1:465`,
     `smtps://${auth}@127.0.0.1:2465`,
     `smtp://${auth}@127.0.0.1?service=Gmail`,

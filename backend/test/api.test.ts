@@ -6,6 +6,8 @@ import { migrate, type Db } from "../src/db.js";
 import { matrixLocalpart, matrixUserId, roomProblem, userIdFromMxid, type MatrixAdmin, type StateEvent } from "../src/matrix.js";
 import { normalizeEmail } from "../src/mail.js";
 
+let ipCounter = 0;
+
 const config: Config = {
   port: 0,
   databaseUrl: "",
@@ -598,6 +600,36 @@ describe("email sign-in", () => {
     const r = await mailApp.inject({ method: "POST", url: "/v1/auth/email/request", payload: { email: "a@example.com" } });
     expect(r.statusCode).toBe(502);
     expect(r.json().error).toBe("email_failed");
+    // Nothing went out, so nothing counts and there's no 30-second wait: the next try is sent.
+    expect(await mailDb.query("SELECT kind FROM email_code_events")).toEqual([]);
+    const again = await mailApp.inject({ method: "POST", url: "/v1/auth/email/request", payload: { email: "a@example.com" } });
+    expect(again.statusCode).toBe(502);
+    await mailApp.close();
+    await mailDb.close();
+  });
+
+  it("past the global mail limit, counts no request against it, so probing an address can't show it has an account", async () => {
+    const mailDb = pgliteDb(new PGlite());
+    await migrate(mailDb);
+    const sentTo: string[] = [];
+    const mailApp = await buildApp({ db: mailDb, config: { ...config, devOtp: false }, matrix: fakeMatrix, mailer: { async send(to) { sentTo.push(to); } } });
+    await mailDb.query("INSERT INTO email_code_events (email, kind) SELECT 'filler' || g || '@example.com', 'sent' FROM generate_series(1, 300) g");
+    await mailDb.query("INSERT INTO users (email) VALUES ('member@example.com')");
+    const global = async () =>
+      (await mailDb.query<{ n: number }>("SELECT count(*)::int AS n FROM email_code_events WHERE kind = 'sent'"))[0].n;
+    for (const email of ["member@example.com", "stranger@example.com"]) {
+      const r = await mailApp.inject({ method: "POST", url: "/v1/auth/email/request", payload: { email }, remoteAddress: `10.3.0.${++ipCounter % 250}` });
+      expect(r.json()).toEqual({ sent: true });
+      expect(await global()).toBe(300);
+    }
+    await new Promise((r) => setTimeout(r, 20));
+    // The member still gets the code; the made-up address doesn't.
+    expect(sentTo).toEqual(["member@example.com"]);
+    const kinds = await mailDb.query<{ email: string; kind: string }>("SELECT email, kind FROM email_code_events WHERE email NOT LIKE 'filler%' ORDER BY email");
+    expect(kinds).toEqual([
+      { email: "member@example.com", kind: "suppressed" },
+      { email: "stranger@example.com", kind: "suppressed" },
+    ]);
     await mailApp.close();
     await mailDb.close();
   });

@@ -74,3 +74,37 @@ jobs:
           set -a; . ./.env; set +a
           envsubst < homeserver.yaml.template > /tmp/homeserver.yaml
           python3 -c "import yaml; c=yaml.safe_load(open('/tmp/homeserver.yaml')); assert c['server_name']=='example.com'; print('homeserver ok')"
+
+      # Requests through the kit's Caddyfile, with stand-ins for the API and Synapse that say which
+      # one answered: the refusals must win over the proxies (Caddy runs handle blocks before a
+      # bare respond, so a refusal that isn't a handle block never runs).
+      - name: Kit Caddyfile routes
+        working-directory: deploy
+        run: |
+          docker network create kit
+          docker run -d --name api --network kit caddy:2-alpine caddy respond --listen :8080 --body api
+          docker run -d --name synapse --network kit caddy:2-alpine caddy respond --listen :8008 --body synapse
+          docker run -d --name caddy --network kit -p 8443:443 -e DOMAIN=localhost \
+            -v "$PWD/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2-alpine
+          for i in $(seq 30); do curl -sk -o /dev/null --resolve api.localhost:8443:127.0.0.1 https://api.localhost:8443/health && break; sleep 1; done
+          fail=0
+          check() { # method path expected-status expected-body
+            out=$(curl -sk -X "$1" -w ' %{http_code}' --resolve api.localhost:8443:127.0.0.1 "https://api.localhost:8443$2")
+            if [ "${out##* }" != "$3" ] || { [ -n "$4" ] && [ "${out% *}" != "$4" ]; }; then echo "FAIL $1 $2: got '$out', want $3 $4"; fail=1; else echo "ok   $1 $2 -> $out"; fi
+          }
+          check POST /_matrix/client/v3/pushers/set 403
+          check POST /_matrix/client/v3/pushers/set/ 403
+          check POST /_matrix/client/r0/pushers/set 403
+          check POST /_matrix/client/api/v1/pushers/set 403
+          check POST /_matrix/client/unstable/org.example/pushers/set 403
+          check POST /_matrix/client/v3/account/3pid/bind 403
+          check POST /_matrix/client/v3/account/3pid/unbind/ 403
+          check POST /_matrix/client/r0/account/3pid/delete 403
+          check GET /internal/may-invite 404
+          check GET /_matrix/client/versions 200 synapse
+          check GET /_matrix/client/v3/pushers 200 synapse
+          check GET /_matrix/media/v3/config 200 synapse
+          check GET /_synapse/admin/v1/users 200 api
+          check GET /_matrix/federation/v1/version 200 api
+          check GET /health 200 api
+          [ "$fail" = 0 ] || { docker logs caddy | tail -50; exit 1; }

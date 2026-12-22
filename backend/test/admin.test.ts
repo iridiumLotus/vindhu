@@ -2,7 +2,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { makeSession, readSession } from "../src/admin.js";
 import { buildApp } from "../src/app.js";
-import type { Config } from "../src/config.js";
+import { readDefaultGateway, type Config } from "../src/config.js";
 import { migrate, type Db } from "../src/db.js";
 import { matrixUserId, type MatrixAdmin } from "../src/matrix.js";
 
@@ -378,9 +378,35 @@ describe("moderating reports", () => {
     expect((await inject("POST", "/admin/login", { payload: "email=mod%40example.com", headers: { origin: "null" } })).statusCode).toBe(403);
   });
 
-  it("signs out", async () => {
+  it("signs out, but not for another site", async () => {
     const cookie = await signIn();
+    const other = await inject("POST", "/admin/logout", { cookie, payload: "", headers: { "sec-fetch-site": "cross-site" } });
+    expect(other.statusCode).toBe(403);
+    expect(other.headers["set-cookie"]).toBeUndefined();
     const out = await inject("POST", "/admin/logout", { cookie, payload: "" });
     expect(String(out.headers["set-cookie"])).toContain("Max-Age=0");
+  });
+
+  it("doesn't count Docker's gateway as the server's own network", async () => {
+    const gw = await buildApp({ db, config: { ...config, dockerGateway: "172.18.0.1" }, matrix, mailer });
+    const from = (remoteAddress: string) => gw.inject({ method: "GET", url: "/admin", remoteAddress, headers: { host: "api.vindhu.test" } });
+    // Docker hands IPv6 visitors' connections to Caddy from its gateway, and Caddy passes that on.
+    expect((await from("172.18.0.1")).statusCode).toBe(404);
+    expect((await from("::ffff:172.18.0.1")).statusCode).toBe(404);
+    // Other addresses on the server's own network still are.
+    expect((await from("172.18.0.5")).statusCode).toBe(200);
+    expect((await from("192.168.1.20")).statusCode).toBe(200);
+    await gw.close();
+  });
+
+  it("reads the default gateway from /proc/net/route", () => {
+    const routes = [
+      "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT",
+      "eth0\t00000000\t010012AC\t0003\t0\t0\t0\t00000000\t0\t0\t0",
+      "eth0\t000012AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0",
+    ].join("\n");
+    expect(readDefaultGateway(routes)).toBe("172.18.0.1");
+    expect(readDefaultGateway(routes.split("\n").filter((l) => !l.includes("010012AC")).join("\n"))).toBeNull();
+    expect(readDefaultGateway(null)).toBeNull();
   });
 });

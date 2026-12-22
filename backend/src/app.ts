@@ -202,7 +202,17 @@ export async function buildApp(deps: AppDeps) {
   const mailer = deps.mailer ?? new LogMailer();
   // Only proxies on our own network (Caddy, a Cloudflare tunnel) are trusted. The client's address
   // is the last one they add, so X-Forwarded-For values a client writes itself can't dodge IP limits.
-  const app = Fastify({ logger: deps.logger ?? false, trustProxy: "loopback, linklocal, uniquelocal" });
+  const app = Fastify({
+    // Request logs leave out query strings: waitlist links carry a token there.
+    logger: deps.logger
+      ? {
+          serializers: {
+            req: (req) => ({ method: req.method, url: req.url.split("?")[0], host: req.host, remoteAddress: req.ip, remotePort: req.socket?.remotePort }),
+          },
+        }
+      : false,
+    trustProxy: "loopback, linklocal, uniquelocal",
+  });
 
   await app.register(cors, { origin: false });
   await app.register(jwt, { secret: config.jwtSecret, sign: { expiresIn: "30d" } });
@@ -530,10 +540,16 @@ export async function buildApp(deps: AppDeps) {
       if (issued.length === 0) return refuse(reply, email, "too_many_requests", 30);
       // Recorded only once this request has won the upsert, so a request that lost the race (and
       // sent nothing) doesn't count against the address's hourly limit or the global mail limit.
-      // Addresses past the limit count against their own limits like everyone else's (so the
-      // limits don't give them away either), but not against the mail limit: nothing was sent.
+      // Past the mail limit every request counts against its own address's limits (so the limits
+      // don't tell anyone which addresses have accounts) and none against the mail limit: if
+      // emails to existing accounts still counted, the limit would stay full for longer after
+      // probing an address that has one, and a later probe could tell.
+      let event: { kind: string; at: string } | undefined;
       if (!isTest) {
-        await db.query("INSERT INTO email_code_events (email, kind) VALUES ($1, $2)", [email, deliver ? "sent" : "suppressed"]);
+        [event] = await db.query<{ kind: string; at: string }>(
+          "INSERT INTO email_code_events (email, kind) VALUES ($1, $2) RETURNING kind, at::text AS at",
+          [email, overCap ? "suppressed" : "sent"],
+        );
       }
       if (isTest) return { sent: true, devCode: code };
       if (isReview) return { sent: true }; // the reviewer already has the code from the store listing
@@ -551,6 +567,12 @@ export async function buildApp(deps: AppDeps) {
         await mailer.send(email, message.subject, message.text, message.html);
       } catch (e) {
         app.log.error({ err: e }, "sending sign-in email failed");
+        // Nothing went out: the request doesn't count against the limits or start the 30-second
+        // wait, so the person can try again at once. (The new code replaced the old one, though.)
+        if (event) {
+          await db.query("DELETE FROM email_code_events WHERE email = $1 AND kind = $2 AND at = $3::timestamptz", [email, event.kind, event.at]);
+        }
+        await db.query("UPDATE email_codes SET expires_at = now() - interval '1 second' WHERE email = $1", [email]);
         return reply.code(502).send({ error: "email_failed" });
       }
       return { sent: true };

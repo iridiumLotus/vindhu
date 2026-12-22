@@ -208,6 +208,47 @@ describe("waitlist sign-up", () => {
     expect(res.body).toContain("isn't valid");
   });
 
+  it("doesn't accept an unconfirmed link after 7 days, even before the next sign-up tidies up", async () => {
+    await signUpForm("email=late%40example.com&android=on");
+    const link = lastLink();
+    await db.query("UPDATE waitlist SET created_at = now() - interval '8 days'");
+    expect((await app.inject({ method: "GET", url: link })).statusCode).toBe(404);
+    expect((await app.inject({ method: "POST", url: link })).statusCode).toBe(404);
+    expect((await waitlistCounts(db)).people).toBe(0);
+  });
+
+  it("emails once when the same address is submitted twice at the same time", async () => {
+    // Both requests read the sign-up (not emailed yet) before either marks it as emailed.
+    let waiting = 0;
+    let release!: () => void;
+    const bothRead = new Promise<void>((resolve) => (release = resolve));
+    const racingDb: Db = {
+      ...db,
+      async query(sql, params) {
+        const rows = await db.query(sql, params);
+        if (sql.includes("INSERT INTO waitlist")) {
+          if (++waiting === 2) release();
+          await bothRead;
+        }
+        return rows as never;
+      },
+    };
+    const racingApp = await buildApp({ db: racingDb, config, matrix: noMatrix, mailer });
+    const submit = (n: number) =>
+      racingApp.inject({
+        method: "POST",
+        url: "/notify",
+        remoteAddress: `10.9.0.${n}`,
+        headers: { ...BROWSER, "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
+        payload: "email=twice%40example.com&android=on",
+      });
+    const both = await Promise.all([submit(1), submit(2)]);
+    expect(both.map((r) => r.json())).toEqual([{ ok: true }, { ok: true }]);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(sent.filter((m) => m.to === "twice@example.com")).toHaveLength(1);
+    await racingApp.close();
+  });
+
   it("rejects forged and swapped links", async () => {
     await signUpForm("email=c%40example.com&android=on");
     const link = lastLink();

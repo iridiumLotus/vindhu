@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+
 export interface Config {
   port: number;
   databaseUrl: string;
@@ -60,6 +62,33 @@ export interface Config {
   adminPublic?: boolean;
   /** Dashboard link in report emails. Defaults to the API's public URL + /admin. */
   adminUrl?: string | null;
+  /**
+   * This container's default gateway (Docker's bridge address), read from /proc/net/route. Docker
+   * hands some visitors' connections to Caddy from this address (IPv6 visitors to an IPv4-only
+   * network, for one), so it never counts as the server's own network. Null when unknown.
+   */
+  dockerGateway?: string | null;
+}
+
+/** The IPv4 default gateway from /proc/net/route (Linux), or null. */
+export function readDefaultGateway(routes: string | null = readFileOrNull("/proc/net/route")): string | null {
+  for (const line of (routes ?? "").split("\n").slice(1)) {
+    const [, destination, gateway] = line.trim().split(/\s+/);
+    if (destination !== "00000000" || !gateway || !/^[0-9A-Fa-f]{8}$/.test(gateway)) continue;
+    // Little-endian hex: 0100A8C0 is 192.168.0.1.
+    const n = parseInt(gateway, 16);
+    if (n === 0) continue;
+    return [n & 255, (n >>> 8) & 255, (n >>> 16) & 255, n >>> 24].join(".");
+  }
+  return null;
+}
+
+function readFileOrNull(path: string): string | null {
+  try {
+    return readFileSync(path, "utf8");
+  } catch {
+    return null;
+  }
 }
 
 function required(name: string, fallback?: string): string {
@@ -98,5 +127,6 @@ export function loadConfig(): Config {
     adminEmails: (process.env.ADMIN_EMAILS ?? "").split(",").map((e) => e.trim().toLowerCase()).filter(Boolean),
     adminPublic: process.env.ADMIN_PUBLIC === "true",
     adminUrl: process.env.ADMIN_URL || null,
+    dockerGateway: readDefaultGateway(),
   };
 }

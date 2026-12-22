@@ -120,7 +120,8 @@ class VindhuMatchGate:
             return Codes.FORBIDDEN
         # Exactly one invite: a chat is always opened with the match in it (the invite itself goes
         # through user_may_invite). Rooms with nobody else in them would only pile up.
-        if room_config.get("invite_3pid") or len(room_config.get("invite") or []) != 1:
+        invites = room_config.get("invite") or []
+        if room_config.get("invite_3pid") or len(invites) != 1 or invites[0] == user_id:
             return Codes.FORBIDDEN
         if (room_config.get("creation_content") or {}).get("type"):
             return Codes.FORBIDDEN  # spaces and other special room types

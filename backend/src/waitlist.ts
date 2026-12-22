@@ -101,6 +101,9 @@ export function registerWaitlist(app: FastifyInstance, deps: { db: Db; config: C
     return given.length === want.length && timingSafeEqual(given, want) ? parsed.data.id : null;
   }
 
+  /** Unconfirmed sign-ups expire after 7 days even before the next sign-up deletes them. */
+  const STILL_VALID = "(confirmed_at IS NOT NULL OR created_at >= now() - interval '7 days')";
+
   const invalidLink = (reply: FastifyReply) =>
     htmlPage(
       reply,
@@ -172,9 +175,16 @@ export function registerWaitlist(app: FastifyInstance, deps: { db: Db; config: C
       app.log.warn("waitlist confirmation skipped: hourly mail limit reached");
       return done();
     }
-    // Marked as sent first, so a quick second submit doesn't email twice; undone if sending fails,
-    // so the person can try again at once.
-    await db.query("UPDATE waitlist SET confirm_sent_at = now() WHERE id = $1", [row.id]);
+    // Marked as sent first, in one statement with the wait, so two submits at once can't both
+    // email; undone if sending fails, so the person can try again at once.
+    const claimed = await db.query(
+      `UPDATE waitlist SET confirm_sent_at = now()
+       WHERE id = $1 AND confirmed_at IS NULL
+         AND (confirm_sent_at IS NULL OR confirm_sent_at <= now() - interval '${RESEND_AFTER_MINUTES} minutes')
+       RETURNING 1`,
+      [row.id],
+    );
+    if (claimed.length === 0) return done();
     const platforms = PLATFORMS.filter((p) => row[p]);
     const message = waitlistConfirmEmail(platforms, waitlistUrl(config, "confirm", row.id));
     mailer.send(email, message.subject, message.text, message.html).catch(async (e) => {
@@ -189,7 +199,7 @@ export function registerWaitlist(app: FastifyInstance, deps: { db: Db; config: C
   app.get("/notify/confirm", async (req, reply) => {
     const id = validLink(req.query, "confirm");
     if (!id) return invalidLink(reply);
-    const [row] = await db.query<{ android: boolean; ios: boolean }>("SELECT android, ios FROM waitlist WHERE id = $1", [id]);
+    const [row] = await db.query<{ android: boolean; ios: boolean }>(`SELECT android, ios FROM waitlist WHERE id = $1 AND ${STILL_VALID}`, [id]);
     if (!row) return invalidLink(reply);
     const action = escapeHtml(waitlistUrl(config, "confirm", id).replace(config.siteUrl, ""));
     return htmlPage(
@@ -206,7 +216,7 @@ export function registerWaitlist(app: FastifyInstance, deps: { db: Db; config: C
     const id = validLink(req.query, "confirm");
     if (!id) return invalidLink(reply);
     const [row] = await db.query<{ android: boolean; ios: boolean }>(
-      "UPDATE waitlist SET confirmed_at = COALESCE(confirmed_at, now()) WHERE id = $1 RETURNING android, ios",
+      `UPDATE waitlist SET confirmed_at = COALESCE(confirmed_at, now()) WHERE id = $1 AND ${STILL_VALID} RETURNING android, ios`,
       [id],
     );
     if (!row) return invalidLink(reply);

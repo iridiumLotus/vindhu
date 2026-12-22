@@ -56,16 +56,24 @@ api.{$DOMAIN} {
 	encode gzip
 	import security_headers
 
+	# The refusals below are handle blocks above the proxies, so they run first: Caddy runs every
+	# handle block before a bare respond, which would never be reached here.
+
 	# Only the Synapse match gate may call these, from inside the Docker network.
 	@internal path /internal/*
-	respond @internal 404
+	handle @internal {
+		respond 404
+	}
 
 	# Push gateways would make Synapse call addresses that users choose (the apps don't use push).
-	@pushers path_regexp ^/_matrix/client/[^/]+/pushers/set/?$
-	respond @pushers 403
+	# ".+" and not one segment: Synapse also serves this under the old /_matrix/client/api/v1/.
+	@pushers path_regexp ^/_matrix/client/.+/pushers/set/?$
+	handle @pushers {
+		respond 403
+	}
 
 	# Identity-server bind, unbind and 3pid delete make Synapse POST to an "id_server" the user
-	# chooses (the apps don't use them). A handle block above the proxies, so the refusal runs first.
+	# chooses (the apps don't use them).
 	@threepid path_regexp ^/_matrix/client/.+/account/3pid/(bind|unbind|delete)/?$
 	handle @threepid {
 		respond 403
