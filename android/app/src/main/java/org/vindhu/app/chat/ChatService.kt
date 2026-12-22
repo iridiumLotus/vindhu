@@ -909,6 +909,7 @@ class MatrixChatService(
     }
 
     override suspend fun retrySend(match: Match, messageId: String) {
+        if (match.id in keyChangedIds.value) throw KeyChangedException()
         val id = failedSends.remove(messageId) ?: return
         val c = existingClient() ?: return
         runCatching { c.enableAllSendQueues(true) }

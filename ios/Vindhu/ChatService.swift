@@ -834,6 +834,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
     }
 
     func retrySend(_ messageId: String, in match: Match) async throws {
+        try checkKeyNotChanged(match)
         let (collector, timeline, c) = clientLock.withLockUnchecked { (collectors[match.id], timelines[match.id], client) }
         guard let itemId = collector?.failedItem(messageId), let timeline else { return }
         if let c { await c.enableAllSendQueues(enable: true) }
