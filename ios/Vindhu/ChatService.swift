@@ -234,6 +234,13 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
     // MARK: Chat backup state
     let backup = BackupCenter()
     private static let recoveryKeyName = "matrix_recovery_key"
+    /// The chat account the recovery key belongs to (missing for keys saved before this was recorded).
+    private static let recoveryKeyOwnerName = "matrix_recovery_key_owner"
+
+    private static func saveRecoveryKey(_ key: String?, owner: String?) {
+        Keychain.set(recoveryKeyName, key)
+        Keychain.set(recoveryKeyOwnerName, key == nil ? nil : owner)
+    }
 
     func recoveryKey() async -> String? { Keychain.get(Self.recoveryKeyName) }
 
@@ -403,10 +410,11 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
     /// API response or stored session could send the chat password and keys somewhere else.
     private func checkHomeserver(_ url: String) throws {
         guard let hs = URLComponents(string: url), let host = hs.host,
-              let apiHost = URLComponents(url: api.baseURL, resolvingAgainstBaseURL: false)?.host,
-              host == apiHost
+              let apiURL = URLComponents(url: api.baseURL, resolvingAgainstBaseURL: false),
+              host == apiURL.host
         else { throw ChatSetupError.wrongServer }
-        var ok = hs.scheme == "https"
+        // Same port as the API too (no port means 443).
+        var ok = hs.scheme == "https" && (hs.port ?? 443) == (apiURL.port ?? 443)
         #if DEBUG
         if hs.scheme == "http" && (host == "localhost" || host == "10.0.2.2") { ok = true }
         #endif
@@ -575,7 +583,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         do {
             let key = try await enc.enableRecovery(waitForBackupsToUpload: false, key: nil,
                                                    progressListener: IgnoreRecoveryProgress())
-            Keychain.set(Self.recoveryKeyName, key)
+            Self.saveRecoveryKey(key, owner: Self.savedSession()?.userId)
             backup.offerToSave(key)
             backup.set(.on)
         } catch {
@@ -593,7 +601,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
             if NetworkMonitor.shared.isOnline { throw WrongRecoveryKeyError() }
             throw error
         }
-        Keychain.set(Self.recoveryKeyName, key)
+        Self.saveRecoveryKey(key, owner: try? c.userId())
         backup.set(.on)
     }
 
@@ -644,11 +652,13 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         // Only rooms the match invited us to are joined: never join a room by its ID alone.
         for _ in 0..<60 {
             if let room = try c.getRoom(roomId: roomId) {
+                var joinedNow = false
                 switch room.membership() {
                 case .invited:
                     let inviter = try await room.inviter()
                     guard inviter?.userId == match.matrixUserId else { throw ChatRoomError.untrusted }
                     try await room.join()
+                    joinedNow = true
                     // The join shows up with the next sync.
                     for _ in 0..<20 where room.membership() != .joined {
                         try await Task.sleep(for: .milliseconds(500))
@@ -658,7 +668,14 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
                 default:
                     break
                 }
-                try await checkRoom(room, match: match, fromServer: membersFromServer)
+                do {
+                    try await checkRoom(room, match: match, fromServer: membersFromServer)
+                } catch ChatRoomError.untrusted {
+                    // Joined just now and it isn't a proper chat (not encrypted, or someone else in it):
+                    // don't stay in it.
+                    if joinedNow { try? await room.leave() }
+                    throw ChatRoomError.untrusted
+                }
                 return room
             }
             try await Task.sleep(for: .milliseconds(500))
@@ -898,9 +915,16 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
             rateLimitedUntil = .distantPast
             signedInMatrixUser = matrixUserId
         }
-        guard let saved = Self.savedSession(), saved.userId != matrixUserId else { return }
+        // The recovery key outlives the session (moving chats keeps it), so it's checked on its own:
+        // after a move that didn't finish, it can be the only thing left of the last account.
+        let owner = Keychain.get(Self.recoveryKeyOwnerName)
+        let savedUser = Self.savedSession()?.userId
+        if Keychain.get(Self.recoveryKeyName) != nil, owner != matrixUserId,
+           owner != nil || savedUser != matrixUserId {
+            Self.saveRecoveryKey(nil, owner: nil)
+        }
+        guard let savedUser, savedUser != matrixUserId else { return }
         await signOut()
-        Keychain.set(Self.recoveryKeyName, nil)
     }
 
     /// Matrix client-server API: log out a stored session without starting the SDK.
@@ -1142,9 +1166,19 @@ private final class TimelineCollector: TimelineListener, @unchecked Sendable {
         }
     }
 
+    /// Whether a media source is an encrypted file. Unencrypted media in a chat could only come from
+    /// a modified app (and the server could read it), so it isn't shown.
+    private static func isEncryptedMedia(_ json: String) -> Bool {
+        guard let object = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] else { return false }
+        return object["file"] != nil
+    }
+
     private static func message(from item: TimelineItem, allowedSenders: Set<String>) -> ChatMessage? {
         guard let event = item.asEvent(), case .msgLike(let content) = event.content else { return nil }
         guard allowedSenders.contains(event.sender) else { return nil }
+        // A message that wasn't encrypted could have been written by the server (or a modified app),
+        // and would look like a real one: it isn't shown. Local echoes have no shield.
+        if case .red(let code) = event.lazyProvider.getShields(strict: false), code == .sentInClear { return nil }
         let id = item.uniqueId().id
         let date = Date(timeIntervalSince1970: TimeInterval(event.timestamp) / 1000)
         switch content.kind {
@@ -1164,9 +1198,12 @@ private final class TimelineCollector: TimelineListener, @unchecked Sendable {
             }
             var photo: ChatPhoto?
             if case .image(let image) = message.msgType {
+                let source = image.source.toJson()
+                guard isEncryptedMedia(source) else { return nil }
+                let thumbnail = image.info?.thumbnailSource?.toJson()
                 photo = ChatPhoto(
-                    source: image.source.toJson(),
-                    thumbnail: image.info?.thumbnailSource?.toJson(),
+                    source: source,
+                    thumbnail: thumbnail.flatMap { isEncryptedMedia($0) ? $0 : nil },
                     width: Int(image.info?.width ?? 0),
                     height: Int(image.info?.height ?? 0)
                 )

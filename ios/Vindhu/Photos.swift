@@ -27,6 +27,15 @@ func preparePhoto(_ data: Data) async throws -> PreparedPhoto {
     }.value
 }
 
+/// A received photo, decoded at most `displayMaxPx` on its longest side: a photo from a modified
+/// app could be huge, and decoding it whole could run the phone out of memory.
+func displayImage(_ data: Data) -> UIImage? {
+    guard let image = downscaled(data, maxPx: displayMaxPx) else { return nil }
+    return UIImage(cgImage: image)
+}
+
+private let displayMaxPx = 2048
+
 /// Decodes straight to the target size (never the whole camera image), turned upright.
 private func downscaled(_ data: Data, maxPx: Int) -> CGImage? {
     guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }

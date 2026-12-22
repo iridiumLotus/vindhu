@@ -4,7 +4,9 @@ import android.content.Context
 import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -14,6 +16,8 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.vindhu.app.BuildConfig
 import org.vindhu.app.data.ApiException
 import org.matrix.rustcomponents.sdk.QueueWedgeError
+import org.matrix.rustcomponents.sdk.ShieldState
+import uniffi.matrix_sdk_ui.TimelineEventShieldStateCode
 import uniffi.matrix_sdk_crypto.CollectStrategy
 import java.security.SecureRandom
 import kotlinx.coroutines.channels.awaitClose
@@ -489,9 +493,10 @@ class MatrixChatService(
      */
     private fun checkHomeserver(url: String) {
         val hs = url.toHttpUrlOrNull()
-        val apiHost = BuildConfig.API_URL.toHttpUrlOrNull()?.host
-        val ok = hs != null && apiHost != null && hs.host == apiHost &&
-            (hs.scheme == "https" || (BuildConfig.DEBUG && hs.host in setOf("10.0.2.2", "localhost")))
+        val api = BuildConfig.API_URL.toHttpUrlOrNull()
+        // Same host and port as the API (port: implied 443 counts), over HTTPS.
+        val ok = hs != null && api != null && hs.host == api.host &&
+            ((hs.scheme == "https" && hs.port == api.port) || (BuildConfig.DEBUG && hs.host in setOf("10.0.2.2", "localhost")))
         if (!ok) throw WrongChatServerException()
     }
 
@@ -630,7 +635,7 @@ class MatrixChatService(
                     override fun onUpdate(status: EnableRecoveryProgress) = Unit
                 },
             )
-            store.setRecoveryKey(key)
+            store.setRecoveryKey(key, store.matrixSession()?.userId)
             keyToSave.value = key
             backupState.value = BackupStatus.On
         } catch (e: Exception) {
@@ -640,12 +645,13 @@ class MatrixChatService(
 
     override suspend fun restoreBackup(recoveryKey: String) {
         val key = recoveryKey.trim()
+        val c = client()
         try {
-            client().encryption().recover(key)
+            c.encryption().recover(key)
         } catch (e: Exception) {
             throw WrongRecoveryKeyException()
         }
-        store.setRecoveryKey(key)
+        store.setRecoveryKey(key, c.userId())
         backupState.value = BackupStatus.On
     }
 
@@ -659,7 +665,7 @@ class MatrixChatService(
             val session = (handle.authType() as? CrossSigningResetAuthType.Uiaa)?.info?.session ?: ""
             handle.reset(AuthData.Password(AuthDataPasswordDetails(c.userId(), password, session)))
         }
-        store.setRecoveryKey(null)
+        store.setRecoveryKey(null, null)
         createBackup(enc)
     }
 
@@ -696,17 +702,26 @@ class MatrixChatService(
         repeat(60) {
             val room = c.getRoom(roomId)
             if (room != null) {
+                var joinedNow = false
                 when (room.membership()) {
                     Membership.INVITED -> {
                         if (room.inviter()?.userId != match.matrixUserId) throw UntrustedChatException()
                         room.join()
+                        joinedNow = true
                         // The join shows up with the next sync.
                         repeat(20) { if (room.membership() != Membership.JOINED) delay(500) }
                     }
                     Membership.LEFT, Membership.BANNED -> throw ChatEndedException()
                     else -> Unit
                 }
-                checkRoom(room, match, membersFromServer)
+                try {
+                    checkRoom(room, match, membersFromServer)
+                } catch (e: UntrustedChatException) {
+                    // Joined just now and it isn't a proper chat (not encrypted, or someone else in it):
+                    // don't stay in it.
+                    if (joinedNow) runCatching { room.leave() }
+                    throw e
+                }
                 return room
             }
             delay(500)
@@ -939,11 +954,14 @@ class MatrixChatService(
             rateLimitedUntil = 0L
             signedInMatrixUser = matrixUserId
         }
-        val saved = store.matrixSession() ?: return
-        if (saved.userId != matrixUserId) {
-            signOut()
-            store.setRecoveryKey(null)
+        // The recovery key outlives the session (moving chats keeps it), so it's checked on its own:
+        // after a move that didn't finish, it can be the only thing left of the last account.
+        val owner = store.recoveryKeyOwner()
+        val saved = store.matrixSession()
+        if (store.recoveryKey() != null && owner != matrixUserId && (owner != null || saved?.userId != matrixUserId)) {
+            store.setRecoveryKey(null, null)
         }
+        if (saved != null && saved.userId != matrixUserId) signOut()
     }
 
     /** Matrix client-server API: log out a stored session without starting the SDK. */
@@ -1008,9 +1026,20 @@ private fun MutableList<TimelineItem>.apply(diff: TimelineDiff) {
     }
 }
 
+/**
+ * Whether a media source is an encrypted file. Unencrypted media in a chat could only come from
+ * a modified app (and the server could read it), so it isn't shown.
+ */
+private fun isEncryptedMedia(sourceJson: String): Boolean =
+    runCatching { Json.parseToJsonElement(sourceJson).jsonObject.containsKey("file") }.getOrDefault(false)
+
 private fun TimelineItem.toMessage(allowedSenders: Set<String>): ChatMessage? {
     val event = asEvent() ?: return null
     if (event.sender !in allowedSenders) return null
+    // A message that wasn't encrypted could have been written by the server (or a modified app),
+    // and would look like a real one: it isn't shown. Local echoes have no shield.
+    val shield = runCatching { event.lazyProvider.getShields(false) }.getOrNull()
+    if (shield is ShieldState.Red && shield.code == TimelineEventShieldStateCode.SENT_IN_CLEAR) return null
     val content = event.content as? TimelineItemContent.MsgLike ?: return null
     val id = uniqueId().id
     val ts = event.timestamp.toLong()
@@ -1020,9 +1049,11 @@ private fun TimelineItem.toMessage(allowedSenders: Set<String>): ChatMessage? {
             id = id,
             body = if (kind.content.msgType is MessageType.Image) "Photo" else kind.content.body,
             photo = (kind.content.msgType as? MessageType.Image)?.content?.let { img ->
+                val source = img.source.toJson()
+                if (!isEncryptedMedia(source)) return null
                 ChatPhoto(
-                    source = img.source.toJson(),
-                    thumbnail = img.info?.thumbnailSource?.toJson(),
+                    source = source,
+                    thumbnail = img.info?.thumbnailSource?.toJson()?.takeIf(::isEncryptedMedia),
                     width = img.info?.width?.toInt() ?: 0,
                     height = img.info?.height?.toInt() ?: 0,
                 )

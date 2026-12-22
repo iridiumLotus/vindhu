@@ -97,7 +97,7 @@ private fun copyKey(context: Context, key: String) {
 }
 
 /** Dialogs get their own window, so they need FLAG_SECURE separately from the screen. */
-private val SecureDialog = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn)
+internal val SecureDialog = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn)
 
 /** Shown over every screen: offer to save a new recovery key, or ask for it on a new phone. */
 @Composable

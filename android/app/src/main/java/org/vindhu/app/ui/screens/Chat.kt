@@ -812,6 +812,8 @@ private fun ReportDialog(
     val detailsRequired = reason == ReportReason.Other
     AlertDialog(
         onDismissRequest = onDismiss,
+        // It lists decrypted messages: no screenshots, like the chat itself.
+        properties = SecureDialog,
         title = { Text("Report") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {

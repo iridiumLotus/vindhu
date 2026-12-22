@@ -322,6 +322,8 @@ struct ChatView: View {
             )
             .presentationDetents([.medium, .large])
             .interactiveDismissDisabled(reportBusy)
+            // It lists decrypted messages: covered in the app switcher, like the chat itself.
+            .hiddenWhenInactive()
         }
     }
 
@@ -658,7 +660,7 @@ private struct ChatPhotoImage: View {
         .task(id: key) {
             if let cached = PhotoMemory.get(key) { image = cached; return }
             guard let data = try? await model.chat.photoData(photo, thumbnail: thumbnail),
-                  let decoded = await Task.detached(operation: { UIImage(data: data)?.preparingForDisplay() }).value
+                  let decoded = await Task.detached(operation: { displayImage(data) }).value
             else { failed = true; return }
             PhotoMemory.set(key, decoded)
             image = decoded

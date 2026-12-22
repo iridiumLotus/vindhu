@@ -64,11 +64,18 @@ class SessionStore(private val context: Context) {
     suspend fun setMatrixDevicePassword(password: String?) = write(devicePasswordKey, password)
 
     private val recoveryKeyKey = stringPreferencesKey("matrix_recovery_key")
+    private val recoveryKeyOwnerKey = stringPreferencesKey("matrix_recovery_key_owner")
 
     /** The chat backup's recovery key, kept so this phone can show it and re-use it after moving chats. */
     suspend fun recoveryKey(): String? = read(recoveryKeyKey)
 
-    suspend fun setRecoveryKey(key: String?) = write(recoveryKeyKey, key)
+    /** The chat account the recovery key belongs to (null for keys saved before this was recorded). */
+    suspend fun recoveryKeyOwner(): String? = read(recoveryKeyOwnerKey)
+
+    suspend fun setRecoveryKey(key: String?, owner: String?) {
+        write(recoveryKeyKey, key)
+        write(recoveryKeyOwnerKey, key?.let { owner })
+    }
 
     /** Random passphrase for the Matrix SDK's encrypted SQLite store, created on first use. */
     suspend fun matrixStorePassphrase(): String {
