@@ -99,7 +99,7 @@ export function englishLetters(text: string): string {
 
 /** What stands in for rude text. Silly, never insulting: an innocent word can be caught too. */
 export const STAND_INS = {
-  name: ["Grumpy Coconut", "Confused Crab", "Dramatic Tuna", "Sulky Octopus"],
+  name: ["World's Politest Person", "Captain Good Manners", "Certified Teddy Bear Hugger", "Professional Cartoon Crier"],
   job: "Professional kitten cuddler",
   education: "School of Good Manners",
   about: ["I really love kittens.", "I cry at cartoons.", "Ask me about my sticker collection.", "I still sleep with a teddy bear."],
