@@ -31,7 +31,10 @@ struct ChatView: View {
     @State private var sharedNow = false
     @State private var myNameHidden = false
     @State private var nameShared = false
-    @State private var theyHaveChat = true
+    /// Nil until known: right after opening a first chat, this phone's own chat is still being set up.
+    @State private var theyHaveChat: Bool?
+    /// Their security key changed and the user hasn't checked with them yet: sending is held.
+    private var keyHold: Bool { model.chat.keyChanges.matchIds.contains(match.id) }
     @State private var confirmUnmatch = false
     @State private var confirmBlock = false
     /// The match as the server sees it now: the other person can share their name while this chat is open.
@@ -194,8 +197,8 @@ struct ChatView: View {
             // Hold the composer until the match has opened chat (their phone has no keys before that).
             while !Task.isCancelled {
                 theyHaveChat = await model.chat.matchHasChat(match)
-                if theyHaveChat { break }
-                try? await Task.sleep(for: .seconds(5))
+                if theyHaveChat == true { break }
+                try? await Task.sleep(for: .seconds(theyHaveChat == nil ? 1 : 5))
             }
         }
         .task { myNameHidden = (try? await model.repository.me())?.profile?.nameHidden == true }
@@ -365,8 +368,8 @@ struct ChatView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .surface(16)
         } else {
-        if messages.contains(where: \.identityChanged) { identityBanner }
-        if !theyHaveChat {
+        if keyHold || messages.contains(where: \.identityChanged) { identityBanner }
+        if theyHaveChat == false {
             Text("\(match.profile.displayName) hasn't opened their chats yet. You can send your first message once they do, so it's encrypted for their phone.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
@@ -381,7 +384,7 @@ struct ChatView: View {
                 }
                 .buttonStyle(.glass)
                 .buttonBorderShape(.circle)
-                .disabled(!theyHaveChat || preparingPhoto)
+                .disabled(theyHaveChat != true || keyHold || preparingPhoto)
                 .accessibilityLabel("Send a photo")
                 // Grows to about six lines, then scrolls.
                 TextField("Message", text: $draft, axis: .vertical)
@@ -397,7 +400,7 @@ struct ChatView: View {
                 .buttonStyle(.glassProminent)
                 .buttonBorderShape(.circle)
                 .tint(Palette.tint)
-                .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !theyHaveChat)
+                .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || theyHaveChat != true || keyHold)
                 .accessibilityLabel("Send")
             }
         }
@@ -504,7 +507,7 @@ struct ChatView: View {
 
     private func send() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, theyHaveChat, !ended else { return }
+        guard !text.isEmpty, theyHaveChat == true, !keyHold, !ended else { return }
         draft = ""
         Task {
             do {
@@ -520,7 +523,7 @@ struct ChatView: View {
     }
 
     private func sendPhoto(_ item: PhotosPickerItem) {
-        guard theyHaveChat, !ended else { return }
+        guard theyHaveChat == true, !keyHold, !ended else { return }
         preparingPhoto = true
         Task {
             let prepared: PreparedPhoto

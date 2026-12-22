@@ -20,6 +20,7 @@ import org.matrix.rustcomponents.sdk.ShieldState
 import uniffi.matrix_sdk_ui.TimelineEventShieldStateCode
 import uniffi.matrix_sdk_crypto.CollectStrategy
 import java.security.SecureRandom
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -37,6 +38,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import org.matrix.rustcomponents.sdk.ClientException
 import org.matrix.rustcomponents.sdk.EventOrTransactionId
 import org.matrix.rustcomponents.sdk.SendQueueRoomErrorListener
@@ -44,6 +46,9 @@ import org.matrix.rustcomponents.sdk.SendTarget
 import org.matrix.rustcomponents.sdk.SyncServiceState
 import org.matrix.rustcomponents.sdk.SyncServiceStateObserver
 import org.matrix.rustcomponents.sdk.TaskHandle
+import org.matrix.rustcomponents.sdk.IdentityStatusChange
+import org.matrix.rustcomponents.sdk.IdentityStatusChangeListener
+import uniffi.matrix_sdk_crypto.IdentityState
 import org.vindhu.app.data.FriendlyException
 import java.util.concurrent.atomic.AtomicBoolean
 import org.vindhu.app.data.ApiClient
@@ -106,6 +111,11 @@ interface ChatService {
     suspend fun retrySend(match: Match, messageId: String)
     /** Accept the match's new security key (after checking with them) and resend held messages. */
     suspend fun trustNewIdentity(match: Match)
+    /**
+     * Matches whose security key changed since this phone last accepted it (verified or not), by
+     * match id. Their chat holds sending until the user checks with them ([trustNewIdentity]).
+     */
+    val keyChanged: StateFlow<Set<String>>
     /** Take over the chat account from a previous phone. Needs a fresh sign-in. */
     suspend fun moveChatsToThisPhone()
     suspend fun signOut()
@@ -126,8 +136,9 @@ interface ChatService {
     /**
      * Whether the match has opened chat at least once. Before that their phone has no keys, so a
      * message sent now could never be decrypted by them; the chat screen holds the composer.
+     * Null while it can't be told yet (chat is still being set up on this phone, or no connection).
      */
-    suspend fun matchHasChat(match: Match): Boolean
+    suspend fun matchHasChat(match: Match): Boolean?
 
     // ---- Emoji verification (see Verification.kt) ----
     val verification: StateFlow<VerificationState>
@@ -152,6 +163,7 @@ class ChatRateLimitedException : FriendlyException("Too many tries. Please wait 
 
 /** The chat was closed: they unmatched or blocked, and the server removed the room. */
 class ChatEndedException : FriendlyException("This chat has ended.")
+class KeyChangedException : FriendlyException("Their security key changed. Check with them, then tap \"I checked\".")
 
 /** The room isn't a private, encrypted chat between just the two of you, so it isn't used. */
 class UntrustedChatException : FriendlyException("Something is wrong with this chat, so Vindhu won't use it. Please report it.")
@@ -204,6 +216,7 @@ class DemoChatService : ChatService {
     }
 
     override suspend fun trustNewIdentity(match: Match) = Unit
+    override val keyChanged: StateFlow<Set<String>> = MutableStateFlow(emptySet())
     override suspend fun moveChatsToThisPhone() = Unit
     override suspend fun signOut() = Unit
     override suspend fun matchHasChat(match: Match) = true
@@ -268,6 +281,8 @@ class MatrixChatService(
     private val roomIds = ConcurrentHashMap<String, String>()
     /** Messages held because the match's security key changed, by match id, resent by [trustNewIdentity]. */
     private val heldSends = ConcurrentHashMap<String, List<EventOrTransactionId>>()
+    private val keyChangedIds = MutableStateFlow<Set<String>>(emptySet())
+    override val keyChanged: StateFlow<Set<String>> = keyChangedIds
     /** Messages that failed to send, by message id, so they can be retried. */
     private val failedSends = ConcurrentHashMap<String, EventOrTransactionId>()
     private val http = OkHttpClient()
@@ -426,9 +441,9 @@ class MatrixChatService(
     }
 
     // A cross-signing identity is created the first time someone opens chat.
-    override suspend fun matchHasChat(match: Match): Boolean {
-        val c = existingClient() ?: return true
-        return runCatching { c.encryption().userIdentity(match.matrixUserId, true) != null }.getOrDefault(true)
+    override suspend fun matchHasChat(match: Match): Boolean? {
+        val c = existingClient() ?: return null
+        return runCatching { c.encryption().userIdentity(match.matrixUserId, true) != null }.getOrNull()
     }
 
     /** The chat client if chat is already set up on this phone; never asks the API for credentials. */
@@ -810,6 +825,30 @@ class MatrixChatService(
                 }
             }
         })
+        // The SDK pins the match's first security key. A different one later (a new phone without
+        // the recovery key, or someone else's) is a pin violation: the composer holds until the user
+        // checks with them. The first update gives the current state. Tried again if it can't start
+        // (it may need the member list, so a connection).
+        launch {
+            val listener = object : IdentityStatusChangeListener {
+                override fun call(identityStatusChange: List<IdentityStatusChange>) {
+                    val change = identityStatusChange.lastOrNull { it.userId == match.matrixUserId } ?: return
+                    val changed = change.changedTo == IdentityState.PIN_VIOLATION ||
+                        change.changedTo == IdentityState.VERIFICATION_VIOLATION
+                    keyChangedIds.update { if (changed) it + match.id else it - match.id }
+                }
+            }
+            var identityHandle: TaskHandle? = null
+            try {
+                while (identityHandle == null) {
+                    identityHandle = runCatching { room.subscribeToIdentityStatusChanges(listener) }.getOrNull()
+                    if (identityHandle == null) delay(5000)
+                }
+                awaitCancellation()
+            } finally {
+                identityHandle?.cancel()
+            }
+        }
         launch { runCatching { timeline.paginateBackwards(50u) } }
         awaitClose {
             handle.cancel()
@@ -824,6 +863,7 @@ class MatrixChatService(
      * is queued, not lost.
      */
     private suspend fun sendingTimeline(match: Match): Timeline {
+        if (match.id in keyChangedIds.value) throw KeyChangedException()
         val room = roomFor(match, membersFromServer = false)
         return timelines[match.id] ?: room.timeline().also { timelines[match.id] = it }
     }
@@ -882,6 +922,7 @@ class MatrixChatService(
             if (identity.wasPreviouslyVerified()) identity.withdrawVerification()
             identity.pin()
         }
+        keyChangedIds.update { it - match.id }
         // Same as retrySend: a send queue stopped by the held messages must run again.
         existingClient()?.let { runCatching { it.enableAllSendQueues(true) } }
         heldSends[match.id]?.forEach { id -> runCatching { timelines[match.id]?.retrySend(id, SendTarget.Event) } }
@@ -925,6 +966,7 @@ class MatrixChatService(
             timelines.clear()
             roomIds.clear()
             heldSends.clear()
+            keyChangedIds.value = emptySet()
             verifier = null
             verificationState.value = VerificationState.Idle
             backupState.value = BackupStatus.Off

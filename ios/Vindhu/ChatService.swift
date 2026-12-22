@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import Security
 import os
 import MatrixRustSDK
@@ -15,13 +16,17 @@ protocol ChatService: AnyObject {
     func retrySend(_ messageId: String, in match: Match) async throws
     /// Accept the match's new security key (after checking with them) and resend held messages.
     func trustNewIdentity(of match: Match) async throws
+    /// Matches whose security key changed since this phone last accepted it (verified or not).
+    /// Their chat holds sending until the user checks with them (`trustNewIdentity`).
+    var keyChanges: KeyChangeCenter { get }
     /// Take over the chat account from a previous phone. Needs a fresh sign-in.
     func moveChatsToThisPhone() async throws
     func signOut() async
 
     /// Whether the match has opened chat at least once. Before that their phone has no keys, so a
     /// message sent now could never be decrypted by them; the chat screen holds the composer.
-    func matchHasChat(_ match: Match) async -> Bool
+    /// Nil while it can't be told yet (chat is still being set up on this phone, or no connection).
+    func matchHasChat(_ match: Match) async -> Bool?
 
     // MARK: Emoji verification (see Verification.swift)
     var verification: VerificationCenter { get }
@@ -74,9 +79,22 @@ enum ChatSetupError: FriendlyError {
     }
 }
 
+/// Observable holder so the chat screen can follow security key changes.
+@Observable
+final class KeyChangeCenter {
+    private(set) var matchIds: Set<String> = []
+
+    /// Updates from any thread (SDK callbacks run off the main thread).
+    func set(_ ids: Set<String>) {
+        if Thread.isMainThread { matchIds = ids } else { DispatchQueue.main.async { self.matchIds = ids } }
+    }
+}
+
 enum ChatRoomError: FriendlyError {
     /// They unmatched or blocked, and the server removed the room.
     case ended
+    /// Their security key changed and the user hasn't checked with them yet.
+    case keyChanged
     /// The room isn't a private, encrypted chat between just the two of you, so it isn't used.
     case untrusted
     /// The room didn't show up in time.
@@ -87,6 +105,7 @@ enum ChatRoomError: FriendlyError {
         case .ended: "This chat has ended."
         case .untrusted: "Something is wrong with this chat, so Vindhu won't use it. Please report it."
         case .notReady: "This chat isn't ready yet. Try again in a moment."
+        case .keyChanged: "Their security key changed. Check with them, then tap \"I checked\"."
         }
     }
 }
@@ -139,9 +158,10 @@ final class DemoChatService: ChatService {
     }
 
     func trustNewIdentity(of match: Match) async throws {}
+    let keyChanges = KeyChangeCenter()
     func moveChatsToThisPhone() async throws {}
     func signOut() async {}
-    func matchHasChat(_ match: Match) async -> Bool { true }
+    func matchHasChat(_ match: Match) async -> Bool? { true }
 
     // Demo verification plays the whole flow locally so it can be shown and screenshotted.
     let verification = VerificationCenter()
@@ -191,6 +211,10 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
     private var timelines: [String: Timeline] = [:]
     private var listenerHandles: [String: TaskHandle] = [:]
     private var roomInfoHandles: [String: TaskHandle] = [:]
+    private var identityHandles: [String: TaskHandle] = [:]
+    /// See `keyChanges`; mirrored there for the UI.
+    private var keyChangedIds: Set<String> = []
+    let keyChanges = KeyChangeCenter()
     /// Per open chat: knows which failed or held messages can be retried.
     private var collectors: [String: TimelineCollector] = [:]
     /// Rooms created and recorded this session, by match id: the caller's `Match` may still say nil.
@@ -314,12 +338,12 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
     }
 
     /// A cross-signing identity is created the first time someone opens chat.
-    func matchHasChat(_ match: Match) async -> Bool {
-        guard let c = try? await getClient(provision: false) else { return true }
+    func matchHasChat(_ match: Match) async -> Bool? {
+        guard let c = try? await getClient(provision: false) else { return nil }
         do {
             return try await c.encryption().userIdentity(userId: match.matrixUserId, fallbackToServer: true) != nil
         } catch {
-            return true
+            return nil
         }
     }
 
@@ -769,7 +793,27 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
                     }
                     let roomInfoHandle = chatRoom.subscribeToRoomInfoUpdates(listener: watcher)
                     self.clientLock.withLockUnchecked { self.roomInfoHandles[match.id] = roomInfoHandle }
+                    // The SDK pins the match's first security key. A different one later (a new phone
+                    // without the recovery key, or someone else's) is a pin violation: the composer holds
+                    // until the user checks with them. The first update gives the current state.
+                    // Tried again below if it can't start (it may need the member list, so a connection).
+                    let userId = match.matrixUserId
+                    let identityWatcher = IdentityWatcher { [weak self] changes in
+                        guard let change = changes.last(where: { $0.userId == userId }) else { return }
+                        self?.markKeyChanged(match.id, change.changedTo == .pinViolation || change.changedTo == .verificationViolation)
+                    }
+                    var identityHandle = try? await chatRoom.subscribeToIdentityStatusChanges(listener: identityWatcher)
+                    if let handle = identityHandle {
+                        self.clientLock.withLockUnchecked { self.identityHandles[match.id] = handle }
+                    }
                     _ = try? await timeline.paginateBackwards(numEvents: 50)
+                    while identityHandle == nil {
+                        try await Task.sleep(for: .seconds(5))
+                        identityHandle = try? await chatRoom.subscribeToIdentityStatusChanges(listener: identityWatcher)
+                        if let handle = identityHandle {
+                            self.clientLock.withLockUnchecked { self.identityHandles[match.id] = handle }
+                        }
+                    }
                 } catch {
                     continuation.finish(throwing: error)
                 }
@@ -781,7 +825,8 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
                     self.timelines.removeValue(forKey: match.id)
                     self.collectors.removeValue(forKey: match.id)
                     return [self.listenerHandles.removeValue(forKey: match.id),
-                            self.roomInfoHandles.removeValue(forKey: match.id)]
+                            self.roomInfoHandles.removeValue(forKey: match.id),
+                            self.identityHandles.removeValue(forKey: match.id)]
                 }
                 handles.forEach { $0?.cancel() }
             }
@@ -807,7 +852,20 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         }
     }
 
+    private func markKeyChanged(_ matchId: String, _ changed: Bool) {
+        let ids = clientLock.withLockUnchecked { () -> Set<String> in
+            if changed { keyChangedIds.insert(matchId) } else { keyChangedIds.remove(matchId) }
+            return keyChangedIds
+        }
+        keyChanges.set(ids)
+    }
+
+    private func checkKeyNotChanged(_ match: Match) throws {
+        if clientLock.withLockUnchecked({ keyChangedIds.contains(match.id) }) { throw ChatRoomError.keyChanged }
+    }
+
     func send(_ text: String, to match: Match) async throws {
+        try checkKeyNotChanged(match)
         // Checked again on every send: the room may have changed since the chat was opened.
         // The member list kept by sync is used, so a message written offline is queued, not lost.
         let chatRoom = try await self.room(for: match, membersFromServer: false)
@@ -818,6 +876,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
     func sendPhoto(_ photo: PreparedPhoto, to match: Match) async throws {
         // Same checks as a text message. In an encrypted room the SDK encrypts the file and its
         // thumbnail before uploading, so the server only ever stores ciphertext.
+        try checkKeyNotChanged(match)
         let chatRoom = try await self.room(for: match, membersFromServer: false)
         let timeline = try await self.timeline(for: match, in: chatRoom)
         let info = ImageInfo(
@@ -853,6 +912,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
             if identity.wasPreviouslyVerified() { try await identity.withdrawVerification() }
             try await identity.pin()
         }
+        markKeyChanged(match.id, false)
         // Resend what the identity change held, including messages sent before this app launch.
         let (collector, timeline) = clientLock.withLockUnchecked { (collectors[match.id], timelines[match.id]) }
         guard let collector, let timeline else { return }
@@ -902,7 +962,9 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
             collectors.removeAll()
             timelines.removeAll()
             roomIds.removeAll()
+            keyChangedIds.removeAll()
         }
+        keyChanges.set([])
         paused = false
         verifier = nil
         verification.set(.idle)
@@ -1071,6 +1133,15 @@ private final class VerificationDelegate: SessionVerificationControllerDelegate,
         guard let owner else { return }
         owner.verification.set(.verified(name: owner.verifyingName))
     }
+}
+
+/// Passes security key status changes of a room's members to a closure.
+private final class IdentityWatcher: IdentityStatusChangeListener, @unchecked Sendable {
+    private let onChange: ([IdentityStatusChange]) -> Void
+
+    init(onChange: @escaping ([IdentityStatusChange]) -> Void) { self.onChange = onChange }
+
+    func call(identityStatusChange: [IdentityStatusChange]) { onChange(identityStatusChange) }
 }
 
 /// Passes room changes (membership, member counts) to a closure.

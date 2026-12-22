@@ -145,7 +145,10 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
             reload++
         }
     }
-    val identityChanged = messages.any { it.identityChanged }
+    val keyChanged by container.chat.keyChanged.collectAsState()
+    // Their key changed: either the SDK held a message, or this phone saw a key it hadn't accepted.
+    val keyHold = match.id in keyChanged
+    val identityChanged = keyHold || messages.any { it.identityChanged }
     val verifyState by container.chat.verification.collectAsState()
     var verified by remember { mutableStateOf(false) }
     val backupStatus by container.chat.backup.collectAsState()
@@ -159,12 +162,13 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
         }
     }
     // Hold the composer until the match has opened chat (their phone has no keys before that).
-    var theyHaveChat by remember(match.id) { mutableStateOf(true) }
+    // Null until that's known: right after opening a first chat, this phone's own chat is still being set up.
+    var theyHaveChat by remember(match.id) { mutableStateOf<Boolean?>(null) }
     LaunchedEffect(match.id) {
         while (true) {
             theyHaveChat = container.chat.matchHasChat(match)
-            if (theyHaveChat) break
-            delay(5000)
+            if (theyHaveChat == true) break
+            delay(if (theyHaveChat == null) 1000 else 5000)
         }
     }
     var confirmBlock by remember { mutableStateOf(false) }
@@ -357,7 +361,7 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
                 )
                 Spacer(Modifier.height(8.dp))
             }
-            if (!theyHaveChat) {
+            if (theyHaveChat == false) {
                 Panel(Modifier.fillMaxWidth()) {
                     Text(
                         "${match.profile.displayName} hasn't opened their chats yet. You can send your first message once they do, " +
@@ -373,7 +377,7 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
                 GlassIconButton(
                     Icons.Rounded.AddPhotoAlternate, "Send a photo",
                     onClick = {
-                        if (theyHaveChat && !ended && !preparingPhoto) {
+                        if (theyHaveChat == true && !keyHold && !ended && !preparingPhoto) {
                             pickPhoto.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                         }
                     },
@@ -387,7 +391,9 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
                     Icons.AutoMirrored.Rounded.Send, "Send",
                     onClick = {
                         val text = draft.trim()
-                        if (text.isNotEmpty() && theyHaveChat && !ended) {
+                        if (text.isNotEmpty() && theyHaveChat == null && !ended) {
+                            error = "This chat isn't ready yet. Check your connection and try again in a moment."
+                        } else if (text.isNotEmpty() && theyHaveChat == true && !keyHold && !ended) {
                             draft = ""
                             scope.launch {
                                 runCatching { container.chat.send(match, text) }.onFailure {
@@ -404,7 +410,7 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
                     },
                     size = 54.dp,
                     iconTint = palette.accent,
-                    selected = draft.isNotBlank() && theyHaveChat,
+                    selected = draft.isNotBlank() && theyHaveChat == true && !keyHold,
                 )
             }
             }
