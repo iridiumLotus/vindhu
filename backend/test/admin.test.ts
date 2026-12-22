@@ -365,6 +365,9 @@ describe("moderating reports", () => {
     const list = await inject("GET", "/admin", { cookie: await signIn() });
     expect(list.body).toContain("please look at this");
     expect(list.body).toMatch(/Open reports <span class="muted">\(200 of \d+\)/);
+    // Nor when that account is deleted afterwards.
+    await db.query("DELETE FROM users WHERE id = $1", [flood.id]);
+    expect((await inject("GET", "/admin", { cookie: await signIn() })).body).toContain("please look at this");
     await db.query("DELETE FROM reports WHERE reported = $1", [b.id]);
   });
 

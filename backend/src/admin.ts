@@ -477,9 +477,10 @@ ${evidenceHtml(r)}${closed}${actions}
         closed
           ? `${REPORT_SELECT} WHERE r.status <> 'open' ORDER BY r.created_at DESC LIMIT 200`
           : // Everyone's first open report, oldest first, then everyone's second, and so on: one person
-            // sending hundreds can't push the others off the page.
+            // sending hundreds can't push the others off the page. Reports from deleted accounts take
+            // turns as if they were one person's.
             `${REPORT_SELECT}
-             JOIN (SELECT id, row_number() OVER (PARTITION BY coalesce(reporter, id) ORDER BY created_at, id) AS turn
+             JOIN (SELECT id, row_number() OVER (PARTITION BY reporter ORDER BY created_at, id) AS turn
                    FROM reports WHERE status = 'open') q ON q.id = r.id
              ORDER BY q.turn, r.created_at LIMIT 200`,
       );

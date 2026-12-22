@@ -322,9 +322,13 @@ class MatrixChatService(
     private val caughtUp = MutableStateFlow(false)
     /** Goes up each time the connection is lost or sync catches up: a check from before that no longer counts. */
     private val syncEpoch = AtomicInteger()
+    /** Guards changes to [caughtUp], [syncEpoch] and [resumeJob], which belong together. */
+    private val syncLock = Any()
+    /** How often someone else was seen in a match's chat. A check from before the last time no longer counts. */
+    private val strangersSeen = ConcurrentHashMap<String, Int>()
     private var sendQueueHandle: TaskHandle? = null
     private var restartJob: Job? = null
-    @Volatile private var resumeJob: Job? = null
+    private var resumeJob: Job? = null
     private var backupJob: Job? = null
     @Volatile private var restartDelayMs = RESTART_MIN_MS
 
@@ -360,11 +364,14 @@ class MatrixChatService(
                 when (state) {
                     // Each of these is set once an answer from the server has been taken in.
                     RoomListServiceState.SETTING_UP, RoomListServiceState.RECOVERING, RoomListServiceState.RUNNING ->
-                        if (!caughtUp.value) {
-                            syncEpoch.incrementAndGet()
-                            caughtUp.value = true
-                            resumeJob?.cancel()
-                            resumeJob = scope.launch { resumeSending() }
+                        synchronized(syncLock) {
+                            // While signed out, a last answer still coming in changes nothing.
+                            if (!caughtUp.value && !paused) {
+                                syncEpoch.incrementAndGet()
+                                caughtUp.value = true
+                                resumeJob?.cancel()
+                                resumeJob = scope.launch { resumeSending() }
+                            }
                         }
                     else -> lostTouch()
                 }
@@ -379,9 +386,12 @@ class MatrixChatService(
 
     /** Nothing more goes out until sync has answered again. New messages wait on this phone. */
     private fun lostTouch() {
-        caughtUp.value = false
-        syncEpoch.incrementAndGet()
-        resumeJob?.cancel()
+        synchronized(syncLock) {
+            caughtUp.value = false
+            syncEpoch.incrementAndGet()
+            resumeJob?.cancel()
+            resumeJob = null
+        }
         watched.values.forEach { stopSending(it.room) }
     }
 
@@ -408,7 +418,7 @@ class MatrixChatService(
             var again = false
             watched.values.forEach { chat ->
                 try {
-                    val since = syncEpoch.get()
+                    val since = checkMark(chat.match)
                     checkRoom(chat.room, chat.match)
                     allowSending(chat.room, chat.match, since)
                 } catch (e: Exception) {
@@ -422,13 +432,22 @@ class MatrixChatService(
         }
     }
 
+    /** Taken before a [checkRoom], so [allowSending] can tell whether anything happened since. */
+    private fun checkMark(match: Match): Pair<Int, Int> = syncEpoch.get() to (strangersSeen[match.id] ?: 0)
+
+    /** Someone else is in the chat: sending goes off, and checks still under way can't switch it back on. */
+    private fun strangerSeen(room: Room, match: Match) {
+        strangersSeen.merge(match.id, 1, Int::plus)
+        stopSending(room)
+    }
+
     /**
-     * Call only after [checkRoom], with the [syncEpoch] from before it. Does nothing until sync has
+     * Call only after [checkRoom], with the [checkMark] from before it. Does nothing until sync has
      * caught up ([resumeSending] follows then) and the match's key was checked, or while a new key
      * isn't accepted.
      */
-    private fun allowSending(room: Room, match: Match, since: Int) {
-        fun fine() = caughtUp.value && syncEpoch.get() == since &&
+    private fun allowSending(room: Room, match: Match, since: Pair<Int, Int>) {
+        fun fine() = caughtUp.value && checkMark(match) == since &&
             match.id in identityChecked.value && match.id !in keyChangedIds.value
         if (!fine()) return
         room.enableSendQueue(true)
@@ -447,8 +466,8 @@ class MatrixChatService(
             val info = room.subscribeToRoomInfoUpdates(object : RoomInfoListener {
                 override fun call(roomInfo: RoomInfo) {
                     // The counts are the server's word; the member list is what messages are encrypted for.
-                    if (roomInfo.joinedMembersCount + roomInfo.invitedMembersCount > 2uL) stopSending(room)
-                    else scope.launch { if (hasStranger(room, match)) stopSending(room) }
+                    if (roomInfo.joinedMembersCount + roomInfo.invitedMembersCount > 2uL) strangerSeen(room, match)
+                    else scope.launch { if (hasStranger(room, match)) strangerSeen(room, match) }
                 }
             })
             WatchedChat(match, room, info, scope.launch { watchKey(room, match) })
@@ -468,8 +487,9 @@ class MatrixChatService(
                 val change = identityStatusChange.lastOrNull { it.userId == match.matrixUserId } ?: return
                 val changed = change.changedTo == IdentityState.PIN_VIOLATION ||
                     change.changedTo == IdentityState.VERIFICATION_VIOLATION
-                if (changed) stopSending(room)
+                // Noted first, so sending can't be switched back on in between.
                 keyChangedIds.update { if (changed) it + match.id else it - match.id }
+                if (changed) stopSending(room)
             }
         }
         var handle: TaskHandle? = null
@@ -482,7 +502,7 @@ class MatrixChatService(
             identityChecked.update { it + match.id }
             // Messages left from before the app was last closed go out now, if the chat is still fine.
             try {
-                val since = syncEpoch.get()
+                val since = checkMark(match)
                 checkRoom(room, match, fromServer = false)
                 allowSending(room, match, since)
             } catch (e: Exception) {
@@ -803,11 +823,13 @@ class MatrixChatService(
                     override fun onUpdate(status: EnableRecoveryProgress) = Unit
                 },
             )
-            // Signed out meanwhile.
-            if (store.matrixSession()?.userId != owner) return
-            store.setRecoveryKey(key, owner)
-            keyToSave.value = key
-            backupState.value = BackupStatus.On
+            // Not while signing out: that clears all of this, and must not be overtaken.
+            lock.withLock {
+                if (store.matrixSession()?.userId != owner) return
+                store.setRecoveryKey(key, owner)
+                keyToSave.value = key
+                backupState.value = BackupStatus.On
+            }
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
             backupState.value = BackupStatus.Failed("Couldn't turn on chat backup. It'll try again next time.")
@@ -1030,7 +1052,7 @@ class MatrixChatService(
      */
     private suspend fun sendingTimeline(match: Match): Timeline {
         checkKey(match)
-        val since = syncEpoch.get()
+        val since = checkMark(match)
         val room = roomFor(match, membersFromServer = false)
         allowSending(room, match, since)
         return timelines[match.id] ?: room.timeline().also { timelines[match.id] = it }
@@ -1090,8 +1112,6 @@ class MatrixChatService(
     }
 
     override suspend fun trustNewIdentity(match: Match) {
-        // The held messages go out below, so the room is checked like on every send.
-        val since = syncEpoch.get()
         val room = roomFor(match, membersFromServer = false)
         val identity = client().encryption().userIdentity(match.matrixUserId, true)
         if (identity != null) {
@@ -1100,6 +1120,9 @@ class MatrixChatService(
             identity.pin()
         }
         keyChangedIds.update { it - match.id }
+        // The held messages go out below, so the room is checked like on every send.
+        val since = checkMark(match)
+        checkRoom(room, match, fromServer = false)
         allowSending(room, match, since)
         heldSends[match.id]?.forEach { id -> runCatching { timelines[match.id]?.retrySend(id, SendTarget.Event) } }
     }
@@ -1123,8 +1146,8 @@ class MatrixChatService(
         run {
             restartJob?.cancel()
             restartJob = null
+            paused = true
             lostTouch()
-            resumeJob = null
             backupJob?.cancel()
             backupJob = null
             watched.values.forEach { it.info.cancel(); it.key.cancel() }
@@ -1175,9 +1198,9 @@ class MatrixChatService(
     suspend fun pause() {
         lock.withLock {
             if (client != null && !paused) {
+                paused = true
                 lostTouch()
                 runCatching { sync?.stop() }
-                paused = true
             }
             verificationState.value = VerificationState.Idle
         }
@@ -1195,15 +1218,16 @@ class MatrixChatService(
         // after a move that didn't finish, it can be the only thing left of the last account.
         // A key saved before owners were recorded is only known to be someone else's when another
         // account's session is still here; with no session (a move that didn't finish) it stays.
-        val owner = store.recoveryKeyOwner()
+        // Signing out comes first: a backup still being set up could otherwise save its key after this.
         val saved = store.matrixSession()
+        if (saved != null && saved.userId != matrixUserId) signOut()
+        val owner = store.recoveryKeyOwner()
         val key = store.recoveryKey()
         if (key != null && owner == null && saved?.userId == matrixUserId) {
             store.setRecoveryKey(key, matrixUserId)
         } else if (key != null && (if (owner != null) owner != matrixUserId else saved != null && saved.userId != matrixUserId)) {
             store.setRecoveryKey(null, null)
         }
-        if (saved != null && saved.userId != matrixUserId) signOut()
     }
 
     /** Matrix client-server API: log out a stored session without starting the SDK. */

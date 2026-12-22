@@ -1184,6 +1184,9 @@ export async function buildApp(deps: AppDeps) {
           .optional(),
       })
       .parse(req.body);
+    // Nobody sees anyone, or can be seen, without a profile.
+    if (r.userId === req.uid) return reply.code(400).send({ error: "self" });
+    if (!(await myProfile(req.uid))) return reply.code(409).send({ error: "profile_required" });
     // The account may have been deleted since the reporter saw it. The answer is the same either
     // way, so reports can't be used to tell which accounts exist.
     if ((await db.query("SELECT 1 FROM users WHERE id = $1", [r.userId])).length === 0) return { reported: true };
