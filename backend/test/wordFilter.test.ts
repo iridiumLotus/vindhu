@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cleanAbout, createWordFilter, STAND_INS } from "../src/wordFilter.js";
+import { cleanAbout, createWordFilter, englishLetters, STAND_INS } from "../src/wordFilter.js";
 
 const blocked = createWordFilter();
 
@@ -39,9 +39,15 @@ describe("word filter", () => {
     expect(clean(`${"a ".repeat(240)}. Shit! Shit! Shit!`).length).toBeLessThanOrEqual(500);
   });
 
+  it.each([
+    ["I like tea, 100%! 😀🌸👨‍👩‍👧 José Malé ½", "I like tea, 100%! 😀🌸👨‍👩‍👧 José Malé ½"],
+    ["Hi  there\n\nyou", "Hi  there\n\nyou"],
+    ["ވިންދު", ""], ["ވިންދު، 25.", ""], ["I like ވިންދު tea", "I like tea"], ["محمد", ""], ["fuсk", "fuk"], ["", ""],
+  ])("keeps only English letters of %j", (text, kept) => expect(englishLetters(text)).toBe(kept));
+
   it("never writes a stand-in that it would swap itself", () => {
     const { name, job, education, about } = STAND_INS;
-    for (const text of [name.male, name.female, job, education, ...about]) expect(blocked(text)).toBe(false);
+    for (const text of [...name, job, education, ...about]) expect(blocked(text)).toBe(false);
   });
 
   it("stays quick on the longest text a profile can hold", () => {

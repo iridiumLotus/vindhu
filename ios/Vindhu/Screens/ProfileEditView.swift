@@ -50,7 +50,7 @@ struct ProfileEditView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                Text("Shown to people you might match with.").foregroundStyle(.secondary)
+                Text("Shown to people you might match with. Please write in English letters.").foregroundStyle(.secondary)
 
                 field("Name", Dv.name) {
                     TextField("Your first name", text: $name).textInputAutocapitalization(.words).fieldStyle()
@@ -179,6 +179,11 @@ struct ProfileEditView: View {
         .navigationTitle(existing == nil ? "Create your profile" : "Edit profile")
         .onAppear(perform: load)
         .onChange(of: gender) { _, _ in keepLookingForValid() }
+        .englishLetters($name, saved: existing?.displayName)
+        .englishLetters($island, saved: existing?.island)
+        .englishLetters($job, saved: existing?.job)
+        .englishLetters($education, saved: existing?.education)
+        .englishLetters($about, saved: existing?.about)
     }
 
     /// Falls back to "marriage" when the current choice isn't offered (hidden options, or a gender change).
@@ -328,6 +333,21 @@ private struct HuePicker: View {
 
 private extension String {
     var trimmed: String { trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    /// Without letters of other scripts (Thaana, Arabic…), as the server saves it; digits, punctuation and emoji stay.
+    var englishLetters: String {
+        replacingOccurrences(of: "[[\\p{L}\\p{M}]&&[^\\p{script=Latin}\\p{script=Common}\\p{script=Inherited}]]", with: "", options: .regularExpression)
+    }
+}
+
+private extension View {
+    /// Drops other letters as they're typed. `saved` text from before this rule loads untouched.
+    func englishLetters(_ text: Binding<String>, saved: String?) -> some View {
+        onChange(of: text.wrappedValue) { _, new in
+            let kept = new.englishLetters
+            if new != saved, kept != new { text.wrappedValue = kept }
+        }
+    }
 }
 
 extension View {

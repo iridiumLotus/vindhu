@@ -86,9 +86,20 @@ export function createWordFilter(extra: string[] = []): (text: string) => boolea
   };
 }
 
+/**
+ * Profiles are written in English letters: the word list can't cover every script. Drops letters of
+ * other scripts and keeps digits, punctuation and emoji. The apps do the same while you type.
+ */
+export function englishLetters(text: string): string {
+  const kept = text.replace(/(?![\p{Script=Latin}\p{Script=Common}\p{Script=Inherited}])[\p{L}\p{M}]/gu, "");
+  if (kept === text) return text;
+  // Only stray spaces and punctuation left: nothing was written in English letters.
+  return /\p{L}/u.test(kept) ? kept.replace(/[ \t]{2,}/g, " ").trim() : "";
+}
+
 /** What stands in for rude text. Silly, never insulting: an innocent word can be caught too. */
 export const STAND_INS = {
-  name: { male: "Funny Guy", female: "Funny Gal" },
+  name: ["Grumpy Coconut", "Confused Crab", "Dramatic Tuna", "Sulky Octopus"],
   job: "Professional kitten cuddler",
   education: "School of Good Manners",
   about: ["I really love kittens.", "I cry at cartoons.", "Ask me about my sticker collection.", "I still sleep with a teddy bear."],

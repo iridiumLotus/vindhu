@@ -104,6 +104,7 @@ export function privacyPage(contactEmail: string, siteUrl?: string): string {
 </ul>
 
 <h2>Keeping and deleting your data</h2>
+<p>Profiles are written in English letters: other letters are left out when you save. Offensive words in a profile are swapped for something harmless before anyone sees them. This check runs on our server and never touches your chats, which we cannot read.</p>
 <p>We keep your data while your account exists. You can delete your account at any time in the app (<strong>Me → Delete account</strong>). That permanently deletes your profile, interests, favourites, matches and blocks, the encrypted photo files you sent, and erases your chat account. See <a href="/delete-account">how to delete your account</a>. Reports you sent about others may be kept to protect other users, without your name attached.</p>
 
 <h2>Age</h2>

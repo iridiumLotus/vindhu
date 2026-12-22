@@ -12,7 +12,7 @@ import { deleteAccountPage, privacyPage } from "./pages.js";
 import { signInEmail } from "./emails.js";
 import { registerWaitlist } from "./waitlist.js";
 import { notifyModerators, registerAdmin } from "./admin.js";
-import { cleanAbout, createWordFilter, STAND_INS } from "./wordFilter.js";
+import { cleanAbout, createWordFilter, englishLetters, STAND_INS } from "./wordFilter.js";
 
 declare module "@fastify/jwt" {
   interface FastifyJWT {
@@ -681,18 +681,23 @@ export async function buildApp(deps: AppDeps) {
     };
   });
 
-  app.put("/v1/me/profile", { preHandler: authenticate }, async (req) => {
+  app.put("/v1/me/profile", { preHandler: authenticate }, async (req, reply) => {
     const p = profileInput.parse(req.body);
-    // Rude text is saved as something silly instead. Only text that changed is checked: the apps send
+    // Letters of other scripts are dropped, and rude text is saved as something silly instead. Only text that changed is checked: the apps send
     // the whole profile with every save, and a word blocked later must not rewrite older text.
     const saved = await myProfile(req.uid);
-    const swap = (text: string, before: string | undefined, standIn: string) => (text !== before && isRude(text) ? standIn : text);
-    p.displayName = swap(p.displayName, saved?.display_name, STAND_INS.name[(saved?.gender ?? p.gender) as "male" | "female"]);
+    const swap = (text: string, before: string | undefined, standIn: string) => {
+      if (text === before) return text;
+      const english = englishLetters(text);
+      return isRude(english) ? standIn : english;
+    };
+    p.displayName = swap(p.displayName, saved?.display_name, STAND_INS.name[randomInt(STAND_INS.name.length)]!);
+    if (!p.displayName) return reply.code(400).send({ error: "english_letters_only" });
     p.job = swap(p.job, saved?.job, STAND_INS.job);
     p.education = swap(p.education, saved?.education, STAND_INS.education);
     p.atoll = swap(p.atoll, saved?.atoll, "");
     p.island = swap(p.island, saved?.island, "");
-    if (p.about !== saved?.about) p.about = cleanAbout(p.about, isRude);
+    if (p.about !== saved?.about) p.about = cleanAbout(englishLetters(p.about), isRude);
     await db.query(
       `INSERT INTO profiles (user_id, display_name, gender, birth_date, atoll, island, job, education, height_cm, marital_status, about, looking_for, name_hidden, art, art_hue, details, interests)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, COALESCE($16::jsonb, '{}'), COALESCE($17::text[], '{}'))

@@ -1,6 +1,7 @@
 import { PGlite } from "@electric-sql/pglite";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { buildApp, rateLimitKey } from "../src/app.js";
+import { STAND_INS } from "../src/wordFilter.js";
 import type { Config } from "../src/config.js";
 import { migrate, type Db } from "../src/db.js";
 import { matrixLocalpart, matrixUserId, roomProblem, userIdFromMxid, type MatrixAdmin, type StateEvent } from "../src/matrix.js";
@@ -759,15 +760,28 @@ describe("optional profile fields, statuses and hidden names", () => {
     const viewer = await signUp("7790042", { ...minimal, displayName: "fuck you", gender: "male" });
     const rude = { displayName: "Bitch", about: "I like tea. Fuck you! I like cats.", job: "whore", education: "shit", atoll: "cunt", island: "slut" };
     const silly = {
-      displayName: "Funny Gal", about: "I like tea. I really love kittens. I like cats.", job: "Professional kitten cuddler",
+      displayName: expect.toBeOneOf(STAND_INS.name), about: "I like tea. I really love kittens. I like cats.", job: "Professional kitten cuddler",
       education: "School of Good Manners", atoll: "", island: "",
     };
     expect(await call("PUT", "/v1/me/profile", z.token, { ...minimal, ...rude })).toMatchObject({ status: 200, body: silly });
     expect((await call("GET", `/v1/profiles/${z.id}`, viewer.token)).body).toMatchObject(silly);
-    expect((await call("GET", "/v1/me", viewer.token)).body.profile.displayName).toBe("Funny Guy");
+    expect((await call("GET", "/v1/me", viewer.token)).body.profile.displayName).toBeOneOf(STAND_INS.name);
     // The app sends the silly text back with the next save: it stays, and can be changed.
-    expect((await call("PUT", "/v1/me/profile", z.token, { ...minimal, ...silly })).body).toMatchObject(silly);
+    const before = (await call("GET", "/v1/me", z.token)).body.profile;
+    const again = { ...silly, displayName: before.displayName };
+    expect((await call("PUT", "/v1/me/profile", z.token, { ...minimal, ...again })).body).toMatchObject(again);
     expect((await call("PUT", "/v1/me/profile", z.token, { ...minimal, about: "Class teacher from Essex" })).body).toMatchObject({ displayName: "Zara", about: "Class teacher from Essex", job: "" });
+  });
+
+  it("keeps profiles in English letters", async () => {
+    const z = await signUp("7790043", minimal);
+    const save = (more: object) => call("PUT", "/v1/me/profile", z.token, { ...minimal, ...more });
+    expect((await save({ about: "ވިންދު I like tea 😀", job: "މުދައްރިސް", island: "Malé" })).body).toMatchObject({ about: "I like tea 😀", job: "", island: "Malé" });
+    expect(await save({ displayName: "ޒާރާ" })).toMatchObject({ status: 400, body: { error: "english_letters_only" } });
+    expect((await call("GET", "/v1/me", z.token)).body.profile.displayName).toBe("Zara");
+    // Text saved before this rule stays until it's changed.
+    await ownDb.query("UPDATE profiles SET display_name = 'ޒާރާ', about = 'ވިންދު' WHERE user_id = $1", [z.id]);
+    expect((await save({ displayName: "ޒާރާ", about: "ވިންދު", job: "Teacher" })).body).toMatchObject({ displayName: "ޒާރާ", about: "ވިންދު", job: "Teacher" });
   });
 
   it("leaves saved text alone when a word is blocked later, until it's changed", async () => {

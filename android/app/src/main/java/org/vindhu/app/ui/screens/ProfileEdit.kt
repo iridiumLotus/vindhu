@@ -135,13 +135,13 @@ fun ProfileEditScreen(existing: Profile?, onSaved: (Profile) -> Unit, onBack: ((
             }
             Column {
                 Text(if (existing == null) "Create your profile" else "Edit profile", style = MaterialTheme.typography.headlineMedium, color = palette.text)
-                Text("Shown to people you might match with.", style = MaterialTheme.typography.bodyMedium, color = palette.textMuted)
+                Text("Shown to people you might match with. Please write in English letters.", style = MaterialTheme.typography.bodyMedium, color = palette.textMuted)
             }
         }
         Spacer(Modifier.height(20.dp))
 
         Field("Name", Dv.NAME) {
-            TextInput(name, { name = it.take(40) }, "Your first name",
+            TextInput(name, { name = englishLetters(it).take(40) }, "Your first name",
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words))
             Row(Modifier.fillMaxWidth().padding(start = 6.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -197,11 +197,11 @@ fun ProfileEditScreen(existing: Profile?, onSaved: (Profile) -> Unit, onBack: ((
             }
         }
         Field("Island (optional)", Dv.ISLAND) {
-            TextInput(island, { island = it.take(60) }, "e.g. Malé, Hithadhoo",
+            TextInput(island, { island = englishLetters(it).take(60) }, "e.g. Malé, Hithadhoo",
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words))
         }
-        Field("Job (optional)", Dv.JOB) { TextInput(job, { job = it.take(60) }, "e.g. Teacher") }
-        Field("Education (optional)", Dv.EDUCATION) { TextInput(education, { education = it.take(60) }, "e.g. Degree") }
+        Field("Job (optional)", Dv.JOB) { TextInput(job, { job = englishLetters(it).take(60) }, "e.g. Teacher") }
+        Field("Education (optional)", Dv.EDUCATION) { TextInput(education, { education = englishLetters(it).take(60) }, "e.g. Degree") }
         Field("Height (optional)", Dv.HEIGHT) {
             Panel(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
                 Column(Modifier.padding(horizontal = 18.dp, vertical = 10.dp)) {
@@ -229,7 +229,7 @@ fun ProfileEditScreen(existing: Profile?, onSaved: (Profile) -> Unit, onBack: ((
         Field("Status", Dv.STATUS) { Choices(MaritalOptions, marital) { marital = it } }
         Field("Looking for", Dv.LOOKING_FOR) { Choices(lookingForChoices, lookingFor) { lookingFor = it } }
         Field("About you (optional)", Dv.ABOUT) {
-            TextInput(about, { about = it.take(500) }, "What matters to you? What are you looking for?",
+            TextInput(about, { about = englishLetters(it).take(500) }, "What matters to you? What are you looking for?",
                 singleLine = false, minLines = 4)
         }
         // Sign-up stays short: these are offered once the profile exists, with no nagging to finish them.
@@ -460,5 +460,15 @@ private fun ChoiceRow(options: List<Pair<String, String>>, selected: String, onS
             }
         }
         repeat(slots - options.size) { Spacer(Modifier.weight(1f)) }
+    }
+}
+
+/** Drops letters of other scripts (Thaana, Arabic…), as the server does; digits, punctuation and emoji stay. */
+internal fun englishLetters(text: String): String = buildString {
+    for (cp in text.codePoints()) {
+        val script = Character.UnicodeScript.of(cp)
+        val mark = Character.getType(cp).toByte() in setOf(Character.NON_SPACING_MARK, Character.COMBINING_SPACING_MARK, Character.ENCLOSING_MARK)
+        val english = script == Character.UnicodeScript.LATIN || script == Character.UnicodeScript.COMMON || script == Character.UnicodeScript.INHERITED
+        if (english || !(Character.isLetter(cp) || mark)) appendCodePoint(cp)
     }
 }
