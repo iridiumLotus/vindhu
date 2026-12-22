@@ -10,24 +10,22 @@ class VerificationRequestLimitTest {
     private fun minutes(n: Int) = n * 60_000L
 
     @Test fun `not now pauses that person only`() {
-        limit.shown("a")
+        assertTrue(limit.take("a"))
         limit.declined("a")
-        assertFalse(limit.allows("a"))
-        assertTrue(limit.allows("b"))
+        assertFalse(limit.take("a"))
+        assertTrue(limit.take("b"))
         now = minutes(5)
-        assertTrue(limit.allows("a"))
+        assertTrue(limit.take("a"))
     }
 
     @Test fun `three requests in ten minutes is the most`() {
         repeat(3) {
-            assertTrue(limit.allows("a"))
-            limit.shown("a")
+            assertTrue(limit.take("a"))
             now += minutes(1)
         }
-        assertFalse(limit.allows("a"))
+        assertFalse(limit.take("a"))
         now = minutes(10)
-        assertTrue(limit.allows("a"))
-        limit.shown("a")
-        assertFalse(limit.allows("a"))
+        assertTrue(limit.take("a"))
+        assertFalse(limit.take("a"))
     }
 }

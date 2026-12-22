@@ -1,4 +1,4 @@
-import { createHash, randomInt, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomInt, timingSafeEqual } from "node:crypto";
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import cors from "@fastify/cors";
 import jwt from "@fastify/jwt";
@@ -42,6 +42,9 @@ const OTP_MAX_ATTEMPTS = 5;
 /** Per email: codes sent (one every 30 s, five an hour) and wrong codes an hour across all codes. */
 const OTP_SENDS_PER_HOUR = 5;
 const OTP_FAILS_PER_HOUR = 10;
+/** The most of those that one IP address can use up, so nobody can lock someone else out on their own. */
+const OTP_SENDS_PER_HOUR_PER_IP = 4;
+const OTP_FAILS_PER_HOUR_PER_IP = 5;
 /** All emails together, so a flood can't get our mail account suspended. */
 const OTP_SENDS_PER_HOUR_GLOBAL = 300;
 /**
@@ -49,7 +52,7 @@ const OTP_SENDS_PER_HOUR_GLOBAL = 300;
  * it (see below), so they have a ceiling of their own.
  */
 const OTP_MEMBER_SENDS_PER_HOUR_OVER_LIMIT = 300;
-/** That ceiling is lowered by a random number below this, anew for every request. */
+/** That ceiling is lowered by an unpredictable number below this, a new one every hour. */
 const OTP_MEMBER_SENDS_SPREAD = 100;
 /**
  * Someone who keeps hammering a limit (this many refused tries in an hour) only gets "try
@@ -203,6 +206,11 @@ export function rateLimitKey(ip: string): string {
 export function windowLimiter(max: number, windowMs: number) {
   const uses = new Map<string, number[]>();
   return {
+    /** Milliseconds until `key` may be used again (0: now). */
+    wait(key: string, now = Date.now()): number {
+      const recent = (uses.get(key) ?? []).filter((t) => now - t < windowMs);
+      return recent.length < max ? 0 : recent[recent.length - max] + windowMs - now;
+    },
     take(key: string, now = Date.now()): boolean {
       const recent = (uses.get(key) ?? []).filter((t) => now - t < windowMs);
       if (recent.length >= max) {
@@ -278,20 +286,32 @@ export async function buildApp(deps: AppDeps) {
   /**
    * Rate-limit key for signed-in routes: the account, so people behind one router or mobile
    * carrier don't share a limit. The signature is checked here: the limit runs before the route's
-   * own check, and a forged token naming someone else must not use up their limit.
+   * own check, and a forged token naming someone else must not use up their limit. Nor may a token
+   * that no longer works (from a lost phone, say).
    */
-  function perAccount(req: FastifyRequest): string {
+  async function perAccount(req: FastifyRequest): Promise<string> {
     // Read the way @fastify/jwt reads it ("bearer" in any case), or one spelling would skip the limit.
     const token = /^Bearer\s/i.test(req.headers.authorization ?? "") ? req.headers.authorization!.split(" ")[1] : undefined;
     if (token) {
       try {
-        const sub = app.jwt.verify<{ sub?: string }>(token)?.sub;
-        if (sub) return `user:${sub}`;
+        const payload = app.jwt.verify<{ sub: string; iat?: number }>(token);
+        if (await tokenWorks(payload)) return `user:${payload.sub}`;
       } catch {
         // fall through to the IP
       }
     }
     return rateLimitKey(req.ip);
+  }
+
+  /** Whether a correctly signed token still counts: the account exists, isn't banned, and hasn't moved phones since. */
+  async function tokenWorks(token: { sub: string; iat?: number }): Promise<boolean> {
+    const [user] = await db.query<{ banned: boolean; valid_after: number | null }>(
+      "SELECT banned, extract(epoch FROM tokens_valid_after)::float AS valid_after FROM users WHERE id = $1",
+      [token.sub],
+    );
+    if (!user || user.banned) return false;
+    // Signed in before the account moved to another phone: the old phone may be lost or stolen.
+    return user.valid_after === null || (token.iat ?? 0) >= user.valid_after;
   }
 
   async function authenticate(req: FastifyRequest, reply: FastifyReply) {
@@ -300,13 +320,7 @@ export async function buildApp(deps: AppDeps) {
     } catch {
       return reply.code(401).send({ error: "unauthorized" });
     }
-    const [user] = await db.query<{ banned: boolean; valid_after: number | null }>(
-      "SELECT banned, extract(epoch FROM tokens_valid_after)::float AS valid_after FROM users WHERE id = $1",
-      [req.user.sub],
-    );
-    if (!user || user.banned) return reply.code(401).send({ error: "unauthorized" });
-    // Signed in before the account moved to another phone: the old phone may be lost or stolen.
-    if (user.valid_after !== null && (req.user.iat ?? 0) < user.valid_after) return reply.code(401).send({ error: "unauthorized" });
+    if (!(await tokenWorks(req.user))) return reply.code(401).send({ error: "unauthorized" });
     req.uid = req.user.sub;
   }
 
@@ -519,6 +533,23 @@ export async function buildApp(deps: AppDeps) {
     return reply.code(429).header("retry-after", String(retryAfter)).send({ error, retryAfter });
   }
 
+  // What one IP address has used of an email address's hourly limits.
+  const sendsByIp = windowLimiter(OTP_SENDS_PER_HOUR_PER_IP, 60 * 60_000);
+  const failsByIp = windowLimiter(OTP_FAILS_PER_HOUR_PER_IP, 60 * 60_000);
+
+  /** Not counted as a refusal of the address itself: that would let one IP silence it for its owner. */
+  function refuseIp(reply: FastifyReply, error: string, waitMs: number) {
+    const retryAfter = Math.max(1, Math.ceil(waitMs / 1000));
+    return reply.code(429).header("retry-after", String(retryAfter)).send({ error, retryAfter });
+  }
+
+  /** This hour's ceiling for emails past the global limit (see OTP_MEMBER_SENDS_SPREAD). */
+  function memberSendCeiling(): number {
+    const hour = Math.floor(Date.now() / 3_600_000);
+    const n = createHmac("sha256", config.otpPepper).update(`member-send-ceiling:${hour}`).digest().readUInt32BE(0);
+    return OTP_MEMBER_SENDS_PER_HOUR_OVER_LIMIT - (n % OTP_MEMBER_SENDS_SPREAD);
+  }
+
   // Sign-in: a one-time code sent by email.
   app.post(
     "/v1/auth/email/request",
@@ -529,6 +560,7 @@ export async function buildApp(deps: AppDeps) {
       if (!email) return reply.code(400).send({ error: "invalid_email" });
       const isReview = config.reviewEmail !== null && config.reviewCode !== null && email === config.reviewEmail;
       const isTest = config.devOtp || config.testEmails.includes(email);
+      const ipAndEmail = `${rateLimitKey(req.ip)}|${email}`;
       let overCap = false;
       let deliver = true;
       // Housekeeping: expired codes and old counters aren't kept.
@@ -558,10 +590,12 @@ export async function buildApp(deps: AppDeps) {
             (await db.query("SELECT 1 FROM users WHERE email = $1", [email])).length > 0 &&
             // Not an exact number: with one, someone holding many accounts could fill it to the last
             // place and tell from their own inbox whether another address used that place.
-            c.over_cap < OTP_MEMBER_SENDS_PER_HOUR_OVER_LIMIT - randomInt(OTP_MEMBER_SENDS_SPREAD);
+            c.over_cap < memberSendCeiling();
         }
         if (c.fails >= OTP_FAILS_PER_HOUR) return refuse(reply, email, "too_many_attempts", 3600 - (c.oldest_fail_age ?? 0));
         if (c.hour >= OTP_SENDS_PER_HOUR) return refuse(reply, email, "too_many_requests", 3600 - (c.oldest_sent_age ?? 0));
+        const ipWait = sendsByIp.wait(ipAndEmail);
+        if (ipWait > 0) return refuseIp(reply, "too_many_requests", ipWait);
         if (c.last_sent_age !== null && c.last_sent_age < 30) return refuse(reply, email, "too_many_requests", 30 - c.last_sent_age);
       }
       const code = isReview ? config.reviewCode! : String(randomInt(0, 1_000_000)).padStart(6, "0");
@@ -590,6 +624,7 @@ export async function buildApp(deps: AppDeps) {
           "INSERT INTO email_code_events (email, kind) VALUES ($1, $2) RETURNING kind, at::text AS at",
           [email, !overCap ? "sent" : deliver ? "sent_over_cap" : "suppressed"],
         );
+        sendsByIp.take(ipAndEmail);
       }
       if (isTest) return { sent: true, devCode: code };
       if (isReview) return { sent: true }; // the reviewer already has the code from the store listing
@@ -630,6 +665,7 @@ export async function buildApp(deps: AppDeps) {
       const email = normalizeEmail(body.email);
       if (!email) return reply.code(400).send({ error: "invalid_email" });
       const isTest = config.devOtp || config.testEmails.includes(email);
+      const ipAndEmail = `${rateLimitKey(req.ip)}|${email}`;
       if (!isTest) {
         const [f] = await db.query<{ fails: number; oldest_fail_age: number | null }>(
           `SELECT count(*)::int AS fails, extract(epoch FROM now() - min(at))::float AS oldest_fail_age
@@ -637,6 +673,8 @@ export async function buildApp(deps: AppDeps) {
           [email],
         );
         if (f.fails >= OTP_FAILS_PER_HOUR) return refuse(reply, email, "too_many_attempts", 3600 - (f.oldest_fail_age ?? 0));
+        const ipWait = failsByIp.wait(ipAndEmail);
+        if (ipWait > 0) return refuseIp(reply, "too_many_attempts", ipWait);
       }
       // The attempt is counted before comparing, in one statement, so parallel guesses can't
       // all slip in under the limit.
@@ -656,7 +694,10 @@ export async function buildApp(deps: AppDeps) {
         return reply.code(401).send({ error });
       }
       if (!safeEqual(rows[0].code_hash, expected)) {
-        if (!isTest) await db.query("INSERT INTO email_code_events (email, kind) VALUES ($1, 'failed')", [email]);
+        if (!isTest) {
+          failsByIp.take(ipAndEmail);
+          await db.query("INSERT INTO email_code_events (email, kind) VALUES ($1, 'failed')", [email]);
+        }
         return reply.code(401).send({ error: "invalid_code" });
       }
       // Single use, even if two correct requests race.

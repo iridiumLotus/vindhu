@@ -35,26 +35,23 @@ struct VerificationEmoji: Equatable, Hashable {
     var description: String
 }
 
-/// Keeps one person from covering the app with verification requests: after "Not now" (or three
-/// requests in ten minutes) their next ones are ignored for a while. They can still be asked first.
+/// Keeps one person from covering the app with verification requests (or making it look them up over
+/// and over): after "Not now", or three requests in ten minutes, their next ones are ignored for a
+/// while. They can still be asked first.
 struct VerificationRequestLimit {
-    private var shownAt: [String: [Date]] = [:]
+    private var takenAt: [String: [Date]] = [:]
     private var mutedUntil: [String: Date] = [:]
 
-    func allows(_ userId: String, now: Date = Date()) -> Bool {
-        now >= (mutedUntil[userId] ?? .distantPast) && recent(userId, now).count < 3
-    }
-
-    mutating func shown(_ userId: String, now: Date = Date()) {
-        shownAt[userId] = recent(userId, now) + [now]
+    /// Counts a request from `userId`. False if it should be ignored.
+    mutating func take(_ userId: String, now: Date = Date()) -> Bool {
+        let recent = (takenAt[userId] ?? []).filter { now.timeIntervalSince($0) < 10 * 60 }
+        guard now >= (mutedUntil[userId] ?? .distantPast), recent.count < 3 else { return false }
+        takenAt[userId] = recent + [now]
+        return true
     }
 
     mutating func declined(_ userId: String, now: Date = Date()) {
         mutedUntil[userId] = now.addingTimeInterval(5 * 60)
-    }
-
-    private func recent(_ userId: String, _ now: Date) -> [Date] {
-        (shownAt[userId] ?? []).filter { now.timeIntervalSince($0) < 10 * 60 }
     }
 }
 

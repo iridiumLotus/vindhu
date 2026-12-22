@@ -217,6 +217,8 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
     let keyChanges = KeyChangeCenter()
     /// Open chats whose match's security key has been checked. Nothing is sent before that.
     private var identityChecked: Set<String> = []
+    /// Chat rooms someone else turned up in: their waiting messages are never sent.
+    private var strangerRooms: Set<String> = []
     /// Per open chat: knows which failed or held messages can be retried.
     private var collectors: [String: TimelineCollector] = [:]
     /// Rooms created and recorded this session, by match id: the caller's `Match` may still say nil.
@@ -272,6 +274,20 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
 
     func recoveryKey() async -> String? { Keychain.get(Self.recoveryKeyName) }
 
+    /// iOS keeps an app's Keychain items when the app is deleted. Whoever installs it again must sign
+    /// in with a code first, so the old sign-in goes, and so does the chat session, whose store is
+    /// gone. The recovery key stays for its own account (`forgetOtherAccount` removes it for others).
+    static func clearAfterReinstall() {
+        guard !UserDefaults.standard.bool(forKey: "installed") else { return }
+        UserDefaults.standard.set(true, forKey: "installed")
+        // Updated from a version that didn't leave this mark: the chat store is still here.
+        guard !FileManager.default.fileExists(atPath: dataDir.path) else { return }
+        if let key = Keychain.get(recoveryKeyName), Keychain.get(recoveryKeyOwnerName) == nil, let user = savedSession()?.userId {
+            saveRecoveryKey(key, owner: user)
+        }
+        for item in ["api_token", "matrix_session", "matrix_device_password", "matrix_store_passphrase"] { Keychain.set(item, nil) }
+    }
+
     init(api: APIClient) {
         self.api = api
         // When the connection comes back, restart sync (it may have given up) and resend queued messages.
@@ -314,7 +330,17 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
             guard !Task.isCancelled, !self.paused, let sync = self.syncService, let c = self.client else { return }
             await sync.stop()
             await sync.start()
+            await self.resumeSending(c)
+        }
+    }
+
+    /// Switches sending back on everywhere, except where someone else is in the chat.
+    private func resumeSending(_ c: Client) async {
+        let strangers = clientLock.withLockUnchecked { strangerRooms }
+        if strangers.isEmpty {
             await c.enableAllSendQueues(enable: true)
+        } else {
+            for room in c.rooms() where !strangers.contains(room.id()) { room.enableSendQueue(enable: true) }
         }
     }
 
@@ -361,7 +387,8 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
     fileprivate var ownUserId: String? { try? client?.userId() }
 
     fileprivate func verificationRequested(by userId: String, flowId: String) async {
-        guard await canShowRequest(from: userId) else { return }
+        // Counted before the lookup, so strangers can't make this phone ask the API over and over.
+        guard await takeRequest(from: userId) else { return }
         // A request from my own account means a new sign-in wants this phone to vouch for it.
         // That's how someone who got into the email account would get the chat keys, so it
         // gets its own warning instead of looking like a match.
@@ -378,14 +405,13 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
 
     /// A request never replaces one that's already on screen (the emoji would then show under the
     /// wrong name), and nobody can keep reopening the card over the whole app.
-    @MainActor private func canShowRequest(from userId: String) -> Bool {
-        verification.state == .idle && requestLimit.allows(userId)
+    @MainActor private func takeRequest(from userId: String) -> Bool {
+        verification.state == .idle && requestLimit.take(userId)
     }
 
     @MainActor private func showRequest(from userId: String, name: String, flowId: String, ownDevice: Bool) {
         // Checked again: another one may have started during the lookup.
-        guard canShowRequest(from: userId) else { return }
-        requestLimit.shown(userId)
+        guard verification.state == .idle else { return }
         weStarted = false
         saidMismatch = false
         verifyingName = name
@@ -445,7 +471,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         try? await getVerifier().cancelVerification()
     }
 
-    private var dataDir: URL {
+    private static var dataDir: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("matrix", isDirectory: true)
     }
 
@@ -454,7 +480,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
     }
 
     private func makeBuilder(homeserver: String) throws -> ClientBuilder {
-        var data = dataDir
+        var data = Self.dataDir
         try FileManager.default.createDirectory(at: data, withIntermediateDirectories: true)
         // The store's passphrase is a this-device-only Keychain item, so a copy of the store in an
         // iCloud or computer backup could never be opened again anyway: keep it out of backups.
@@ -462,7 +488,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         noBackup.isExcludedFromBackup = true
         try data.setResourceValues(noBackup)
         try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
-        let store = SqliteStoreBuilder(dataPath: dataDir.path, cachePath: cacheDir.path)
+        let store = SqliteStoreBuilder(dataPath: Self.dataDir.path, cachePath: cacheDir.path)
             .passphrase(passphrase: Keychain.matrixStorePassphrase())
         return ClientBuilder()
             .homeserverUrl(url: homeserver)
@@ -582,7 +608,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
             // Start from an empty store. Files left by a setup that failed half way, or a store
             // restored from a backup without its this-device-only Keychain passphrase, can't be
             // opened and would make this new device's setup fail.
-            try? FileManager.default.removeItem(at: dataDir)
+            try? FileManager.default.removeItem(at: Self.dataDir)
             try? FileManager.default.removeItem(at: cacheDir)
             c = try await makeBuilder(homeserver: creds.homeserverUrl).build()
             try await c.login(username: creds.username, password: creds.password, initialDeviceName: "Vindhu", deviceId: nil)
@@ -598,7 +624,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
                 try await api.matrixClaimed()
             } catch {
                 try? await c.logout()
-                try? FileManager.default.removeItem(at: dataDir)
+                try? FileManager.default.removeItem(at: Self.dataDir)
                 try? FileManager.default.removeItem(at: cacheDir)
                 throw error
             }
@@ -778,8 +804,15 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         default: throw ChatRoomError.untrusted
         }
         guard try await room.latestEncryptionState() == .encrypted else { throw ChatRoomError.untrusted }
+        let (present, gone) = try await membersOf(room, fromServer: fromServer)
+        if gone.contains(match.matrixUserId) { throw ChatRoomError.ended }
+        guard present == [room.ownUserId(), match.matrixUserId] else { throw ChatRoomError.untrusted }
+    }
+
+    /// Who is in the room (or invited), and who left it.
+    private func membersOf(_ room: Room, fromServer: Bool) async throws -> (present: Set<String>, gone: Set<String>) {
         var present: Set<String> = []
-        var matchLeft = false
+        var gone: Set<String> = []
         let members: RoomMembersIterator
         if fromServer {
             members = try await room.members()
@@ -792,14 +825,19 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
                 case .join, .invite:
                     present.insert(member.userId)
                 case .leave, .ban:
-                    if member.userId == match.matrixUserId { matchLeft = true }
+                    gone.insert(member.userId)
                 default:
                     break
                 }
             }
         }
-        if matchLeft { throw ChatRoomError.ended }
-        guard present == [room.ownUserId(), match.matrixUserId] else { throw ChatRoomError.untrusted }
+        return (present, gone)
+    }
+
+    /// Someone else is in the room: messages still waiting to go out stay on this phone.
+    private func strangerFound(in room: Room) {
+        clientLock.withLockUnchecked { _ = strangerRooms.insert(room.id()) }
+        room.enableSendQueue(enable: false)
     }
 
     func messages(for match: Match) -> AsyncThrowingStream<[ChatMessage], Error> {
@@ -821,11 +859,12 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
                     // the match is gone from the room, the API says whether the match itself has ended.
                     let checking = CheckFlag()
                     let api = self.api
-                    let watcher = RoomInfoWatcher { info in
+                    let watcher = RoomInfoWatcher { [weak self] info in
                         let members = info.joinedMembersCount + info.invitedMembersCount
                         if info.membership == .left || info.membership == .banned {
                             continuation.finish(throwing: ChatRoomError.ended)
                         } else if members > 2 {
+                            self?.strangerFound(in: chatRoom)
                             continuation.finish(throwing: ChatRoomError.untrusted)
                         } else if members == 1, info.membership == .joined, checking.begin() {
                             Task {
@@ -833,6 +872,14 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
                                     continuation.finish(throwing: ChatRoomError.ended)
                                 }
                                 checking.end()
+                            }
+                        } else if members == 2, info.membership == .joined {
+                            // Still two people, but are they the same two?
+                            Task { [weak self] in
+                                guard let self, let now = try? await self.membersOf(chatRoom, fromServer: false),
+                                      !now.present.isSubset(of: allowed) else { return }
+                                self.strangerFound(in: chatRoom)
+                                continuation.finish(throwing: ChatRoomError.untrusted)
                             }
                         }
                     }
@@ -882,9 +929,11 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
 
     func retrySend(_ messageId: String, in match: Match) async throws {
         try await checkKey(match)
+        // Checked like on every send: the room may have changed since the message failed.
+        _ = try await room(for: match, membersFromServer: false)
         let (collector, timeline, c) = clientLock.withLockUnchecked { (collectors[match.id], timelines[match.id], client) }
         guard let itemId = collector?.failedItem(messageId), let timeline else { return }
-        if let c { await c.enableAllSendQueues(enable: true) }
+        if let c { await resumeSending(c) }
         _ = try await timeline.retrySend(itemId: itemId, target: .event)
     }
 
@@ -959,6 +1008,8 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
     }
 
     func trustNewIdentity(of match: Match) async throws {
+        // The held messages go out below, so the room is checked like on every send.
+        _ = try await room(for: match, membersFromServer: false)
         let c = try await getClient()
         if let identity = try await c.encryption().userIdentity(userId: match.matrixUserId, fallbackToServer: true) {
             // For a match we had verified, the warning only clears once that verification is withdrawn.
@@ -969,7 +1020,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         // Resend what the identity change held, including messages sent before this app launch.
         let (collector, timeline) = clientLock.withLockUnchecked { (collectors[match.id], timelines[match.id]) }
         guard let collector, let timeline else { return }
-        await c.enableAllSendQueues(enable: true)
+        await resumeSending(c)
         for itemId in collector.heldItems() {
             _ = try? await timeline.retrySend(itemId: itemId, target: .event)
         }
@@ -1017,6 +1068,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
             roomIds.removeAll()
             keyChangedIds.removeAll()
             identityChecked.removeAll()
+            strangerRooms.removeAll()
         }
         keyChanges.set([])
         paused = false
@@ -1025,7 +1077,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         backup.reset()
         Keychain.set("matrix_session", nil)
         Keychain.set("matrix_device_password", nil)
-        try? FileManager.default.removeItem(at: dataDir)
+        try? FileManager.default.removeItem(at: Self.dataDir)
         try? FileManager.default.removeItem(at: cacheDir)
     }
 

@@ -35,20 +35,21 @@ sealed interface VerificationState {
 data class VerificationEmoji(val symbol: String, val description: String)
 
 /**
- * Keeps one person from covering the app with verification requests: after "Not now" (or three
- * requests in ten minutes) their next ones are ignored for a while. They can still be asked first.
+ * Keeps one person from covering the app with verification requests (or making it look them up over
+ * and over): after "Not now", or three requests in ten minutes, their next ones are ignored for a
+ * while. They can still be asked first.
  */
 class VerificationRequestLimit(private val now: () -> Long = { System.nanoTime() / 1_000_000 }) {
-    private val shownAt = mutableMapOf<String, List<Long>>()
+    private val takenAt = mutableMapOf<String, List<Long>>()
     private val mutedUntil = mutableMapOf<String, Long>()
 
+    /** Counts a request from [userId]. False if it should be ignored. */
     @Synchronized
-    fun allows(userId: String): Boolean =
-        now() >= (mutedUntil[userId] ?: Long.MIN_VALUE) && recent(userId).size < MAX_SHOWN
-
-    @Synchronized
-    fun shown(userId: String) {
-        shownAt[userId] = recent(userId) + now()
+    fun take(userId: String): Boolean {
+        val recent = takenAt[userId].orEmpty().filter { now() - it < WINDOW_MS }
+        if (now() < (mutedUntil[userId] ?: Long.MIN_VALUE) || recent.size >= MAX_REQUESTS) return false
+        takenAt[userId] = recent + now()
+        return true
     }
 
     @Synchronized
@@ -56,10 +57,8 @@ class VerificationRequestLimit(private val now: () -> Long = { System.nanoTime()
         mutedUntil[userId] = now() + PAUSE_MS
     }
 
-    private fun recent(userId: String) = shownAt[userId].orEmpty().filter { now() - it < WINDOW_MS }
-
     private companion object {
-        const val MAX_SHOWN = 3
+        const val MAX_REQUESTS = 3
         const val WINDOW_MS = 10 * 60_000L
         const val PAUSE_MS = 5 * 60_000L
     }

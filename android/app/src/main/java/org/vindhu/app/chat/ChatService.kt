@@ -286,6 +286,8 @@ class MatrixChatService(
     override val keyChanged: StateFlow<Set<String>> = keyChangedIds
     /** Open chats whose match's security key has been checked. Nothing is sent before that. */
     private val identityChecked = MutableStateFlow<Set<String>>(emptySet())
+    /** Chat rooms someone else turned up in: their waiting messages are never sent. */
+    private val strangerRooms = ConcurrentHashMap.newKeySet<String>()
     /** Messages that failed to send, by message id, so they can be retried. */
     private val failedSends = ConcurrentHashMap<String, EventOrTransactionId>()
     private val http = OkHttpClient()
@@ -350,9 +352,15 @@ class MatrixChatService(
                 if (paused) return@withLock
                 runCatching { s.stop() }
                 runCatching { s.start() }
-                runCatching { c.enableAllSendQueues(true) }
+                runCatching { resumeSending(c) }
             }
         }
+    }
+
+    /** Switches sending back on everywhere, except where someone else is in the chat. */
+    private suspend fun resumeSending(c: Client) {
+        if (strangerRooms.isEmpty()) c.enableAllSendQueues(true)
+        else c.rooms().forEach { if (it.id() !in strangerRooms) it.enableSendQueue(true) }
     }
 
     // ---- Emoji verification ----
@@ -379,7 +387,8 @@ class MatrixChatService(
             scope.launch {
                 // A request never replaces one that's already on screen (the emoji would then show
                 // under the wrong name), and nobody can keep reopening the card over the whole app.
-                if (verificationState.value != VerificationState.Idle || !requestLimit.allows(sender)) return@launch
+                // Counted before the lookup, so strangers can't make this phone ask the API over and over.
+                if (verificationState.value != VerificationState.Idle || !requestLimit.take(sender)) return@launch
                 // A request from my own account means a new sign-in wants this phone to vouch for it.
                 // That's how someone who got into the email account would get the chat keys, so it
                 // gets its own warning instead of looking like a match.
@@ -394,8 +403,7 @@ class MatrixChatService(
                 synchronized(requestLimit) {
                     // Checked again: another one may have started during the lookup.
                     val incoming = VerificationState.Incoming(sender, name, details.flowId, ownDevice)
-                    if (!requestLimit.allows(sender) || !verificationState.compareAndSet(VerificationState.Idle, incoming)) return@launch
-                    requestLimit.shown(sender)
+                    if (!verificationState.compareAndSet(VerificationState.Idle, incoming)) return@launch
                     weStarted = false
                     saidMismatch = false
                     verifyingName = name
@@ -776,8 +784,15 @@ class MatrixChatService(
             else -> throw UntrustedChatException()
         }
         if (room.latestEncryptionState() != EncryptionState.ENCRYPTED) throw UntrustedChatException()
+        val (present, gone) = membersOf(room, fromServer)
+        if (match.matrixUserId in gone) throw ChatEndedException()
+        if (present != setOf(room.ownUserId(), match.matrixUserId)) throw UntrustedChatException()
+    }
+
+    /** Who is in the room (or invited), and who left it. */
+    private suspend fun membersOf(room: Room, fromServer: Boolean): Pair<Set<String>, Set<String>> {
         val present = mutableSetOf<String>()
-        var matchLeft = false
+        val gone = mutableSetOf<String>()
         (if (fromServer) room.members() else room.membersNoSync()).use { members ->
             while (true) {
                 val chunk = members.nextChunk(100u)
@@ -785,14 +800,13 @@ class MatrixChatService(
                 chunk.forEach {
                     when (it.membership) {
                         is MembershipState.Join, is MembershipState.Invite -> present += it.userId
-                        is MembershipState.Leave, is MembershipState.Ban -> if (it.userId == match.matrixUserId) matchLeft = true
+                        is MembershipState.Leave, is MembershipState.Ban -> gone += it.userId
                         else -> Unit
                     }
                 }
             }
         }
-        if (matchLeft) throw ChatEndedException()
-        if (present != setOf(room.ownUserId(), match.matrixUserId)) throw UntrustedChatException()
+        return present to gone
     }
 
     override fun messages(match: Match): Flow<List<ChatMessage>> = callbackFlow {
@@ -822,12 +836,23 @@ class MatrixChatService(
         // After an unmatch or block the server removes the room and kicks both of us out. If only
         // the match is gone from the room, the API says whether the match itself has ended.
         val checkingEnd = AtomicBoolean(false)
+        // Someone else is in the room: the chat closes, and messages still waiting to go out stay here.
+        fun strangerFound() {
+            strangerRooms += room.id()
+            runCatching { room.enableSendQueue(false) }
+            close(UntrustedChatException())
+        }
         val infoHandle = room.subscribeToRoomInfoUpdates(object : RoomInfoListener {
             override fun call(roomInfo: RoomInfo) {
                 val members = roomInfo.joinedMembersCount + roomInfo.invitedMembersCount
                 when {
                     roomInfo.membership == Membership.LEFT || roomInfo.membership == Membership.BANNED -> close(ChatEndedException())
-                    members > 2u -> close(UntrustedChatException())
+                    members > 2u -> strangerFound()
+                    // Still two people, but are they the same two?
+                    members == 2uL && roomInfo.membership == Membership.JOINED -> launch {
+                        val present = runCatching { membersOf(room, fromServer = false).first }.getOrDefault(emptySet())
+                        if ((present - allowed).isNotEmpty()) strangerFound()
+                    }
                     members == 1uL && roomInfo.membership == Membership.JOINED && checkingEnd.compareAndSet(false, true) -> launch {
                         val gone = runCatching { api.matches().none { it.id == match.id } }.getOrDefault(false)
                         if (gone) close(ChatEndedException())
@@ -931,14 +956,16 @@ class MatrixChatService(
     }
 
     override suspend fun retrySend(match: Match, messageId: String) {
-        checkKey(match)
+        val timeline = sendingTimeline(match)
         val id = failedSends.remove(messageId) ?: return
         val c = existingClient() ?: return
-        runCatching { c.enableAllSendQueues(true) }
-        timelines[match.id]?.retrySend(id, SendTarget.Event)
+        runCatching { resumeSending(c) }
+        timeline.retrySend(id, SendTarget.Event)
     }
 
     override suspend fun trustNewIdentity(match: Match) {
+        // The held messages go out below, so the room is checked like on every send.
+        roomFor(match, membersFromServer = false)
         val identity = client().encryption().userIdentity(match.matrixUserId, true)
         if (identity != null) {
             // For a match we had verified, the warning only clears once that verification is withdrawn.
@@ -947,7 +974,7 @@ class MatrixChatService(
         }
         keyChangedIds.update { it - match.id }
         // Same as retrySend: a send queue stopped by the held messages must run again.
-        existingClient()?.let { runCatching { it.enableAllSendQueues(true) } }
+        existingClient()?.let { runCatching { resumeSending(it) } }
         heldSends[match.id]?.forEach { id -> runCatching { timelines[match.id]?.retrySend(id, SendTarget.Event) } }
     }
 
@@ -991,6 +1018,7 @@ class MatrixChatService(
             heldSends.clear()
             keyChangedIds.value = emptySet()
             identityChecked.value = emptySet()
+            strangerRooms.clear()
             verifier = null
             verificationState.value = VerificationState.Idle
             backupState.value = BackupStatus.Off

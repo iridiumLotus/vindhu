@@ -512,6 +512,52 @@ describe("per-account limits", () => {
     }
     expect(codes.filter((c) => c === 429)).toHaveLength(10);
   });
+
+  it("can't be used up with a sign-in that no longer works", async () => {
+    const p = await person("Shiuna", "female");
+    const now = Math.floor(Date.now() / 1000);
+    const lostPhone = app.jwt.sign({ sub: p.id, iat: now - 300 } as { sub: string });
+    await db.query("UPDATE users SET tokens_valid_after = now() - interval '1 minute' WHERE id = $1", [p.id]);
+    const url = "/v1/interests/00000000-0000-4000-8000-000000000099";
+    for (let i = 0; i < 40; i++) expect((await call("POST", url, lostPhone)).status).toBe(401);
+    expect((await call("POST", url, p.token)).status).not.toBe(429);
+  });
+});
+
+describe("one IP address", () => {
+  it("can't lock someone else out of signing in", async () => {
+    const mailDb = pgDb(new PGlite());
+    await migrate(mailDb);
+    const codes: string[] = [];
+    const mailApp = await buildApp({
+      db: mailDb, config: { ...config, devOtp: false }, matrix,
+      mailer: { async send(_to, subject) { codes.push(subject.match(/\d{6}/)![0]); } },
+    });
+    const email = "target@example.com";
+    const post = async (step: string, remoteAddress: string, body: object = {}) =>
+      (await mailApp.inject({ method: "POST", url: `/v1/auth/email/${step}`, payload: { email, ...body }, remoteAddress })).statusCode;
+    // As if half a minute had passed, so only the hourly limits count.
+    const later = async () => {
+      await mailDb.query("UPDATE email_code_events SET at = at - interval '31 seconds'");
+      await mailDb.query("UPDATE email_codes SET expires_at = expires_at - interval '31 seconds'");
+    };
+    const wrong = () => ({ code: codes.at(-1) === "000000" ? "111111" : "000000" });
+    const statuses: number[] = [];
+    for (let i = 0; i < 5; i++) {
+      statuses.push(await post("request", "10.7.0.1"));
+      await later();
+    }
+    expect(statuses).toEqual([200, 200, 200, 200, 429]);
+    for (let i = 0; i < 4; i++) expect(await post("verify", "10.7.0.1", wrong())).toBe(401);
+    await mailDb.query("UPDATE email_codes SET attempts = 0");
+    expect(await post("verify", "10.7.0.1", wrong())).toBe(401);
+    expect(await post("verify", "10.7.0.1", wrong())).toBe(429);
+    // The owner, from their own connection, still gets a code and signs in.
+    expect(await post("request", "10.7.0.2")).toBe(200);
+    expect(await post("verify", "10.7.0.2", { code: codes.at(-1) })).toBe(200);
+    await mailApp.close();
+    await mailDb.close();
+  });
 });
 
 describe("the old chat admin account", () => {
@@ -530,8 +576,7 @@ describe("the old chat admin account", () => {
           if (req.method === "PUT") changed.push(JSON.parse(body));
           return send(200, { admin: true });
         }
-        // The first token stops working after one use, so the API signs in again.
-        return req.headers.authorization === "Bearer t1" && up ? send(401, {}) : send(200, { joined_rooms: [] });
+        return send(200, { joined_rooms: [] });
       });
     });
     await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
@@ -543,6 +588,7 @@ describe("the old chat admin account", () => {
       await admin.joinedRooms("@a:vindhu.test");
       await new Promise((r) => setTimeout(r, 50));
       expect(changed).toEqual([{ admin: false }]);
+      expect(tokens).toBe(1);
     } finally {
       server.close();
     }

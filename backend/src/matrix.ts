@@ -144,7 +144,10 @@ export class SynapseAdmin implements MatrixAdmin {
    * passwords, so anyone who knew the name could keep the API from signing in.
    */
   private getAdminToken(): Promise<string> {
-    if (this.adminToken) return Promise.resolve(this.adminToken);
+    if (this.adminToken) {
+      this.demoteLegacyOnce(this.adminToken);
+      return Promise.resolve(this.adminToken);
+    }
     // One login at a time: requests that arrive meanwhile wait for it.
     this.adminLogin ??= this.loginAdmin().finally(() => {
       this.adminLogin = null;
@@ -163,12 +166,16 @@ export class SynapseAdmin implements MatrixAdmin {
     });
     if (!res.ok) throw new Error(`Admin login failed: ${res.status}`);
     this.adminToken = ((await res.json()) as { access_token: string }).access_token;
-    // Tried again at the next sign-in or restart if it fails.
-    this.legacyDemoted ??= this.demoteLegacyAdmin(this.adminToken).catch((e) => {
+    this.demoteLegacyOnce(this.adminToken);
+    return this.adminToken;
+  }
+
+  /** In the background. Tried again with the next admin request if it fails. */
+  private demoteLegacyOnce(token: string): void {
+    this.legacyDemoted ??= this.demoteLegacyAdmin(token).catch((e) => {
       console.warn("Taking admin rights from the old @vindhu-admin account failed; will retry:", (e as Error).message);
       this.legacyDemoted = null;
     });
-    return this.adminToken;
   }
 
   private legacyDemoted: Promise<void> | null = null;

@@ -96,6 +96,7 @@ final class AppModel {
             return
         }
         #endif
+        MatrixChatService.clearAfterReinstall()
         state = Keychain.get("api_token") == nil ? .signedOut : await loadMe()
     }
 

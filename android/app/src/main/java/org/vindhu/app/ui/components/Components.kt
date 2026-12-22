@@ -3,7 +3,9 @@ package org.vindhu.app.ui.components
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.view.Window
 import android.view.WindowManager
+import java.util.WeakHashMap
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.layout.Arrangement
@@ -91,7 +93,8 @@ fun Loading(modifier: Modifier = Modifier) {
 
 /**
  * Keeps the screen out of screenshots, screen recordings and the recent-apps preview while
- * shown (FLAG_SECURE). Counted, so two secure screens overlapping don't clear each other.
+ * shown (FLAG_SECURE). Counted per window (split screen can have two), so two secure screens
+ * overlapping don't clear each other.
  * Demo mode (debug builds only, sample data) is left capturable for store screenshots.
  */
 @Composable
@@ -100,14 +103,15 @@ fun SecureWindow() {
     DisposableEffect(context) {
         val demo = (context.applicationContext as? VindhuApplication)?.container?.demo == true
         val window = context.findActivity()?.window?.takeUnless { demo }
-        if (window != null && secureCount++ == 0) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        fun count(change: Int) = ((secureCounts[window] ?: 0) + change).also { secureCounts[window] = it }
+        if (window != null && count(1) == 1) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         onDispose {
-            if (window != null && --secureCount == 0) window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            if (window != null && count(-1) == 0) window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         }
     }
 }
 
-private var secureCount = 0
+private val secureCounts = WeakHashMap<Window, Int>()
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
