@@ -53,6 +53,11 @@ export interface Config {
    * API response (and the apps fill it in) instead of by email. Leave empty in normal operation.
    */
   testEmails: string[];
+  /**
+   * More words or phrases that profiles may not contain, on top of the built-in list (see
+   * wordFilter.ts), for example in the local language.
+   */
+  blockedWords?: string[];
   /** Who may sign in to the moderation dashboard (/admin) with an emailed code. Empty = dashboard off. */
   adminEmails: string[];
   /**
@@ -125,6 +130,7 @@ export function loadConfig(): Config {
     turnstileSecret: process.env.TURNSTILE_SECRET?.trim() || null,
     testEmails: (process.env.TEST_EMAILS ?? "").split(",").map((e) => e.trim().toLowerCase()).filter(Boolean),
     adminEmails: (process.env.ADMIN_EMAILS ?? "").split(",").map((e) => e.trim().toLowerCase()).filter(Boolean),
+    blockedWords: (process.env.BLOCKED_WORDS ?? "").split(",").map((w) => w.trim()).filter(Boolean),
     adminPublic: process.env.ADMIN_PUBLIC === "true",
     adminUrl: process.env.ADMIN_URL || null,
     dockerGateway: readDefaultGateway(),

@@ -754,6 +754,28 @@ describe("optional profile fields, statuses and hidden names", () => {
     expect((await call("GET", "/v1/me", z.token)).body.profile).toMatchObject({ details: {}, interests: [] });
   });
 
+  it("refuses offensive words in every written field, without repeating them", async () => {
+    const z = await signUp("7790040", minimal);
+    for (const field of ["displayName", "about", "job", "education", "atoll", "island"]) {
+      const res = await call("PUT", "/v1/me/profile", z.token, { ...minimal, [field]: "Fuck you" });
+      expect(res).toMatchObject({ status: 400, body: { error: "text_not_allowed" } });
+      expect(JSON.stringify(res.body)).not.toMatch(/fuck/i);
+    }
+    expect((await call("GET", "/v1/me", z.token)).body.profile).toMatchObject({ displayName: "Zara", about: "" });
+    expect((await call("PUT", "/v1/me/profile", z.token, { ...minimal, about: "Class teacher from Essex" })).status).toBe(200);
+  });
+
+  it("still lets someone edit the rest when saved text has a word that was blocked later", async () => {
+    const z = await signUp("7790041", { ...minimal, about: "I like zorble" });
+    await app.close();
+    app = await buildApp({ db: ownDb, config: { ...config, blockedWords: ["zorble"] }, matrix: fakeMatrix });
+    const save = (more: object) => call("PUT", "/v1/me/profile", z.token, { ...minimal, about: "I like zorble", ...more });
+    expect((await save({ job: "Teacher" })).status).toBe(200);
+    expect((await save({ about: "I love zorble" })).status).toBe(400);
+    expect((await save({ about: "I like tea" })).status).toBe(200);
+    expect((await save({})).status).toBe(400);
+  });
+
   it("lets someone withdraw an unanswered interest", async () => {
     const her = await signUp("7790020", minimal);
     const him = await signUp("7790021", { ...minimal, displayName: "Ibrahim", gender: "male" });

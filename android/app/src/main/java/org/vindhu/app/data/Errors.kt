@@ -25,6 +25,7 @@ fun apiErrorMessage(status: Int, code: String, retryAfterSeconds: Int? = null): 
     status == 429 -> "Too many tries. Please wait a few minutes and try again."
     code == "fresh_sign_in_required" -> "For your safety, sign in again before you move your chats."
     code == "chat_already_set_up" -> "Your chats are set up on another phone."
+    code == "text_not_allowed" -> "Some words in your profile aren't allowed. Please change them."
     code == "banned" -> "This account can't use Vindhu."
     status == 401 -> "You've been signed out. Sign in again."
     status >= 500 -> "Vindhu isn't responding right now. Try again in a minute."

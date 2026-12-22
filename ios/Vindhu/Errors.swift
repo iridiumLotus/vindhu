@@ -26,6 +26,7 @@ func apiErrorMessage(status: Int, code: String, retryAfter: Int? = nil) -> Strin
     case (429, _): return "Too many tries. Please wait a few minutes and try again."
     case (_, "fresh_sign_in_required"): return "For your safety, sign in again before you move your chats."
     case (_, "chat_already_set_up"): return "Your chats are set up on another phone."
+    case (_, "text_not_allowed"): return "Some words in your profile aren't allowed. Please change them."
     case (_, "banned"): return "This account can't use Vindhu."
     case (401, _): return "You've been signed out. Sign in again."
     case (500..., _): return "Vindhu isn't responding right now. Try again in a minute."

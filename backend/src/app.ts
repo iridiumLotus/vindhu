@@ -12,6 +12,7 @@ import { deleteAccountPage, privacyPage } from "./pages.js";
 import { signInEmail } from "./emails.js";
 import { registerWaitlist } from "./waitlist.js";
 import { notifyModerators, registerAdmin } from "./admin.js";
+import { createWordFilter } from "./wordFilter.js";
 
 declare module "@fastify/jwt" {
   interface FastifyJWT {
@@ -223,6 +224,7 @@ function safeEqual(a: string, b: string): boolean {
 export async function buildApp(deps: AppDeps) {
   const { db, config, matrix } = deps;
   const mailer = deps.mailer ?? new LogMailer();
+  const textNotAllowed = createWordFilter(config.blockedWords);
   // Only proxies on our own network (Caddy, a Cloudflare tunnel) are trusted. The client's address
   // is the last one they add, so X-Forwarded-For values a client writes itself can't dodge IP limits.
   const app = Fastify({
@@ -679,8 +681,18 @@ export async function buildApp(deps: AppDeps) {
     };
   });
 
-  app.put("/v1/me/profile", { preHandler: authenticate }, async (req) => {
+  app.put("/v1/me/profile", { preHandler: authenticate }, async (req, reply) => {
     const p = profileInput.parse(req.body);
+    // Only text that changed is checked: the apps send the whole profile with every save, and a word
+    // blocked later must not stop someone from changing anything else.
+    const saved = await myProfile(req.uid);
+    const written = [
+      [p.displayName, saved?.display_name], [p.about, saved?.about], [p.job, saved?.job],
+      [p.education, saved?.education], [p.atoll, saved?.atoll], [p.island, saved?.island],
+    ];
+    if (written.some(([text, before]) => text !== before && textNotAllowed(text!))) {
+      return reply.code(400).send({ error: "text_not_allowed" });
+    }
     await db.query(
       `INSERT INTO profiles (user_id, display_name, gender, birth_date, atoll, island, job, education, height_cm, marital_status, about, looking_for, name_hidden, art, art_hue, details, interests)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, COALESCE($16::jsonb, '{}'), COALESCE($17::text[], '{}'))
