@@ -89,8 +89,8 @@ jobs:
           sleep 3
           q() { docker exec -e PGPASSWORD="$2" pg psql -h 127.0.0.1 -U "$1" -d "$3" -tAc "$4"; }
           migrate() {
-            docker exec pg psql -v ON_ERROR_STOP=1 -q -U vindhu -d postgres -v pw=syn -f /docker-entrypoint-initdb.d/synapse-role.psql
-            docker exec pg psql -v ON_ERROR_STOP=1 -q -U vindhu -d postgres -v pw=api -f /docker-entrypoint-initdb.d/api-role.psql
+            docker exec pg psql -v ON_ERROR_STOP=1 -q -U vindhu -d postgres -f /docker-entrypoint-initdb.d/synapse-role.psql
+            docker exec pg psql -v ON_ERROR_STOP=1 -q -U vindhu -d postgres -f /docker-entrypoint-initdb.d/api-role.psql
           }
           test "$(q synapse syn synapse 'select current_user')" = synapse
           test "$(q vindhu x postgres "select rolsuper from pg_roles where rolname = 'synapse'")" = f

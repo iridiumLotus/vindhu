@@ -76,9 +76,9 @@ fi
 # tables change owner, and a running one would still be signed in with the old login.
 docker compose stop synapse api 2>/dev/null || true
 docker compose up -d --wait db
-docker compose exec -T db psql -v ON_ERROR_STOP=1 -q -U vindhu -d postgres -v pw="$SYNAPSE_DB_PASSWORD" \
+docker compose exec -T db psql -v ON_ERROR_STOP=1 -q -U vindhu -d postgres \
   -f /docker-entrypoint-initdb.d/synapse-role.psql
-docker compose exec -T db psql -v ON_ERROR_STOP=1 -q -U vindhu -d postgres -v pw="$API_DB_PASSWORD" \
+docker compose exec -T db psql -v ON_ERROR_STOP=1 -q -U vindhu -d postgres \
   -f /docker-entrypoint-initdb.d/api-role.psql
 
 docker compose up -d --build --remove-orphans

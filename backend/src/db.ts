@@ -125,6 +125,9 @@ CREATE TABLE IF NOT EXISTS name_shares (
 ALTER TABLE users ADD COLUMN IF NOT EXISTS matrix_claimed boolean NOT NULL DEFAULT false;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS matrix_reset_at timestamptz;
 
+-- Sign-ins from before this moment no longer work (set when the account moves to another phone).
+ALTER TABLE users ADD COLUMN IF NOT EXISTS tokens_valid_after timestamptz;
+
 -- Which version of the terms of use someone agreed to, and when (see TERMS_VERSION).
 ALTER TABLE users ADD COLUMN IF NOT EXISTS terms_version text;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS terms_accepted_at timestamptz;

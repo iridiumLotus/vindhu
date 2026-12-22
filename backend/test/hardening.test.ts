@@ -1,9 +1,11 @@
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { PGlite } from "@electric-sql/pglite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { buildApp } from "../src/app.js";
 import type { Config } from "../src/config.js";
 import { migrate, type Db } from "../src/db.js";
-import { matrixUserId, roomProblem, type MatrixAdmin, type StateEvent } from "../src/matrix.js";
+import { matrixUserId, roomProblem, SynapseAdmin, type MatrixAdmin, type StateEvent } from "../src/matrix.js";
 
 const config: Config = {
   port: 0,
@@ -469,6 +471,80 @@ describe("sign-in codes", () => {
     } finally {
       await strict.close();
       await db.query("DELETE FROM email_code_events");
+    }
+  });
+});
+
+describe("moving to another phone", () => {
+  it("ends every earlier sign-in, and keeps the new phone's", async () => {
+    const p = await person("Mizna", "female");
+    const now = Math.floor(Date.now() / 1000);
+    const oldPhone = app.jwt.sign({ sub: p.id, iat: now - 300 } as { sub: string });
+    const newPhone = app.jwt.sign({ sub: p.id, iat: now - 5 } as { sub: string });
+    expect((await call("GET", "/v1/me", oldPhone)).status).toBe(200);
+    await db.query("UPDATE users SET matrix_claimed = true WHERE id = $1", [p.id]);
+    const real = matrix.setPassword;
+    matrix.setPassword = async () => "reset";
+    try {
+      expect((await call("POST", "/v1/me/matrix-credentials", newPhone, { reset: true })).status).toBe(200);
+      // The old phone can't slip in before the new one has claimed the chat account, or do anything else.
+      expect((await call("POST", "/v1/me/matrix-credentials", oldPhone)).status).toBe(401);
+      expect((await call("GET", "/v1/me", oldPhone)).status).toBe(401);
+      expect((await call("DELETE", "/v1/me", oldPhone)).status).toBe(401);
+      // The new phone carries on: it claims the account, or asks again if setting up chat failed.
+      expect((await call("POST", "/v1/me/matrix-credentials", newPhone)).status).toBe(200);
+      expect((await call("POST", "/v1/me/matrix-claimed", newPhone)).status).toBe(200);
+      expect((await call("GET", "/v1/me", newPhone)).status).toBe(200);
+    } finally {
+      matrix.setPassword = real;
+    }
+  });
+});
+
+describe("per-account limits", () => {
+  it("count the account however the authorization header is written", async () => {
+    const p = await person("Looth", "male");
+    const spellings = [`Bearer ${p.token}`, `bearer ${p.token}`, `BEARER ${p.token}`, `bearer\tx ${p.token}`];
+    // 30 interests a day per account, whatever address they come from.
+    const codes: number[] = [];
+    for (let i = 0; i < 40; i++) {
+      codes.push((await call("POST", `/v1/interests/00000000-0000-4000-8000-0000000000${10 + i}`, undefined, undefined, { authorization: spellings[i % 4]! })).status);
+    }
+    expect(codes.filter((c) => c === 429)).toHaveLength(10);
+  });
+});
+
+describe("the old chat admin account", () => {
+  it("is tried again when taking its rights fails", async () => {
+    let up = false;
+    const changed: unknown[] = [];
+    let tokens = 0;
+    const server = createServer((req, res) => {
+      let body = "";
+      req.on("data", (d) => (body += d)).on("end", () => {
+        const send = (code: number, o: unknown) => res.writeHead(code, { "content-type": "application/json" }).end(JSON.stringify(o));
+        if (req.url!.endsWith("/register")) return req.method === "GET" ? send(200, { nonce: "n" }) : send(400, { errcode: "M_USER_IN_USE" });
+        if (req.url!.endsWith("/login")) return send(200, { access_token: `t${++tokens}` });
+        if (decodeURIComponent(req.url!).includes("@vindhu-admin:")) {
+          if (!up) return send(503, {});
+          if (req.method === "PUT") changed.push(JSON.parse(body));
+          return send(200, { admin: true });
+        }
+        // The first token stops working after one use, so the API signs in again.
+        return req.headers.authorization === "Bearer t1" && up ? send(401, {}) : send(200, { joined_rooms: [] });
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    try {
+      const admin = new SynapseAdmin({ ...config.matrix, internalUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}` });
+      await admin.joinedRooms("@a:vindhu.test");
+      await new Promise((r) => setTimeout(r, 50));
+      up = true;
+      await admin.joinedRooms("@a:vindhu.test");
+      await new Promise((r) => setTimeout(r, 50));
+      expect(changed).toEqual([{ admin: false }]);
+    } finally {
+      server.close();
     }
   });
 });

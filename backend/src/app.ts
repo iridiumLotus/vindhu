@@ -49,6 +49,8 @@ const OTP_SENDS_PER_HOUR_GLOBAL = 300;
  * it (see below), so they have a ceiling of their own.
  */
 const OTP_MEMBER_SENDS_PER_HOUR_OVER_LIMIT = 300;
+/** That ceiling is lowered by a random number below this, anew for every request. */
+const OTP_MEMBER_SENDS_SPREAD = 100;
 /**
  * Someone who keeps hammering a limit (this many refused tries in an hour) only gets "try
  * later", without the time: a person who mistyped gets told how long to wait, a script doesn't.
@@ -279,10 +281,11 @@ export async function buildApp(deps: AppDeps) {
    * own check, and a forged token naming someone else must not use up their limit.
    */
   function perAccount(req: FastifyRequest): string {
-    const h = req.headers.authorization;
-    if (h?.startsWith("Bearer ")) {
+    // Read the way @fastify/jwt reads it ("bearer" in any case), or one spelling would skip the limit.
+    const token = /^Bearer\s/i.test(req.headers.authorization ?? "") ? req.headers.authorization!.split(" ")[1] : undefined;
+    if (token) {
       try {
-        const sub = app.jwt.verify<{ sub?: string }>(h.slice(7))?.sub;
+        const sub = app.jwt.verify<{ sub?: string }>(token)?.sub;
         if (sub) return `user:${sub}`;
       } catch {
         // fall through to the IP
@@ -297,8 +300,13 @@ export async function buildApp(deps: AppDeps) {
     } catch {
       return reply.code(401).send({ error: "unauthorized" });
     }
-    const rows = await db.query<{ banned: boolean }>("SELECT banned FROM users WHERE id = $1", [req.user.sub]);
-    if (rows.length === 0 || rows[0].banned) return reply.code(401).send({ error: "unauthorized" });
+    const [user] = await db.query<{ banned: boolean; valid_after: number | null }>(
+      "SELECT banned, extract(epoch FROM tokens_valid_after)::float AS valid_after FROM users WHERE id = $1",
+      [req.user.sub],
+    );
+    if (!user || user.banned) return reply.code(401).send({ error: "unauthorized" });
+    // Signed in before the account moved to another phone: the old phone may be lost or stolen.
+    if (user.valid_after !== null && (req.user.iat ?? 0) < user.valid_after) return reply.code(401).send({ error: "unauthorized" });
     req.uid = req.user.sub;
   }
 
@@ -548,7 +556,9 @@ export async function buildApp(deps: AppDeps) {
           overCap = true;
           deliver =
             (await db.query("SELECT 1 FROM users WHERE email = $1", [email])).length > 0 &&
-            c.over_cap < OTP_MEMBER_SENDS_PER_HOUR_OVER_LIMIT;
+            // Not an exact number: with one, someone holding many accounts could fill it to the last
+            // place and tell from their own inbox whether another address used that place.
+            c.over_cap < OTP_MEMBER_SENDS_PER_HOUR_OVER_LIMIT - randomInt(OTP_MEMBER_SENDS_SPREAD);
         }
         if (c.fails >= OTP_FAILS_PER_HOUR) return refuse(reply, email, "too_many_attempts", 3600 - (c.oldest_fail_age ?? 0));
         if (c.hour >= OTP_SENDS_PER_HOUR) return refuse(reply, email, "too_many_requests", 3600 - (c.oldest_sent_age ?? 0));
@@ -762,8 +772,9 @@ export async function buildApp(deps: AppDeps) {
    * Issues a random, single-use Matrix password. The app logs in with it, replaces it with a
    * password only the phone knows, then calls /matrix-claimed. After that the API refuses to
    * issue credentials again, except as an explicit reset right after a fresh sign-in
-   * (new phone). A reset signs out every device, and the user's matches see a changed
-   * identity they must accept before any message is sent to it. See docs/THREAT_MODEL.md.
+   * (new phone). A reset signs out every device, here too (older sign-ins stop working), and the
+   * user's matches see a changed identity they must accept before any message is sent to it.
+   * See docs/THREAT_MODEL.md.
    */
   app.post(
     "/v1/me/matrix-credentials",
@@ -787,7 +798,13 @@ export async function buildApp(deps: AppDeps) {
       const password = oneTimePassword();
       const result = await matrix.setPassword(localpart, password, CHAT_DISPLAY_NAME);
       if (result === "reset") {
-        await db.query("UPDATE users SET matrix_claimed = false, matrix_reset_at = now() WHERE id = $1", [req.uid]);
+        // A move (not a retry of a first setup that failed half way) also ends every older sign-in.
+        await db.query(
+          `UPDATE users SET matrix_claimed = false, matrix_reset_at = now(),
+             tokens_valid_after = CASE WHEN $2 THEN to_timestamp($3::float8) ELSE tokens_valid_after END
+           WHERE id = $1`,
+          [req.uid, claimed, req.user.iat ?? 0],
+        );
       }
       return {
         homeserverUrl: config.matrix.publicUrl,

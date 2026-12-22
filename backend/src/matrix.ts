@@ -163,14 +163,15 @@ export class SynapseAdmin implements MatrixAdmin {
     });
     if (!res.ok) throw new Error(`Admin login failed: ${res.status}`);
     this.adminToken = ((await res.json()) as { access_token: string }).access_token;
-    if (!this.legacyChecked) {
-      this.legacyChecked = true;
-      void this.demoteLegacyAdmin(this.adminToken).catch(() => {});
-    }
+    // Tried again at the next sign-in or restart if it fails.
+    this.legacyDemoted ??= this.demoteLegacyAdmin(this.adminToken).catch((e) => {
+      console.warn("Taking admin rights from the old @vindhu-admin account failed; will retry:", (e as Error).message);
+      this.legacyDemoted = null;
+    });
     return this.adminToken;
   }
 
-  private legacyChecked = false;
+  private legacyDemoted: Promise<void> | null = null;
 
   /**
    * Older versions used a fixed name, @vindhu-admin, for the admin bot. Anyone who ever learned
@@ -182,8 +183,11 @@ export class SynapseAdmin implements MatrixAdmin {
     const url = `${this.cfg.internalUrl}/_synapse/admin/v2/users/${encodeURIComponent(legacy)}`;
     const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
     const res = await timedFetch(url, { headers });
-    if (!res.ok || ((await res.json()) as { admin?: boolean }).admin !== true) return;
-    await timedFetch(url, { method: "PUT", headers, body: JSON.stringify({ admin: false }) });
+    if (res.status === 404) return;
+    if (!res.ok) throw new Error(`lookup: ${res.status}`);
+    if (((await res.json()) as { admin?: boolean }).admin !== true) return;
+    const put = await timedFetch(url, { method: "PUT", headers, body: JSON.stringify({ admin: false }) });
+    if (!put.ok) throw new Error(`change: ${put.status}`);
   }
 
   /** An admin request. If Synapse no longer accepts the token, signs in again once and retries. */
