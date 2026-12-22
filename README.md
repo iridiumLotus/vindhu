@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/logo-dark.svg">
-    <img src="docs/images/logo-light.svg" width="260" alt="The Vindhu logo: a heart that fills with blossoms">
+    <img src="docs/images/logo-light.svg" width="300" alt="The Vindhu logo: blossoms circle a heart and fill it with flowers">
   </picture>
 </p>
 
