@@ -96,7 +96,7 @@ jobs:
           docker exec pg psql -q -U vindhu -d synapse -c "CREATE TABLE t (id serial PRIMARY KEY); CREATE SEQUENCE s; CREATE VIEW v AS SELECT 1 AS x; ALTER TABLE t OWNER TO vindhu; ALTER SEQUENCE s OWNER TO vindhu; ALTER VIEW v OWNER TO vindhu; ALTER DATABASE synapse OWNER TO vindhu"
           migrate
           test "$(q vindhu x synapse "select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and pg_get_userbyid(c.relowner) <> 'synapse'")" = 0
-          test "$(q synapse syn synapse 'insert into t default values returning id')" = 1
+          test "$(q synapse syn synapse 'with i as (insert into t default values returning id) select id from i')" = 1
           echo "database roles ok"
 
       # Requests through the kit's Caddyfile, with stand-ins for the API and Synapse that say which
