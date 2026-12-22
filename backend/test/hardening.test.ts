@@ -573,6 +573,40 @@ describe("one IP address", () => {
   });
 });
 
+describe("trying codes nobody asked for", () => {
+  it("doesn't show whether someone is signing in", async () => {
+    const mailDb = pgDb(new PGlite());
+    await migrate(mailDb);
+    const codes: string[] = [];
+    const mailApp = await buildApp({
+      db: mailDb, config: { ...config, devOtp: false }, matrix,
+      mailer: { async send(_to, subject) { codes.push(subject.match(/\d{6}/)![0]); } },
+    });
+    const post = async (step: string, email: string, remoteAddress: string, body: object = {}) => {
+      const r = await mailApp.inject({ method: "POST", url: `/v1/auth/email/${step}`, payload: { email, ...body }, remoteAddress });
+      return `${r.statusCode} ${r.json().error ?? "ok"}`;
+    };
+    const tries = async (email: string, code: string, ip: string) => {
+      const out: string[] = [];
+      for (let i = 0; i < 6; i++) out.push(await post("verify", email, ip, { code }));
+      return out;
+    };
+    await post("request", "busy@example.com", "10.8.0.1");
+    const wrong = codes[0] === "000000" ? "111111" : "000000";
+    const busy = await tries("busy@example.com", wrong, "10.8.0.2");
+    expect(busy).toEqual([...Array(5).fill("401 invalid_code"), "429 too_many_attempts"]);
+    expect(await tries("quiet@example.com", wrong, "10.8.0.3")).toEqual(busy);
+    // Nor once the code has run out.
+    await post("request", "late@example.com", "10.8.0.4");
+    await mailDb.query("UPDATE email_codes SET expires_at = now() - interval '1 minute'");
+    expect(await tries("late@example.com", codes[1] === "000000" ? "111111" : "000000", "10.8.0.5")).toEqual(busy);
+    // Whoever has the code is told.
+    expect(await post("verify", "late@example.com", "10.8.0.6", { code: codes[1] })).toBe("401 code_expired");
+    await mailApp.close();
+    await mailDb.close();
+  });
+});
+
 describe("the ceiling for emails past the mail limit", () => {
   it("frees no places while the hour lasts", async () => {
     const mailDb = pgDb(new PGlite());

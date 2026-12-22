@@ -474,7 +474,17 @@ ${evidenceHtml(r)}${closed}${actions}
     guarded(async (req, reply, who) => {
       const closed = (req.query as { status?: string }).status === "closed";
       const rows = await db.query<ReportRow>(
-        `${REPORT_SELECT} WHERE r.status ${closed ? "<>" : "="} 'open' ORDER BY r.created_at ${closed ? "DESC" : "ASC"} LIMIT 200`,
+        closed
+          ? `${REPORT_SELECT} WHERE r.status <> 'open' ORDER BY r.created_at DESC LIMIT 200`
+          : // Everyone's first open report, oldest first, then everyone's second, and so on: one person
+            // sending hundreds can't push the others off the page.
+            `${REPORT_SELECT}
+             JOIN (SELECT id, row_number() OVER (PARTITION BY coalesce(reporter, id) ORDER BY created_at, id) AS turn
+                   FROM reports WHERE status = 'open') q ON q.id = r.id
+             ORDER BY q.turn, r.created_at LIMIT 200`,
+      );
+      const [{ total }] = await db.query<{ total: number }>(
+        `SELECT count(*)::int AS total FROM reports WHERE status ${closed ? "<>" : "="} 'open'`,
       );
       const title = closed ? "Closed reports" : "Open reports";
       const body =
@@ -488,7 +498,7 @@ ${evidenceHtml(r)}${closed}${actions}
 <span><span class="tag">${w.android}</span> Android</span><span><span class="tag">${w.ios}</span> iPhone</span>
 <span class="muted small">${w.people} ${w.people === 1 ? "person" : "people"} confirmed · ${w.unconfirmed} not confirmed yet</span></div></section>`
         : "";
-      return send(reply, 200, adminPage(title, `${waiting}<h1>${title} <span class="muted">(${rows.length})</span></h1>${body}`, who));
+      return send(reply, 200, adminPage(title, `${waiting}<h1>${title} <span class="muted">(${total > rows.length ? `${rows.length} of ${total}` : total})</span></h1>${body}`, who));
     }),
   );
 

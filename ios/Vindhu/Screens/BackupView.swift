@@ -39,9 +39,10 @@ enum RecoveryKeyVault {
     }
 
     /// Account deletion: the copy in iCloud Keychain goes too. Call while the chat session is still saved.
-    static func delete() {
+    /// `userId` is the account's chat ID; without it only the older item below can be looked at.
+    static func delete(userId: String?) {
         let mine = Keychain.get(MatrixChatService.recoveryKeyName)
-        SecItemDelete(base(account) as CFDictionary)
+        if let userId { SecItemDelete(base("\(legacyAccount) (\(userId))") as CFDictionary) }
         // The older, shared item is only this account's if it holds the same key.
         if let mine, load(legacyAccount) == mine { SecItemDelete(base(legacyAccount) as CFDictionary) }
     }

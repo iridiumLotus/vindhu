@@ -695,14 +695,16 @@ export async function buildApp(deps: AppDeps) {
       );
       const expected = hashOtp(config.otpPepper, `email:${email}`, body.code);
       if (rows.length === 0) {
-        if (!isTest) failsByIp.refund(ipAndEmail);
-        // No usable code: say why, so the app can offer a new one.
-        const [state] = await db.query<{ used_up: boolean; expired: boolean }>(
-          "SELECT attempts >= $2 AS used_up, expires_at <= now() AS expired FROM email_codes WHERE email = $1",
+        // No usable code. Why is only said to someone who has the code that was sent, so the app can
+        // offer a new one. For anyone else it's a wrong guess like any other: otherwise asking again
+        // and again would show when somebody is signing in.
+        const [state] = await db.query<{ code_hash: string; used_up: boolean; expired: boolean }>(
+          "SELECT code_hash, attempts >= $2 AS used_up, expires_at <= now() AS expired FROM email_codes WHERE email = $1",
           [email, OTP_MAX_ATTEMPTS],
         );
-        const error = !state || state.expired ? "code_expired" : state.used_up ? "code_used_up" : "invalid_code";
-        return reply.code(401).send({ error });
+        if (!state || !safeEqual(state.code_hash, expected)) return reply.code(401).send({ error: "invalid_code" });
+        if (!isTest) failsByIp.refund(ipAndEmail);
+        return reply.code(401).send({ error: state.expired ? "code_expired" : state.used_up ? "code_used_up" : "invalid_code" });
       }
       if (!safeEqual(rows[0].code_hash, expected)) {
         if (!isTest) await db.query("INSERT INTO email_code_events (email, kind) VALUES ($1, 'failed')", [email]);

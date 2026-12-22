@@ -352,6 +352,22 @@ describe("moderating reports", () => {
     expect(locks).toHaveLength(0);
   });
 
+  it("still shows everyone's report when one person sends hundreds", async () => {
+    const flood = await person("Flooder", "female");
+    const quiet = await person("Quiet", "female");
+    const b = await person("Target", "male");
+    await db.query(
+      `INSERT INTO reports (reporter, reported, reason, created_at)
+       SELECT $1, $2, 'other', now() - interval '2 days' + make_interval(secs => i) FROM generate_series(1, 250) i`,
+      [flood.id, b.id],
+    );
+    await db.query("INSERT INTO reports (reporter, reported, reason, details) VALUES ($1, $2, 'underage', 'please look at this')", [quiet.id, b.id]);
+    const list = await inject("GET", "/admin", { cookie: await signIn() });
+    expect(list.body).toContain("please look at this");
+    expect(list.body).toMatch(/Open reports <span class="muted">\(200 of \d+\)/);
+    await db.query("DELETE FROM reports WHERE reported = $1", [b.id]);
+  });
+
   it("keeps the reports open when the chat account couldn't be locked, and can lock it again", async () => {
     const a = await person("Raufa", "female");
     const b = await person("Nasih", "male");

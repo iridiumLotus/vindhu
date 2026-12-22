@@ -54,6 +54,7 @@ import org.matrix.rustcomponents.sdk.IdentityStatusChangeListener
 import uniffi.matrix_sdk_crypto.IdentityState
 import org.vindhu.app.data.FriendlyException
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import org.vindhu.app.data.ApiClient
 import org.vindhu.app.data.ChatMessage
 import org.vindhu.app.data.ChatPhoto
@@ -319,9 +320,12 @@ class MatrixChatService(
      * message could go out just as it finds out.
      */
     private val caughtUp = MutableStateFlow(false)
+    /** Goes up each time the connection is lost or sync catches up: a check from before that no longer counts. */
+    private val syncEpoch = AtomicInteger()
     private var sendQueueHandle: TaskHandle? = null
     private var restartJob: Job? = null
-    private var resumeJob: Job? = null
+    @Volatile private var resumeJob: Job? = null
+    private var backupJob: Job? = null
     @Volatile private var restartDelayMs = RESTART_MIN_MS
 
     init {
@@ -356,7 +360,9 @@ class MatrixChatService(
                 when (state) {
                     // Each of these is set once an answer from the server has been taken in.
                     RoomListServiceState.SETTING_UP, RoomListServiceState.RECOVERING, RoomListServiceState.RUNNING ->
-                        if (caughtUp.compareAndSet(expect = false, update = true)) {
+                        if (!caughtUp.value) {
+                            syncEpoch.incrementAndGet()
+                            caughtUp.value = true
                             resumeJob?.cancel()
                             resumeJob = scope.launch { resumeSending() }
                         }
@@ -374,6 +380,8 @@ class MatrixChatService(
     /** Nothing more goes out until sync has answered again. New messages wait on this phone. */
     private fun lostTouch() {
         caughtUp.value = false
+        syncEpoch.incrementAndGet()
+        resumeJob?.cancel()
         watched.values.forEach { stopSending(it.room) }
     }
 
@@ -400,8 +408,9 @@ class MatrixChatService(
             var again = false
             watched.values.forEach { chat ->
                 try {
+                    val since = syncEpoch.get()
                     checkRoom(chat.room, chat.match)
-                    allowSending(chat.room, chat.match)
+                    allowSending(chat.room, chat.match, since)
                 } catch (e: Exception) {
                     if (e is kotlinx.coroutines.CancellationException) throw e
                     // Anything but a clear "no" may just be the connection.
@@ -414,11 +423,17 @@ class MatrixChatService(
     }
 
     /**
-     * Call only after [checkRoom]. Does nothing until sync has caught up ([resumeSending] follows then)
-     * and the match's key was checked, or while a new key isn't accepted.
+     * Call only after [checkRoom], with the [syncEpoch] from before it. Does nothing until sync has
+     * caught up ([resumeSending] follows then) and the match's key was checked, or while a new key
+     * isn't accepted.
      */
-    private fun allowSending(room: Room, match: Match) {
-        if (caughtUp.value && match.id in identityChecked.value && match.id !in keyChangedIds.value) room.enableSendQueue(true)
+    private fun allowSending(room: Room, match: Match, since: Int) {
+        fun fine() = caughtUp.value && syncEpoch.get() == since &&
+            match.id in identityChecked.value && match.id !in keyChangedIds.value
+        if (!fine()) return
+        room.enableSendQueue(true)
+        // Something changed just now, after it was already switched off for that: off again.
+        if (!fine()) stopSending(room)
     }
 
     /** Messages still waiting to go out stay on this phone. */
@@ -431,10 +446,9 @@ class MatrixChatService(
         watched.computeIfAbsent(match.id) {
             val info = room.subscribeToRoomInfoUpdates(object : RoomInfoListener {
                 override fun call(roomInfo: RoomInfo) {
-                    val members = roomInfo.joinedMembersCount + roomInfo.invitedMembersCount
-                    // Two people can still be the wrong two.
-                    if (members > 2uL) stopSending(room)
-                    else if (members == 2uL) scope.launch { if (hasStranger(room, match)) stopSending(room) }
+                    // The counts are the server's word; the member list is what messages are encrypted for.
+                    if (roomInfo.joinedMembersCount + roomInfo.invitedMembersCount > 2uL) stopSending(room)
+                    else scope.launch { if (hasStranger(room, match)) stopSending(room) }
                 }
             })
             WatchedChat(match, room, info, scope.launch { watchKey(room, match) })
@@ -468,8 +482,9 @@ class MatrixChatService(
             identityChecked.update { it + match.id }
             // Messages left from before the app was last closed go out now, if the chat is still fine.
             try {
+                val since = syncEpoch.get()
                 checkRoom(room, match, fromServer = false)
-                allowSending(room, match)
+                allowSending(room, match, since)
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
             }
@@ -754,16 +769,16 @@ class MatrixChatService(
         sync = service
         // Listen for verification requests from matches as soon as chat is running.
         scope.launch { runCatching { verifier() } }
-        scope.launch { ensureBackup(c.encryption()) }
+        backupJob = scope.launch { ensureBackup(c.encryption(), c.userId()) }
         c
     }
 
     /** Turns the backup on for a new account, or unlocks it on a phone that joined an existing one. */
-    private suspend fun ensureBackup(enc: Encryption, attempt: Int = 0) {
+    private suspend fun ensureBackup(enc: Encryption, owner: String, attempt: Int = 0) {
         runCatching { enc.waitForE2eeInitializationTasks() }
         when (enc.recoveryState()) {
             RecoveryState.ENABLED -> backupState.value = BackupStatus.On
-            RecoveryState.DISABLED -> createBackup(enc)
+            RecoveryState.DISABLED -> createBackup(enc, owner)
             RecoveryState.INCOMPLETE -> {
                 // After moving chats, this phone still has the key it saved before.
                 val saved = store.recoveryKey()
@@ -772,12 +787,13 @@ class MatrixChatService(
             }
             RecoveryState.UNKNOWN -> if (attempt < 10) {
                 delay(2000)
-                ensureBackup(enc, attempt + 1)
+                ensureBackup(enc, owner, attempt + 1)
             }
         }
     }
 
-    private suspend fun createBackup(enc: Encryption) {
+    /** [owner] is the chat account being backed up: its key must never end up with another one. */
+    private suspend fun createBackup(enc: Encryption, owner: String) {
         backupState.value = BackupStatus.SettingUp
         try {
             val key = enc.enableRecovery(
@@ -787,10 +803,13 @@ class MatrixChatService(
                     override fun onUpdate(status: EnableRecoveryProgress) = Unit
                 },
             )
-            store.setRecoveryKey(key, store.matrixSession()?.userId)
+            // Signed out meanwhile.
+            if (store.matrixSession()?.userId != owner) return
+            store.setRecoveryKey(key, owner)
             keyToSave.value = key
             backupState.value = BackupStatus.On
         } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
             backupState.value = BackupStatus.Failed("Couldn't turn on chat backup. It'll try again next time.")
         }
     }
@@ -818,7 +837,7 @@ class MatrixChatService(
             handle.reset(AuthData.Password(AuthDataPasswordDetails(c.userId(), password, session)))
         }
         store.setRecoveryKey(null, null)
-        createBackup(enc)
+        createBackup(enc, c.userId())
     }
 
     /**
@@ -859,6 +878,9 @@ class MatrixChatService(
             recorded
         }
         roomIds[match.id] = roomId
+        // A match keeps its first room for good. A different one now is the server's doing, and it
+        // wouldn't be the one being watched.
+        if (watched[match.id]?.let { it.room.id() != roomId } == true) throw UntrustedChatException()
         // Only rooms the match invited us to are joined: never join a room by its ID alone.
         repeat(60) {
             val room = c.getRoom(roomId)
@@ -975,19 +997,20 @@ class MatrixChatService(
         val checkingEnd = AtomicBoolean(false)
         val infoHandle = room.subscribeToRoomInfoUpdates(object : RoomInfoListener {
             override fun call(roomInfo: RoomInfo) {
+                // The counts are the server's word, so the member list is always looked at too.
                 val members = roomInfo.joinedMembersCount + roomInfo.invitedMembersCount
                 when {
                     roomInfo.membership == Membership.LEFT || roomInfo.membership == Membership.BANNED -> close(ChatEndedException())
                     // Someone else is in the room (watch() stops the sending).
                     members > 2uL -> close(UntrustedChatException())
-                    // Still two people, but are they the same two?
-                    members == 2uL && roomInfo.membership == Membership.JOINED -> launch {
-                        if (hasStranger(room, match)) close(UntrustedChatException())
-                    }
-                    members == 1uL && roomInfo.membership == Membership.JOINED && checkingEnd.compareAndSet(false, true) -> launch {
-                        val gone = runCatching { api.matches().none { it.id == match.id } }.getOrDefault(false)
-                        if (gone) close(ChatEndedException())
-                        checkingEnd.set(false)
+                    roomInfo.membership == Membership.JOINED -> launch {
+                        if (hasStranger(room, match)) {
+                            close(UntrustedChatException())
+                        } else if (members < 2uL && checkingEnd.compareAndSet(false, true)) {
+                            val gone = runCatching { api.matches().none { it.id == match.id } }.getOrDefault(false)
+                            if (gone) close(ChatEndedException())
+                            checkingEnd.set(false)
+                        }
                     }
                 }
             }
@@ -1007,8 +1030,9 @@ class MatrixChatService(
      */
     private suspend fun sendingTimeline(match: Match): Timeline {
         checkKey(match)
+        val since = syncEpoch.get()
         val room = roomFor(match, membersFromServer = false)
-        allowSending(room, match)
+        allowSending(room, match, since)
         return timelines[match.id] ?: room.timeline().also { timelines[match.id] = it }
     }
 
@@ -1067,6 +1091,7 @@ class MatrixChatService(
 
     override suspend fun trustNewIdentity(match: Match) {
         // The held messages go out below, so the room is checked like on every send.
+        val since = syncEpoch.get()
         val room = roomFor(match, membersFromServer = false)
         val identity = client().encryption().userIdentity(match.matrixUserId, true)
         if (identity != null) {
@@ -1075,7 +1100,7 @@ class MatrixChatService(
             identity.pin()
         }
         keyChangedIds.update { it - match.id }
-        allowSending(room, match)
+        allowSending(room, match, since)
         heldSends[match.id]?.forEach { id -> runCatching { timelines[match.id]?.retrySend(id, SendTarget.Event) } }
     }
 
@@ -1098,15 +1123,16 @@ class MatrixChatService(
         run {
             restartJob?.cancel()
             restartJob = null
-            resumeJob?.cancel()
+            lostTouch()
             resumeJob = null
+            backupJob?.cancel()
+            backupJob = null
             watched.values.forEach { it.info.cancel(); it.key.cancel() }
             watched.clear()
             syncStateHandle?.cancel()
             syncStateHandle = null
             roomListHandle?.cancel()
             roomListHandle = null
-            caughtUp.value = false
             sendQueueHandle?.cancel()
             sendQueueHandle = null
             failedSends.clear()
@@ -1149,6 +1175,7 @@ class MatrixChatService(
     suspend fun pause() {
         lock.withLock {
             if (client != null && !paused) {
+                lostTouch()
                 runCatching { sync?.stop() }
                 paused = true
             }

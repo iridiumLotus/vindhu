@@ -173,7 +173,7 @@ final class AppModel {
     private func signOutQuietly() async {
         PhotoMemory.clear()
         if !isDemo {
-            RecoveryKeyVault.delete()
+            RecoveryKeyVault.delete(userId: matrixChat.signedInMatrixUser ?? MatrixChatService.savedSession()?.userId)
             await matrixChat.signOut()
             Keychain.clearAll()
         }
