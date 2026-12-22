@@ -61,7 +61,7 @@ api.{$DOMAIN} {
 	respond @internal 404
 
 	# Push gateways would make Synapse call addresses that users choose (the apps don't use push).
-	@pushers path_regexp ^/_matrix/client/[^/]+/pushers/set$
+	@pushers path_regexp ^/_matrix/client/[^/]+/pushers/set/?$
 	respond @pushers 403
 
 	# Identity-server bind, unbind and 3pid delete make Synapse POST to an "id_server" the user

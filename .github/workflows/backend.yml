@@ -69,6 +69,8 @@ jobs:
           ENV
           docker compose config -q
           docker run --rm -e DOMAIN=example.com -v "$PWD/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2-alpine caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+          # Again with several proxy ranges, as docs/SELF_HOSTING.md suggests for a tunnel or CDN.
+          docker run --rm -e DOMAIN=example.com -e TRUSTED_PROXIES="173.245.48.0/20 103.21.244.0/22 2400:cb00::/32" -v "$PWD/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2-alpine caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
           set -a; . ./.env; set +a
           envsubst < homeserver.yaml.template > /tmp/homeserver.yaml
           python3 -c "import yaml; c=yaml.safe_load(open('/tmp/homeserver.yaml')); assert c['server_name']=='example.com'; print('homeserver ok')"
