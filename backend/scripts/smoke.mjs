@@ -12,14 +12,20 @@ function check(label, ok, extra = "") {
   if (!ok) failures++;
 }
 
+// Synapse rate-limits room creation and messages; this script sends many in a few seconds, so it
+// honours retry_after_ms instead of loosening the server's limits (a 429 would hide the real answer).
 async function json(method, url, { token, body } = {}) {
-  const res = await fetch(url, {
-    method,
-    headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  });
-  const text = await res.text();
-  return { status: res.status, body: text ? JSON.parse(text) : null };
+  for (let attempt = 0; ; attempt++) {
+    const res = await fetch(url, {
+      method,
+      headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    const text = await res.text();
+    const parsed = { status: res.status, body: text ? JSON.parse(text) : null };
+    if (res.status !== 429 || attempt >= 8) return parsed;
+    await new Promise((r) => setTimeout(r, (parsed.body?.retry_after_ms ?? 2000) + 250));
+  }
 }
 
 async function waitFor(url, label) {
@@ -178,7 +184,13 @@ if (room.status === 200) {
   check("no bans (they'd add other people to the room)", ban.status === 403, `status ${ban.status}`);
   // A name change is a new join event for each room you're in.
   const renamed = await json("PUT", `${MX}/_matrix/client/v3/profile/${encodeURIComponent(aisha.mxid)}/displayname`, { token: aisha.mxToken, body: { displayname: "Aisha R" } });
-  const member = await json("GET", `${MX}/_matrix/client/v3/rooms/${r}/state/m.room.member/${encodeURIComponent(aisha.mxid)}`, { token: ahmed.mxToken });
+  // Synapse updates the rooms in the background.
+  let member;
+  for (let i = 0; i < 30; i++) {
+    member = await json("GET", `${MX}/_matrix/client/v3/rooms/${r}/state/m.room.member/${encodeURIComponent(aisha.mxid)}`, { token: ahmed.mxToken });
+    if (member.body?.displayname === "Aisha R") break;
+    await new Promise((res) => setTimeout(res, 500));
+  }
   check("name changes reach the room", renamed.status === 200 && member.body?.displayname === "Aisha R", `status ${renamed.status} ${JSON.stringify(member.body)}`);
 }
 
