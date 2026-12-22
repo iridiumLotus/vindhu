@@ -5,6 +5,7 @@ import type { Config } from "../src/config.js";
 import { migrate, type Db } from "../src/db.js";
 import { matrixLocalpart, matrixUserId, roomProblem, userIdFromMxid, type MatrixAdmin, type StateEvent } from "../src/matrix.js";
 import { normalizeEmail } from "../src/mail.js";
+import type { InlineImage } from "../src/mail.js";
 
 let ipCounter = 0;
 
@@ -382,14 +383,14 @@ describe("email addresses", () => {
 
 describe("email sign-in", () => {
   it("emails a code, signs in with it, and keeps the same account next time", async () => {
-    const sent: { to: string; subject: string; text: string; html?: string }[] = [];
+    const sent: { to: string; subject: string; text: string; html?: string; images?: InlineImage[] }[] = [];
     const mailDb = pgliteDb(new PGlite());
     await migrate(mailDb);
     const mailApp = await buildApp({
       db: mailDb,
       config: { ...config, devOtp: false },
       matrix: fakeMatrix,
-      mailer: { async send(to, subject, text, html) { sent.push({ to, subject, text, html }); } },
+      mailer: { async send(to, subject, text, html, _headers, images) { sent.push({ to, subject, text, html, images }); } },
     });
     const post = async (url: string, payload: object) => {
       const r = await mailApp.inject({ method: "POST", url, payload });
@@ -409,6 +410,11 @@ describe("email sign-in", () => {
     expect(sent[0].text).toContain(code);
     expect(sent[0].html).toContain(code);
     expect(sent[0].html).toContain("cid:logo@vindhu.date");
+    // The code is an animated image, and also plain text that can be copied.
+    expect(sent[0].html).toContain("cid:code@vindhu.date");
+    expect(sent[0].html).toContain(`>${code}</p>`);
+    expect(sent[0].images?.map((i) => [i.cid, i.contentType])).toEqual([["code@vindhu.date", "image/gif"]]);
+    expect(sent[0].images![0].content.subarray(0, 6).toString("latin1")).toBe("GIF89a");
 
     const wrong = await post("/v1/auth/email/verify", { email: "mariyam@example.com", code: code === "000000" ? "111111" : "000000" });
     expect(wrong.status).toBe(401);

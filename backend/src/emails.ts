@@ -1,13 +1,20 @@
+import { CODE_IMAGE, codeGif } from "./codeImage.js";
+import type { InlineImage } from "./mail.js";
 import { escapeHtml } from "./pages.js";
-/** The sign-in email: a plain-text part plus a branded HTML part with the logo inline. */
+
+/** An email: a plain-text part plus a branded HTML part. The logo is added when it is sent. */
 export interface EmailContent {
   subject: string;
   text: string;
   html: string;
+  /** Images the HTML shows, besides the logo. */
+  images?: InlineImage[];
 }
 
 /** Content-ID of the inline logo (see SmtpMailer). */
 export const LOGO_CID = "logo@vindhu.date";
+/** Content-ID of the animated code in the sign-in email. */
+const CODE_CID = "code@vindhu.date";
 
 /** `site` is the website named at the bottom (each server its own). */
 export function signInEmail(code: string, ttlMinutes: number, site = "https://vindhu.date"): EmailContent {
@@ -35,7 +42,6 @@ export function signInEmail(code: string, ttlMinutes: number, site = "https://vi
     .card { background: #1F1429 !important; border-color: #3A2A4A !important; }
     .title { color: #FFFFFF !important; }
     .muted { color: #CBB9DA !important; }
-    .codebox { background: #2C1D3B !important; }
     .code { color: #E3BEFF !important; }
     .link { color: #D9A7FF !important; }
   }
@@ -50,9 +56,9 @@ export function signInEmail(code: string, ttlMinutes: number, site = "https://vi
     <img src="cid:${LOGO_CID}" width="64" height="64" alt="Vindhu" style="display:block;width:64px;height:64px;border:0;border-radius:15px;">
     <h1 class="title" style="margin:20px 0 6px;font-size:22px;line-height:28px;font-weight:700;color:#22102F;">Your sign-in code</h1>
     <p class="muted" style="margin:0 0 22px;font-size:15px;line-height:22px;color:#6B5A78;">Enter it in the Vindhu app.</p>
-    <table role="presentation" class="codebox" cellpadding="0" cellspacing="0" border="0" style="background:#F3EAFB;border-radius:16px;">
-    <tr><td class="code" style="padding:14px 20px 14px 26px;font-family:'SF Mono',Menlo,Consolas,'Roboto Mono',monospace;font-size:34px;line-height:40px;font-weight:700;letter-spacing:6px;color:#6E2FA6;">${code}</td></tr>
-    </table>
+    <img src="cid:${CODE_CID}" width="${CODE_IMAGE.width}" height="${CODE_IMAGE.height}" alt="${code}" style="display:block;width:${CODE_IMAGE.width}px;height:${CODE_IMAGE.height}px;border:0;border-radius:16px;background:#6E2FA6;color:#FFFFFF;font-size:34px;line-height:64px;font-weight:700;">
+    <p class="muted" style="margin:16px 0 2px;font-size:13px;line-height:20px;color:#6B5A78;">To copy it, use this one:</p>
+    <p class="code" style="margin:0;font-family:'SF Mono',Menlo,Consolas,'Roboto Mono',monospace;font-size:22px;line-height:30px;font-weight:700;color:#6E2FA6;-webkit-user-select:all;user-select:all;">${code}</p>
     <p class="muted" style="margin:22px 0 0;font-size:14px;line-height:21px;color:#6B5A78;">It expires in ${ttlMinutes} minutes.</p>
     <p class="muted" style="margin:18px 0 0;font-size:13px;line-height:20px;color:#8A7A96;">If you didn't ask for this code, you can ignore this email. Someone may have typed your address by mistake.</p>
   </td></tr>
@@ -64,5 +70,6 @@ export function signInEmail(code: string, ttlMinutes: number, site = "https://vi
 </table>
 </body>
 </html>`;
-  return { subject, text, html };
+  const images = [{ cid: CODE_CID, filename: "code.gif", contentType: "image/gif", content: codeGif(code) }];
+  return { subject, text, html, images };
 }
