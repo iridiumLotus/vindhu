@@ -104,7 +104,11 @@ struct ChatView: View {
                 }
                 .multilineTextAlignment(.center)
                 .padding(.bottom, 12)
-                ForEach(messages) { bubble($0) }
+                ForEach(Array(messages.enumerated()), id: \.element.id) { i, m in
+                    // One note under each run of restored messages, not one per message.
+                    let nextRestored = i + 1 < messages.count && messages[i + 1].fromBackup
+                    bubble(m, backupNote: m.fromBackup && !nextRestored)
+                }
                 if preparingPhoto {
                     Text("Preparing photo…")
                         .font(.caption)
@@ -184,7 +188,9 @@ struct ChatView: View {
                 await refreshMatch()
             }
         }
-        .task(id: "\(model.chat.verification.state)-\(model.chat.backup.status)") {
+        .task(id: "\(model.chat.verification.state)-\(model.chat.backup.status)-\(keyHold)") {
+            // A changed key is no longer the one that was verified.
+            if keyHold { verified = false }
             // Right after a verification or a restore the signature can take a few seconds to arrive.
             // (Only reads what's on this phone: it never sets chat up or asks the API for anything.)
             for _ in 0..<6 {
@@ -411,11 +417,13 @@ struct ChatView: View {
     }
 
     @ViewBuilder
-    private func bubble(_ m: ChatMessage) -> some View {
-        if m.unconfirmedSender {
+    private func bubble(_ m: ChatMessage, backupNote: Bool) -> some View {
+        if m.unconfirmedSender || backupNote {
             VStack(alignment: .leading, spacing: 4) {
                 bubbleBody(m)
-                Text("⚠ Couldn't confirm this came from their phone. Check with them before you trust it.")
+                Text(m.unconfirmedSender
+                    ? "⚠ Couldn't confirm this came from their phone. Check with them before you trust it."
+                    : "Restored from your chat backup, so the sender can't be confirmed.")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .padding(.leading, 6)

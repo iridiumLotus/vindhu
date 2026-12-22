@@ -139,4 +139,6 @@ dependencies {
     implementation(libs.haze.glass)
 
     implementation(libs.matrix.sdk)
+
+    testImplementation(libs.junit)
 }

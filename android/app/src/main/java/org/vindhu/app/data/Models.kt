@@ -116,6 +116,8 @@ data class ChatMessage(
      * they never set up, or one that changed). Shown with a warning; see docs/THREAT_MODEL.md.
      */
     val unconfirmedSender: Boolean = false,
+    /** Read with a key from the chat backup, which can't prove who sent the message. */
+    val fromBackup: Boolean = false,
 )
 
 /**

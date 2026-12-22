@@ -37,6 +37,7 @@ androidx-credentials-play = { group = "androidx.credentials", name = "credential
 haze = { group = "dev.chrisbanes.haze", name = "haze", version.ref = "haze" }
 haze-glass = { group = "dev.chrisbanes.haze", name = "haze-glass", version.ref = "haze" }
 matrix-sdk = { group = "org.matrix.rustcomponents", name = "sdk-android", version.ref = "matrix-sdk" }
+junit = { group = "junit", name = "junit", version = "4.13.2" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

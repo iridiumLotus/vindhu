@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
@@ -283,6 +284,8 @@ class MatrixChatService(
     private val heldSends = ConcurrentHashMap<String, List<EventOrTransactionId>>()
     private val keyChangedIds = MutableStateFlow<Set<String>>(emptySet())
     override val keyChanged: StateFlow<Set<String>> = keyChangedIds
+    /** Open chats whose match's security key has been checked. Nothing is sent before that. */
+    private val identityChecked = MutableStateFlow<Set<String>>(emptySet())
     /** Messages that failed to send, by message id, so they can be retried. */
     private val failedSends = ConcurrentHashMap<String, EventOrTransactionId>()
     private val http = OkHttpClient()
@@ -359,6 +362,7 @@ class MatrixChatService(
     private var verifyingName = ""
     private var weStarted = false
     private var saidMismatch = false
+    private val requestLimit = VerificationRequestLimit()
 
     // ---- Chat backup ----
     private val backupState = MutableStateFlow<BackupStatus>(BackupStatus.Off)
@@ -373,25 +377,29 @@ class MatrixChatService(
         override fun didReceiveVerificationRequest(details: SessionVerificationRequestDetails) {
             val sender = details.senderProfile.userId
             scope.launch {
+                // A request never replaces one that's already on screen (the emoji would then show
+                // under the wrong name), and nobody can keep reopening the card over the whole app.
+                if (verificationState.value != VerificationState.Idle || !requestLimit.allows(sender)) return@launch
                 // A request from my own account means a new sign-in wants this phone to vouch for it.
                 // That's how someone who got into the email account would get the chat keys, so it
                 // gets its own warning instead of looking like a match.
-                if (sender == runCatching { client?.userId() }.getOrNull()) {
-                    weStarted = false
-                    saidMismatch = false
-                    verifyingName = "your other phone"
-                    verificationState.value = VerificationState.Incoming(sender, verifyingName, details.flowId, ownDevice = true)
-                    return@launch
-                }
+                val ownDevice = sender == runCatching { client?.userId() }.getOrNull()
                 // Only matches may ask. Anyone else (or a failed lookup) is ignored: the request
                 // isn't acknowledged, so it never becomes the current verification.
                 // Chat accounts are all called "Vindhu member"; show the name from the match instead.
-                val name = runCatching { api.matches().firstOrNull { it.matrixUserId == sender }?.profile?.displayName }.getOrNull()
-                    ?: return@launch
-                weStarted = false
-                saidMismatch = false
-                verifyingName = name
-                verificationState.value = VerificationState.Incoming(sender, name, details.flowId)
+                val name = if (ownDevice) "your other phone" else {
+                    runCatching { api.matches().firstOrNull { it.matrixUserId == sender }?.profile?.displayName }.getOrNull()
+                        ?: return@launch
+                }
+                synchronized(requestLimit) {
+                    // Checked again: another one may have started during the lookup.
+                    val incoming = VerificationState.Incoming(sender, name, details.flowId, ownDevice)
+                    if (!requestLimit.allows(sender) || !verificationState.compareAndSet(VerificationState.Idle, incoming)) return@launch
+                    requestLimit.shown(sender)
+                    weStarted = false
+                    saidMismatch = false
+                    verifyingName = name
+                }
             }
         }
 
@@ -456,10 +464,12 @@ class MatrixChatService(
     }
 
     override suspend fun startVerification(match: Match) {
-        weStarted = true
-        saidMismatch = false
-        verifyingName = match.profile.displayName
-        verificationState.value = VerificationState.Requesting(verifyingName)
+        synchronized(requestLimit) {
+            weStarted = true
+            saidMismatch = false
+            verifyingName = match.profile.displayName
+            verificationState.value = VerificationState.Requesting(verifyingName)
+        }
         try {
             verifier().requestUserVerification(match.matrixUserId)
         } catch (e: Exception) {
@@ -494,6 +504,7 @@ class MatrixChatService(
     }
 
     override suspend fun cancelVerification() {
+        (verificationState.value as? VerificationState.Incoming)?.let { requestLimit.declined(it.userId) }
         verificationState.value = VerificationState.Idle
         runCatching { verifier().cancelVerification() }
     }
@@ -827,8 +838,9 @@ class MatrixChatService(
         })
         // The SDK pins the match's first security key. A different one later (a new phone without
         // the recovery key, or someone else's) is a pin violation: the composer holds until the user
-        // checks with them. The first update gives the current state. Tried again if it can't start
-        // (it may need the member list, so a connection).
+        // checks with them. If the key is already a different one, the first update says so right after
+        // subscribing (there's no update when all is well), and only then may anything be sent. Tried
+        // again if it can't start (it may need the member list, so a connection).
         launch {
             val listener = object : IdentityStatusChangeListener {
                 override fun call(identityStatusChange: List<IdentityStatusChange>) {
@@ -844,8 +856,11 @@ class MatrixChatService(
                     identityHandle = runCatching { room.subscribeToIdentityStatusChanges(listener) }.getOrNull()
                     if (identityHandle == null) delay(5000)
                 }
+                delay(500)
+                identityChecked.update { it + match.id }
                 awaitCancellation()
             } finally {
+                identityChecked.update { it - match.id }
                 identityHandle?.cancel()
             }
         }
@@ -863,9 +878,16 @@ class MatrixChatService(
      * is queued, not lost.
      */
     private suspend fun sendingTimeline(match: Match): Timeline {
-        if (match.id in keyChangedIds.value) throw KeyChangedException()
+        checkKey(match)
         val room = roomFor(match, membersFromServer = false)
         return timelines[match.id] ?: room.timeline().also { timelines[match.id] = it }
+    }
+
+    /** Nothing is sent until the match's security key was checked, or while a new one isn't accepted. */
+    private suspend fun checkKey(match: Match) {
+        withTimeoutOrNull(5000) { identityChecked.first { match.id in it } }
+            ?: throw FriendlyException("This chat isn't ready yet. Try again in a moment.")
+        if (match.id in keyChangedIds.value) throw KeyChangedException()
     }
 
     override suspend fun send(match: Match, text: String) {
@@ -909,7 +931,7 @@ class MatrixChatService(
     }
 
     override suspend fun retrySend(match: Match, messageId: String) {
-        if (match.id in keyChangedIds.value) throw KeyChangedException()
+        checkKey(match)
         val id = failedSends.remove(messageId) ?: return
         val c = existingClient() ?: return
         runCatching { c.enableAllSendQueues(true) }
@@ -968,6 +990,7 @@ class MatrixChatService(
             roomIds.clear()
             heldSends.clear()
             keyChangedIds.value = emptySet()
+            identityChecked.value = emptySet()
             verifier = null
             verificationState.value = VerificationState.Idle
             backupState.value = BackupStatus.Off
@@ -1095,12 +1118,17 @@ private fun TimelineItem.toMessage(allowedSenders: Set<String>): ChatMessage? {
     if (event.sender !in allowedSenders) return null
     // A message that wasn't encrypted could have been written by the server (or a modified app),
     // and would look like a real one: it isn't shown. Local echoes have no shield.
-    val shield = runCatching { event.lazyProvider.getShields(false) }.getOrNull() as? ShieldState.Red
+    val anyShield = runCatching { event.lazyProvider.getShields(false) }
+        .getOrElse { ShieldState.Red(TimelineEventShieldStateCode.UNKNOWN_DEVICE) }
+    val shield = anyShield as? ShieldState.Red
     // Encrypted by someone other than the account it claims to be from: not shown either.
     if (shield?.code == TimelineEventShieldStateCode.SENT_IN_CLEAR || shield?.code == TimelineEventShieldStateCode.MISMATCHED_SENDER) return null
     // Any other red shield: from a device the sender never confirmed (or that changed). That can be
     // innocent (a new phone still settling in) but could also be a device someone else added.
     val unconfirmed = shield != null && !event.isOwn
+    // Grey: the key came from the chat backup, which doesn't prove who made it. Normal after moving
+    // phones, but the server could also put a key of its own in there.
+    val fromBackup = anyShield is ShieldState.Grey
     val content = event.content as? TimelineItemContent.MsgLike ?: return null
     val id = uniqueId().id
     val ts = event.timestamp.toLong()
@@ -1127,6 +1155,7 @@ private fun TimelineItem.toMessage(allowedSenders: Set<String>): ChatMessage? {
             failed = (event.localSendState as? EventSendState.SendingFailed)?.let { it.error !is QueueWedgeError.IdentityViolations } == true,
             identityChanged = (event.localSendState as? EventSendState.SendingFailed)?.error is QueueWedgeError.IdentityViolations,
             unconfirmedSender = unconfirmed,
+            fromBackup = fromBackup,
         )
         is MsgLikeKind.UnableToDecrypt -> ChatMessage(id, "", event.isOwn, ts, undecryptable = true)
         else -> null

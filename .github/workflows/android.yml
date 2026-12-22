@@ -27,7 +27,7 @@ jobs:
       # bundle step below builds one, and only on manual runs.
       - name: Build debug APK
         working-directory: android
-        run: ./gradlew assembleDebug --no-configuration-cache
+        run: ./gradlew testDebugUnitTest assembleDebug --no-configuration-cache
       # Store bundle signed with the Play upload key. Runs only on manual runs (workflow_dispatch),
       # never on pushes or pull requests, and only once the upload-key secrets exist
       # (see docs/RELEASING.md); the production API URL comes from the VINDHU_API_URL variable.

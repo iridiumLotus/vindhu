@@ -35,6 +35,29 @@ struct VerificationEmoji: Equatable, Hashable {
     var description: String
 }
 
+/// Keeps one person from covering the app with verification requests: after "Not now" (or three
+/// requests in ten minutes) their next ones are ignored for a while. They can still be asked first.
+struct VerificationRequestLimit {
+    private var shownAt: [String: [Date]] = [:]
+    private var mutedUntil: [String: Date] = [:]
+
+    func allows(_ userId: String, now: Date = Date()) -> Bool {
+        now >= (mutedUntil[userId] ?? .distantPast) && recent(userId, now).count < 3
+    }
+
+    mutating func shown(_ userId: String, now: Date = Date()) {
+        shownAt[userId] = recent(userId, now) + [now]
+    }
+
+    mutating func declined(_ userId: String, now: Date = Date()) {
+        mutedUntil[userId] = now.addingTimeInterval(5 * 60)
+    }
+
+    private func recent(_ userId: String, _ now: Date) -> [Date] {
+        (shownAt[userId] ?? []).filter { now.timeIntervalSince($0) < 10 * 60 }
+    }
+}
+
 /// Observable holder so SwiftUI can follow the verification from anywhere in the app.
 @Observable
 final class VerificationCenter {

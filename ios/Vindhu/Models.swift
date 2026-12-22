@@ -167,6 +167,8 @@ struct ChatMessage: Identifiable, Equatable {
     /// Encrypted, but the app couldn't confirm it came from the other person's own phone (a device
     /// they never set up, or one that changed). Shown with a warning; see docs/THREAT_MODEL.md.
     var unconfirmedSender = false
+    /// Read with a key from the chat backup, which can't prove who sent the message.
+    var fromBackup = false
 }
 
 /// A photo in a chat. `source` and `thumbnail` are opaque keys the chat service turns back into

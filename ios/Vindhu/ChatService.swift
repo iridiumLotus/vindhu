@@ -215,6 +215,8 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
     /// See `keyChanges`; mirrored there for the UI.
     private var keyChangedIds: Set<String> = []
     let keyChanges = KeyChangeCenter()
+    /// Open chats whose match's security key has been checked. Nothing is sent before that.
+    private var identityChecked: Set<String> = []
     /// Per open chat: knows which failed or held messages can be retried.
     private var collectors: [String: TimelineCollector] = [:]
     /// Rooms created and recorded this session, by match id: the caller's `Match` may still say nil.
@@ -254,6 +256,8 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
     fileprivate var verifyingName = ""
     fileprivate var weStarted = false
     fileprivate var saidMismatch = false
+    /// Only used on the main actor.
+    private var requestLimit = VerificationRequestLimit()
 
     // MARK: Chat backup state
     let backup = BackupCenter()
@@ -356,11 +360,52 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
     /// My own chat account, if chat is running.
     fileprivate var ownUserId: String? { try? client?.userId() }
 
-    func startVerification(with match: Match) async {
+    fileprivate func verificationRequested(by userId: String, flowId: String) async {
+        guard await canShowRequest(from: userId) else { return }
+        // A request from my own account means a new sign-in wants this phone to vouch for it.
+        // That's how someone who got into the email account would get the chat keys, so it
+        // gets its own warning instead of looking like a match.
+        let ownDevice = userId == ownUserId
+        var name = "your other phone"
+        if !ownDevice {
+            // Only matches may ask. Anyone else (or a failed lookup) is ignored: the request isn't
+            // acknowledged, so it never becomes the current verification.
+            guard let theirs = await matchName(forMatrixUser: userId) else { return }
+            name = theirs
+        }
+        await showRequest(from: userId, name: name, flowId: flowId, ownDevice: ownDevice)
+    }
+
+    /// A request never replaces one that's already on screen (the emoji would then show under the
+    /// wrong name), and nobody can keep reopening the card over the whole app.
+    @MainActor private func canShowRequest(from userId: String) -> Bool {
+        verification.state == .idle && requestLimit.allows(userId)
+    }
+
+    @MainActor private func showRequest(from userId: String, name: String, flowId: String, ownDevice: Bool) {
+        // Checked again: another one may have started during the lookup.
+        guard canShowRequest(from: userId) else { return }
+        requestLimit.shown(userId)
+        weStarted = false
+        saidMismatch = false
+        verifyingName = name
+        verification.set(.incoming(userId: userId, name: name, flowId: flowId, ownDevice: ownDevice))
+    }
+
+    @MainActor private func beginRequest(to name: String) {
         weStarted = true
         saidMismatch = false
-        verifyingName = match.profile.displayName
-        verification.set(.requesting(name: verifyingName))
+        verifyingName = name
+        verification.set(.requesting(name: name))
+    }
+
+    @MainActor private func closeVerification() {
+        if case .incoming(let userId, _, _, _) = verification.state { requestLimit.declined(userId) }
+        verification.set(.idle)
+    }
+
+    func startVerification(with match: Match) async {
+        await beginRequest(to: match.profile.displayName)
         do {
             try await getVerifier().requestUserVerification(userId: match.matrixUserId)
         } catch {
@@ -396,7 +441,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
     }
 
     func cancelVerification() async {
-        verification.set(.idle)
+        await closeVerification()
         try? await getVerifier().cancelVerification()
     }
 
@@ -795,25 +840,26 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
                     self.clientLock.withLockUnchecked { self.roomInfoHandles[match.id] = roomInfoHandle }
                     // The SDK pins the match's first security key. A different one later (a new phone
                     // without the recovery key, or someone else's) is a pin violation: the composer holds
-                    // until the user checks with them. The first update gives the current state.
-                    // Tried again below if it can't start (it may need the member list, so a connection).
+                    // until the user checks with them. If the key is already a different one, the first
+                    // update says so right after subscribing (there's no update when all is well), and
+                    // only then may anything be sent. Tried again if it can't start (it may need the
+                    // member list, so a connection).
                     let userId = match.matrixUserId
                     let identityWatcher = IdentityWatcher { [weak self] changes in
                         guard let change = changes.last(where: { $0.userId == userId }) else { return }
                         self?.markKeyChanged(match.id, change.changedTo == .pinViolation || change.changedTo == .verificationViolation)
                     }
-                    var identityHandle = try? await chatRoom.subscribeToIdentityStatusChanges(listener: identityWatcher)
-                    if let handle = identityHandle {
-                        self.clientLock.withLockUnchecked { self.identityHandles[match.id] = handle }
-                    }
-                    _ = try? await timeline.paginateBackwards(numEvents: 50)
-                    while identityHandle == nil {
-                        try await Task.sleep(for: .seconds(5))
-                        identityHandle = try? await chatRoom.subscribeToIdentityStatusChanges(listener: identityWatcher)
-                        if let handle = identityHandle {
+                    async let older = try? timeline.paginateBackwards(numEvents: 50)
+                    while true {
+                        if let handle = try? await chatRoom.subscribeToIdentityStatusChanges(listener: identityWatcher) {
                             self.clientLock.withLockUnchecked { self.identityHandles[match.id] = handle }
+                            break
                         }
+                        try await Task.sleep(for: .seconds(5))
                     }
+                    try await Task.sleep(for: .milliseconds(500))
+                    self.clientLock.withLockUnchecked { _ = self.identityChecked.insert(match.id) }
+                    _ = await older
                 } catch {
                     continuation.finish(throwing: error)
                 }
@@ -824,6 +870,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
                 let handles = self.clientLock.withLockUnchecked { () -> [TaskHandle?] in
                     self.timelines.removeValue(forKey: match.id)
                     self.collectors.removeValue(forKey: match.id)
+                    self.identityChecked.remove(match.id)
                     return [self.listenerHandles.removeValue(forKey: match.id),
                             self.roomInfoHandles.removeValue(forKey: match.id),
                             self.identityHandles.removeValue(forKey: match.id)]
@@ -834,7 +881,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
     }
 
     func retrySend(_ messageId: String, in match: Match) async throws {
-        try checkKeyNotChanged(match)
+        try await checkKey(match)
         let (collector, timeline, c) = clientLock.withLockUnchecked { (collectors[match.id], timelines[match.id], client) }
         guard let itemId = collector?.failedItem(messageId), let timeline else { return }
         if let c { await c.enableAllSendQueues(enable: true) }
@@ -861,12 +908,17 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         keyChanges.set(ids)
     }
 
-    private func checkKeyNotChanged(_ match: Match) throws {
+    /// Nothing is sent until the match's security key was checked, or while a new one isn't accepted.
+    private func checkKey(_ match: Match) async throws {
+        for _ in 0..<10 where !clientLock.withLockUnchecked({ identityChecked.contains(match.id) }) {
+            try await Task.sleep(for: .milliseconds(500))
+        }
+        guard clientLock.withLockUnchecked({ identityChecked.contains(match.id) }) else { throw ChatRoomError.notReady }
         if clientLock.withLockUnchecked({ keyChangedIds.contains(match.id) }) { throw ChatRoomError.keyChanged }
     }
 
     func send(_ text: String, to match: Match) async throws {
-        try checkKeyNotChanged(match)
+        try await checkKey(match)
         // Checked again on every send: the room may have changed since the chat was opened.
         // The member list kept by sync is used, so a message written offline is queued, not lost.
         let chatRoom = try await self.room(for: match, membersFromServer: false)
@@ -877,7 +929,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
     func sendPhoto(_ photo: PreparedPhoto, to match: Match) async throws {
         // Same checks as a text message. In an encrypted room the SDK encrypts the file and its
         // thumbnail before uploading, so the server only ever stores ciphertext.
-        try checkKeyNotChanged(match)
+        try await checkKey(match)
         let chatRoom = try await self.room(for: match, membersFromServer: false)
         let timeline = try await self.timeline(for: match, in: chatRoom)
         let info = ImageInfo(
@@ -964,6 +1016,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
             timelines.removeAll()
             roomIds.removeAll()
             keyChangedIds.removeAll()
+            identityChecked.removeAll()
         }
         keyChanges.set([])
         paused = false
@@ -1074,26 +1127,7 @@ private final class VerificationDelegate: SessionVerificationControllerDelegate,
         guard let owner else { return }
         let userId = details.senderProfile.userId
         let flowId = details.flowId
-        Task { [weak owner] in
-            guard let owner else { return }
-            // A request from my own account means a new sign-in wants this phone to vouch for it.
-            // That's how someone who got into the email account would get the chat keys, so it
-            // gets its own warning instead of looking like a match.
-            if userId == owner.ownUserId {
-                owner.weStarted = false
-                owner.saidMismatch = false
-                owner.verifyingName = "your other phone"
-                owner.verification.set(.incoming(userId: userId, name: owner.verifyingName, flowId: flowId, ownDevice: true))
-                return
-            }
-            // Only matches may ask. Anyone else (or a failed lookup) is ignored: the request isn't
-            // acknowledged, so it never becomes the current verification.
-            guard let name = await owner.matchName(forMatrixUser: userId) else { return }
-            owner.weStarted = false
-            owner.saidMismatch = false
-            owner.verifyingName = name
-            owner.verification.set(.incoming(userId: userId, name: name, flowId: flowId, ownDevice: false))
-        }
+        Task { [weak owner] in await owner?.verificationRequested(by: userId, flowId: flowId) }
     }
 
     func didAcceptVerificationRequest() {
@@ -1274,12 +1308,20 @@ private final class TimelineCollector: TimelineListener, @unchecked Sendable {
         // A message that wasn't encrypted could have been written by the server (or a modified app),
         // and would look like a real one: it isn't shown. Local echoes have no shield.
         var unconfirmedSender = false
-        if case .red(let code) = event.lazyProvider.getShields(strict: false) {
+        var fromBackup = false
+        switch event.lazyProvider.getShields(strict: false) {
+        case .red(let code):
             // Encrypted by someone other than the account it claims to be from: not shown either.
             if code == .sentInClear || code == .mismatchedSender { return nil }
             // Any other red shield: from a device the sender never confirmed (or that changed). That
             // can be innocent (a new phone still settling in) but could also be a device someone else added.
             unconfirmedSender = !event.isOwn
+        case .grey:
+            // The key came from the chat backup, which doesn't prove who made it. Normal after moving
+            // phones, but the server could also put a key of its own in there.
+            fromBackup = true
+        default:
+            break
         }
         let id = item.uniqueId().id
         let date = Date(timeIntervalSince1970: TimeInterval(event.timestamp) / 1000)
@@ -1314,7 +1356,7 @@ private final class TimelineCollector: TimelineListener, @unchecked Sendable {
             }
             return ChatMessage(id: id, body: photo == nil ? message.body : "Photo", isOwn: event.isOwn, timestamp: date,
                                pending: pending, failed: failed, identityChanged: identityChanged, photo: photo,
-                               unconfirmedSender: unconfirmedSender)
+                               unconfirmedSender: unconfirmedSender, fromBackup: fromBackup)
         case .unableToDecrypt:
             return ChatMessage(id: id, body: "", isOwn: event.isOwn, timestamp: date, undecryptable: true)
         default:

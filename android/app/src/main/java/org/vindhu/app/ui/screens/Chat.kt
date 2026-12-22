@@ -45,7 +45,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -152,7 +152,9 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
     val verifyState by container.chat.verification.collectAsState()
     var verified by remember { mutableStateOf(false) }
     val backupStatus by container.chat.backup.collectAsState()
-    LaunchedEffect(match.id, verifyState, backupStatus) {
+    LaunchedEffect(match.id, verifyState, backupStatus, keyHold) {
+        // A changed key is no longer the one that was verified.
+        if (keyHold) verified = false
         // Right after a verification the signature can take a few seconds to reach this phone.
         // (Only reads what's on this phone: it never sets chat up or asks the API for anything.)
         repeat(6) {
@@ -265,8 +267,10 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
                         }
                     }
                 }
-                items(messages, key = { it.id }) { m ->
-                    Bubble(m, onOpenPhoto = { viewing = it }, onRetry = {
+                itemsIndexed(messages, key = { _, m -> m.id }) { i, m ->
+                    // One note under each run of restored messages, not one per message.
+                    val backupNote = m.fromBackup && messages.getOrNull(i + 1)?.fromBackup != true
+                    Bubble(m, backupNote, onOpenPhoto = { viewing = it }, onRetry = {
                         scope.launch {
                             runCatching { container.chat.retrySend(match, m.id) }
                                 .onFailure { error = it.userMessage("Couldn't send it. Check your connection and try again.") }
@@ -620,12 +624,13 @@ private fun IdentityChangedBanner(name: String, onTrust: () -> Unit) {
 }
 
 @Composable
-private fun Bubble(m: ChatMessage, onOpenPhoto: (ChatPhoto) -> Unit, onRetry: () -> Unit) {
-    if (!m.unconfirmedSender) return BubbleBody(m, onOpenPhoto, onRetry)
+private fun Bubble(m: ChatMessage, backupNote: Boolean, onOpenPhoto: (ChatPhoto) -> Unit, onRetry: () -> Unit) {
+    if (!m.unconfirmedSender && !backupNote) return BubbleBody(m, onOpenPhoto, onRetry)
     Column {
         BubbleBody(m, onOpenPhoto, onRetry)
         Text(
-            "⚠ Couldn't confirm this came from their phone. Check with them before you trust it.",
+            if (m.unconfirmedSender) "⚠ Couldn't confirm this came from their phone. Check with them before you trust it."
+            else "Restored from your chat backup, so the sender can't be confirmed.",
             style = MaterialTheme.typography.labelSmall,
             color = LocalPalette.current.textMuted,
             modifier = Modifier.widthIn(max = 290.dp).padding(start = 6.dp, top = 4.dp),

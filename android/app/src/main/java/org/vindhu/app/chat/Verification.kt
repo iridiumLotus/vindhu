@@ -34,6 +34,37 @@ sealed interface VerificationState {
 
 data class VerificationEmoji(val symbol: String, val description: String)
 
+/**
+ * Keeps one person from covering the app with verification requests: after "Not now" (or three
+ * requests in ten minutes) their next ones are ignored for a while. They can still be asked first.
+ */
+class VerificationRequestLimit(private val now: () -> Long = { System.nanoTime() / 1_000_000 }) {
+    private val shownAt = mutableMapOf<String, List<Long>>()
+    private val mutedUntil = mutableMapOf<String, Long>()
+
+    @Synchronized
+    fun allows(userId: String): Boolean =
+        now() >= (mutedUntil[userId] ?: Long.MIN_VALUE) && recent(userId).size < MAX_SHOWN
+
+    @Synchronized
+    fun shown(userId: String) {
+        shownAt[userId] = recent(userId) + now()
+    }
+
+    @Synchronized
+    fun declined(userId: String) {
+        mutedUntil[userId] = now() + PAUSE_MS
+    }
+
+    private fun recent(userId: String) = shownAt[userId].orEmpty().filter { now() - it < WINDOW_MS }
+
+    private companion object {
+        const val MAX_SHOWN = 3
+        const val WINDOW_MS = 10 * 60_000L
+        const val PAUSE_MS = 5 * 60_000L
+    }
+}
+
 /** Used by demo mode and screenshots: the real emoji come from the SDK. */
 val DemoVerificationEmoji = listOf(
     VerificationEmoji("🐶", "Dog"), VerificationEmoji("🔑", "Key"), VerificationEmoji("🌴", "Palm tree"),
