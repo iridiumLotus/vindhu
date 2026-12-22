@@ -754,26 +754,29 @@ describe("optional profile fields, statuses and hidden names", () => {
     expect((await call("GET", "/v1/me", z.token)).body.profile).toMatchObject({ details: {}, interests: [] });
   });
 
-  it("refuses offensive words in every written field, without repeating them", async () => {
+  it("saves something silly in place of offensive text, and others see only that", async () => {
     const z = await signUp("7790040", minimal);
-    for (const field of ["displayName", "about", "job", "education", "atoll", "island"]) {
-      const res = await call("PUT", "/v1/me/profile", z.token, { ...minimal, [field]: "Fuck you" });
-      expect(res).toMatchObject({ status: 400, body: { error: "text_not_allowed" } });
-      expect(JSON.stringify(res.body)).not.toMatch(/fuck/i);
-    }
-    expect((await call("GET", "/v1/me", z.token)).body.profile).toMatchObject({ displayName: "Zara", about: "" });
-    expect((await call("PUT", "/v1/me/profile", z.token, { ...minimal, about: "Class teacher from Essex" })).status).toBe(200);
+    const viewer = await signUp("7790042", { ...minimal, displayName: "fuck you", gender: "male" });
+    const rude = { displayName: "Bitch", about: "I like tea. Fuck you! I like cats.", job: "whore", education: "shit", atoll: "cunt", island: "slut" };
+    const silly = {
+      displayName: "Funny Gal", about: "I like tea. I really love kittens. I like cats.", job: "Professional kitten cuddler",
+      education: "School of Good Manners", atoll: "", island: "",
+    };
+    expect(await call("PUT", "/v1/me/profile", z.token, { ...minimal, ...rude })).toMatchObject({ status: 200, body: silly });
+    expect((await call("GET", `/v1/profiles/${z.id}`, viewer.token)).body).toMatchObject(silly);
+    expect((await call("GET", "/v1/me", viewer.token)).body.profile.displayName).toBe("Funny Guy");
+    // The app sends the silly text back with the next save: it stays, and can be changed.
+    expect((await call("PUT", "/v1/me/profile", z.token, { ...minimal, ...silly })).body).toMatchObject(silly);
+    expect((await call("PUT", "/v1/me/profile", z.token, { ...minimal, about: "Class teacher from Essex" })).body).toMatchObject({ displayName: "Zara", about: "Class teacher from Essex", job: "" });
   });
 
-  it("still lets someone edit the rest when saved text has a word that was blocked later", async () => {
+  it("leaves saved text alone when a word is blocked later, until it's changed", async () => {
     const z = await signUp("7790041", { ...minimal, about: "I like zorble" });
     await app.close();
     app = await buildApp({ db: ownDb, config: { ...config, blockedWords: ["zorble"] }, matrix: fakeMatrix });
-    const save = (more: object) => call("PUT", "/v1/me/profile", z.token, { ...minimal, about: "I like zorble", ...more });
-    expect((await save({ job: "Teacher" })).status).toBe(200);
-    expect((await save({ about: "I love zorble" })).status).toBe(400);
-    expect((await save({ about: "I like tea" })).status).toBe(200);
-    expect((await save({})).status).toBe(400);
+    const save = async (more: object) => (await call("PUT", "/v1/me/profile", z.token, { ...minimal, about: "I like zorble", ...more })).body;
+    expect(await save({ job: "Teacher" })).toMatchObject({ about: "I like zorble", job: "Teacher" });
+    expect(await save({ about: "I love zorble" })).toMatchObject({ about: "I really love kittens." });
   });
 
   it("lets someone withdraw an unanswered interest", async () => {

@@ -1,6 +1,6 @@
 /**
- * Refuses offensive or sexual words in the text people write on their profile, before anyone else
- * can see it. Chats are end-to-end encrypted, so there blocking and reporting do this job.
+ * Swaps offensive or sexual text on a profile for something silly before it is saved, so nobody else
+ * ever sees it. Chats are end-to-end encrypted, so there blocking and reporting do this job.
  *
  * Whole words only, never parts of words: "Hassan", "class" and "Scunthorpe" must pass. Words with
  * an ordinary meaning in a profile are left out on purpose ("cum laude", "sex education", the name
@@ -84,4 +84,27 @@ export function createWordFilter(extra: string[] = []): (text: string) => boolea
       .map((w) => w.replace(/[013457@$!]/g, (c) => LOOKALIKES[c]!));
     return blockedWords(tokens(swapped.join(" ")));
   };
+}
+
+/** What stands in for rude text. Silly, never insulting: an innocent word can be caught too. */
+export const STAND_INS = {
+  name: { male: "Funny Guy", female: "Funny Gal" },
+  job: "Professional kitten cuddler",
+  education: "School of Good Manners",
+  about: ["I really love kittens.", "I cry at cartoons.", "Ask me about my sticker collection.", "I still sleep with a teddy bear."],
+};
+
+const MAX_ABOUT = 500;
+
+/** Swaps only the sentences with rude words, so one word doesn't cost someone their whole text. */
+export function cleanAbout(text: string, isRude: (text: string) => boolean): string {
+  if (!isRude(text)) return text;
+  let n = 0;
+  const cleaned = text
+    .split(/((?<=[.!?\u2026\u061F])\s+|\n+)/u)
+    .map((part) => (isRude(part) ? (STAND_INS.about[n++] ?? "") : part))
+    .join("")
+    .trim();
+  // Rude only across sentences ("f. u. c. k."), or now too long to save again: swap all of it.
+  return isRude(cleaned) || cleaned.length > MAX_ABOUT ? STAND_INS.about[0]! : cleaned;
 }

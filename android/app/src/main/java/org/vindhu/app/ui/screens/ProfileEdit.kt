@@ -68,7 +68,6 @@ import kotlinx.coroutines.launch
 import org.vindhu.app.data.ApiException
 import org.vindhu.app.data.Profile
 import org.vindhu.app.data.ProfileInput
-import org.vindhu.app.data.userMessage
 import org.vindhu.app.ui.Atolls
 import org.vindhu.app.ui.DetailFields
 import org.vindhu.app.ui.InterestOptions
@@ -281,12 +280,7 @@ fun ProfileEditScreen(existing: Profile?, onSaved: (Profile) -> Unit, onBack: ((
                                 interests = if (existing != null) interests else null),
                         )
                     }.onSuccess(onSaved).onFailure {
-                        val e = it as? ApiException
-                        error = when {
-                            e?.code == "text_not_allowed" -> it.userMessage()
-                            e?.status == 400 -> "Check your details. You must be 18 or older."
-                            else -> "Couldn't save. Try again."
-                        }
+                        error = if ((it as? ApiException)?.status == 400) "Check your details. You must be 18 or older." else "Couldn't save. Try again."
                     }
                     busy = false
                 }

@@ -54,7 +54,7 @@ export interface Config {
    */
   testEmails: string[];
   /**
-   * More words or phrases that profiles may not contain, on top of the built-in list (see
+   * More words or phrases to keep off profiles, on top of the built-in list (see
    * wordFilter.ts), for example in the local language.
    */
   blockedWords?: string[];

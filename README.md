@@ -85,7 +85,7 @@ See [docs/SELF_HOSTING.md](docs/SELF_HOSTING.md). Besides the database, Matrix a
 | `ADMIN_PUBLIC` | `true` opens `/admin` to the internet. Then an address that gets 5 wrong emails or codes in a day can't sign in for 7 days. Default: only the server's own network (LAN, Docker, loopback) can reach it, and never through Cloudflare. |
 | `ADMIN_URL` | Dashboard link in report emails, e.g. `http://192.168.1.10:8480/admin`. Default: the API's public URL + `/admin`. |
 | `SITE_URL` | The public website, for links in the "notify me" emails. The deploy kit sets it to `https://$DOMAIN` unless you set it. |
-| `BLOCKED_WORDS` | Optional comma-separated words or phrases that profiles may not contain, on top of the built-in list, for example in your language. Whole words only. |
+| `BLOCKED_WORDS` | Optional comma-separated words or phrases to keep off profiles, on top of the built-in list, for example in your language. Text with them is swapped for something silly. Whole words only. |
 | `TURNSTILE_SECRET` | Optional Cloudflare Turnstile secret key: the website's "notify me" form then needs a passed Turnstile check, so bots can't use it. |
 
 The apps only accept a chat server on the same HTTPS host as the API, so serve the Matrix client API from the API's host (the deploy kit does).

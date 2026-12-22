@@ -237,8 +237,6 @@ struct ProfileEditView: View {
             } else {
                 model.profileSaved(saved)
             }
-        } catch let e as APIError where e.code == "text_not_allowed" {
-            error = friendlyMessage(e)
         } catch let e as APIError where e.status == 400 {
             error = "Check your details. You must be 18 or older."
         } catch {

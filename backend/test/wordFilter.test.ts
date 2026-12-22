@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createWordFilter } from "../src/wordFilter.js";
+import { cleanAbout, createWordFilter, STAND_INS } from "../src/wordFilter.js";
 
 const blocked = createWordFilter();
 
@@ -26,6 +26,22 @@ describe("word filter", () => {
     // Same letters, another vowel sign: another word.
     expect(f("ވިންދަ")).toBe(false);
     expect(f("two other words")).toBe(false);
+  });
+
+  it("swaps only the rude sentences of a longer text", () => {
+    const clean = (text: string) => cleanAbout(text, blocked);
+    expect(clean("I pray, I read.\nQuiet person.")).toBe("I pray, I read.\nQuiet person.");
+    expect(clean("Hi there.\nfuck off\nI like tea")).toBe("Hi there.\nI really love kittens.\nI like tea");
+    expect(clean("Shit! Bitch! Cunt! Whore! Slut! Bye.")).toBe("I really love kittens. I cry at cartoons. Ask me about my sticker collection. I still sleep with a teddy bear.  Bye.");
+    expect(clean("f. u. c. k. you")).toBe("I really love kittens.");
+    expect(clean("kill\nyourself")).toBe("I really love kittens.");
+    // Still short enough to be saved again.
+    expect(clean(`${"a ".repeat(240)}. Shit! Shit! Shit!`).length).toBeLessThanOrEqual(500);
+  });
+
+  it("never writes a stand-in that it would swap itself", () => {
+    const { name, job, education, about } = STAND_INS;
+    for (const text of [name.male, name.female, job, education, ...about]) expect(blocked(text)).toBe(false);
   });
 
   it("stays quick on the longest text a profile can hold", () => {
