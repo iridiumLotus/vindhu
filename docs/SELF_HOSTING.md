@@ -9,7 +9,7 @@ For production:
    - Synapse: `registration_shared_secret` (same value as the API's), `macaroon_secret_key`, `form_secret`
    - The match-gate module's `internal_token` (same value as the API's `INTERNAL_TOKEN`)
 2. **`DEV_OTP` unset**, and `SMTP_URL`, `MAIL_FROM` and `CONTACT_EMAIL` set so sign-in codes are emailed. `SMTP_URL` is required in production: without it (and without `DEV_OTP`) the API refuses to start. `deploy/setup.sh` stops and asks for it before starting the stack.
-3. **Synapse on Postgres**, not SQLite. Set `server_name` to your domain and `public_baseurl` to its HTTPS URL.
+3. **Synapse on Postgres**, not SQLite, with its own database login that can't reach the API's database (the kit makes one, `synapse`, and `setup.sh` moves older installs over). Set `server_name` to your domain and `public_baseurl` to its HTTPS URL.
 4. **HTTPS** in front of both the API and Synapse (Caddy or nginx). Expose only `/_matrix/client` from Synapse. Keep `/_synapse/admin` reachable only from the API's private network.
 5. Set `MATRIX_PUBLIC_URL` (what the apps use) and `MATRIX_INTERNAL_URL` (what the API uses). `MATRIX_PUBLIC_URL` must be https on the same host as the API (e.g. `https://api.example.org`): the apps refuse a chat server anywhere else.
 6. Build the apps with the production API URL:

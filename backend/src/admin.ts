@@ -528,11 +528,14 @@ ${evidenceHtml(r)}${closed}${actions}
     guarded(async (req, reply, who) => {
       const id = z.string().uuid().parse((req.params as { id: string }).id);
       const problem = await setBanned(id, true);
-      // A ban settles every open report about this person.
-      await db.query(
-        "UPDATE reports SET status = 'resolved', closed_at = now(), closed_by = $2 WHERE reported = $1 AND status = 'open'",
-        [id, who],
-      );
+      // A ban settles every open report about this person, once the chat account is locked too:
+      // until then they can still write to their matches, so the reports stay open.
+      if (!problem) {
+        await db.query(
+          "UPDATE reports SET status = 'resolved', closed_at = now(), closed_by = $2 WHERE reported = $1 AND status = 'open'",
+          [id, who],
+        );
+      }
       return problem ? userPage(reply, who, id, problem) : reply.redirect(`/admin/users/${id}`, 303);
     }),
   );
@@ -563,8 +566,10 @@ ${evidenceHtml(r)}${closed}${actions}
     if (!u) return send(reply, 404, adminPage("Not found", `<h1>Account not found</h1><p>It may have been deleted.</p>`, who));
     const against = await db.query<ReportRow>(`${REPORT_SELECT} WHERE r.reported = $1 ORDER BY r.created_at DESC LIMIT 100`, [id]);
     const field = (k: string, v: unknown) => (v === null || v === undefined || v === "" ? "" : `<dt>${k}</dt><dd>${esc(String(v))}</dd>`);
+    // Ban again: if locking the chat account failed, this tries it again (a ban is safe to repeat).
     const action = u.banned
-      ? `<form method="post" action="/admin/users/${esc(id)}/unban"><button type="submit">Unban</button></form>`
+      ? `<form method="post" action="/admin/users/${esc(id)}/unban"><button type="submit">Unban</button></form>
+<form method="post" action="/admin/users/${esc(id)}/ban"><button type="submit">Lock chat account again</button></form>`
       : `<form method="post" action="/admin/users/${esc(id)}/ban"><button class="danger" type="submit">Ban</button></form>`;
     const body = `<h1>${esc(u.display_name ?? "(no profile)")} ${u.banned ? `<span class="tag bad">banned</span>` : ""}</h1>
 ${notice ? `<p class="notice">${esc(notice)}</p>` : ""}
@@ -611,10 +616,14 @@ ${against.map((r) => reportCard(r, true)).join("\n") || `<p class="muted">None.<
 export async function notifyModerators(deps: { db: Db; config: Config; mailer: Mailer; log: (e: unknown) => void }) {
   const { db, config, mailer } = deps;
   if (config.adminEmails.length === 0) return;
-  const [r] = await db.query<{ n: number }>(
-    `SELECT count(*)::int AS n FROM reports WHERE created_at > now() - interval '${REPORT_NOTICE_MINUTES} minutes'`,
+  // Claimed in one statement, so two reports at once can't both decide the other one sends it.
+  const claimed = await db.query(
+    `INSERT INTO notices (name, sent_at) VALUES ('report', now())
+     ON CONFLICT (name) DO UPDATE SET sent_at = EXCLUDED.sent_at
+       WHERE notices.sent_at <= now() - interval '${REPORT_NOTICE_MINUTES} minutes'
+     RETURNING 1`,
   );
-  if (r.n > 1) return; // an earlier report in this window already sent the notice
+  if (claimed.length === 0) return; // a notice already went out in this window
   const url = config.adminUrl ?? `${config.matrix.publicUrl.replace(/\/+$/, "")}/admin`;
   for (const to of config.adminEmails) {
     try {

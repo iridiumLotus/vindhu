@@ -17,6 +17,8 @@ import { PLATFORMS, platformList, waitlistConfirmEmail, waitlistLaunchEmail, typ
 export const CONFIRMS_PER_HOUR_GLOBAL = 30;
 /** A second sign-up with the same address within this time doesn't send another email. */
 const RESEND_AFTER_MINUTES = 2;
+/** Confirmation emails per unconfirmed sign-up, so nobody can keep sending them to someone else's inbox. */
+export const CONFIRMS_PER_SIGNUP = 3;
 
 type Purpose = "confirm" | "unsubscribe";
 
@@ -83,14 +85,15 @@ function wantsJson(req: FastifyRequest): boolean {
   return (req.headers.accept ?? "").includes("application/json");
 }
 
-function htmlPage(reply: FastifyReply, status: number, title: string, body: string) {
-  return reply.code(status).type("text/html; charset=utf-8").header("cache-control", "no-store").send(page(title, body));
+function htmlPage(reply: FastifyReply, status: number, title: string, body: string, siteUrl: string) {
+  return reply.code(status).type("text/html; charset=utf-8").header("cache-control", "no-store").send(page(title, body, siteUrl));
 }
 
 const BACK = `<p><a href="/">Back to vindhu.date</a></p>`;
 
 export function registerWaitlist(app: FastifyInstance, deps: { db: Db; config: Config; mailer: Mailer }) {
   const { db, config, mailer } = deps;
+  const html = (reply: FastifyReply, status: number, title: string, body: string) => htmlPage(reply, status, title, body, config.siteUrl);
 
   function validLink(query: unknown, purpose: Purpose): string | null {
     const parsed = linkInput.safeParse(query);
@@ -105,7 +108,7 @@ export function registerWaitlist(app: FastifyInstance, deps: { db: Db; config: C
   const STILL_VALID = "(confirmed_at IS NOT NULL OR created_at >= now() - interval '7 days')";
 
   const invalidLink = (reply: FastifyReply) =>
-    htmlPage(
+    html(
       reply,
       404,
       "Link not valid",
@@ -119,11 +122,11 @@ export function registerWaitlist(app: FastifyInstance, deps: { db: Db; config: C
     const fail = (status: number, error: string, message: string) =>
       json
         ? reply.code(status).send({ error })
-        : htmlPage(reply, status, "Something went wrong", `<h1>Something went wrong</h1><p>${message}</p><p><a href="/">Back to vindhu.date</a></p>`);
+        : html(reply, status, "Something went wrong", `<h1>Something went wrong</h1><p>${message}</p><p><a href="/">Back to vindhu.date</a></p>`);
     const done = () =>
       json
         ? reply.send({ ok: true })
-        : htmlPage(
+        : html(
             reply,
             200,
             "Check your email",
@@ -177,19 +180,25 @@ export function registerWaitlist(app: FastifyInstance, deps: { db: Db; config: C
     }
     // Marked as sent first, in one statement with the wait, so two submits at once can't both
     // email; undone if sending fails, so the person can try again at once.
-    const claimed = await db.query(
-      `UPDATE waitlist SET confirm_sent_at = now()
-       WHERE id = $1 AND confirmed_at IS NULL
+    const [claimed] = await db.query<{ at: string }>(
+      `UPDATE waitlist SET confirm_sent_at = now(), confirm_count = confirm_count + 1
+       WHERE id = $1 AND confirmed_at IS NULL AND confirm_count < ${CONFIRMS_PER_SIGNUP}
          AND (confirm_sent_at IS NULL OR confirm_sent_at <= now() - interval '${RESEND_AFTER_MINUTES} minutes')
-       RETURNING 1`,
+       RETURNING confirm_sent_at::text AS at`,
       [row.id],
     );
-    if (claimed.length === 0) return done();
+    if (!claimed) return done();
     const platforms = PLATFORMS.filter((p) => row[p]);
     const message = waitlistConfirmEmail(platforms, waitlistUrl(config, "confirm", row.id));
     mailer.send(email, message.subject, message.text, message.html).catch(async (e) => {
       app.log.error({ err: e }, "sending waitlist confirmation failed");
-      await db.query("UPDATE waitlist SET confirm_sent_at = NULL WHERE id = $1", [row.id]).catch(() => {});
+      // Only this request's own claim: a send that fails late mustn't undo a newer one.
+      await db
+        .query(
+          "UPDATE waitlist SET confirm_sent_at = NULL, confirm_count = confirm_count - 1 WHERE id = $1 AND confirm_sent_at = $2::timestamptz",
+          [row.id, claimed.at],
+        )
+        .catch(() => {});
     });
     return done();
   });
@@ -202,7 +211,7 @@ export function registerWaitlist(app: FastifyInstance, deps: { db: Db; config: C
     const [row] = await db.query<{ android: boolean; ios: boolean }>(`SELECT android, ios FROM waitlist WHERE id = $1 AND ${STILL_VALID}`, [id]);
     if (!row) return invalidLink(reply);
     const action = escapeHtml(waitlistUrl(config, "confirm", id).replace(config.siteUrl, ""));
-    return htmlPage(
+    return html(
       reply,
       200,
       "Confirm your email",
@@ -221,7 +230,7 @@ export function registerWaitlist(app: FastifyInstance, deps: { db: Db; config: C
     );
     if (!row) return invalidLink(reply);
     const remove = escapeHtml(waitlistUrl(config, "unsubscribe", id).replace(config.siteUrl, ""));
-    return htmlPage(
+    return html(
       reply,
       200,
       "You're on the list",
@@ -235,7 +244,7 @@ export function registerWaitlist(app: FastifyInstance, deps: { db: Db; config: C
     const id = validLink(req.query, "unsubscribe");
     if (!id) return invalidLink(reply);
     const action = escapeHtml(waitlistUrl(config, "unsubscribe", id).replace(config.siteUrl, ""));
-    return htmlPage(
+    return html(
       reply,
       200,
       "Remove me",
@@ -250,7 +259,7 @@ export function registerWaitlist(app: FastifyInstance, deps: { db: Db; config: C
     const id = validLink(req.query, "unsubscribe");
     if (!id) return invalidLink(reply);
     await db.query("DELETE FROM waitlist WHERE id = $1", [id]);
-    return htmlPage(reply, 200, "Removed", `<h1>You're off the list</h1><p>Your email address is deleted. You won't hear from us.</p>${BACK}`);
+    return html(reply, 200, "Removed", `<h1>You're off the list</h1><p>Your email address is deleted. You won't hear from us.</p>${BACK}`);
   });
 }
 

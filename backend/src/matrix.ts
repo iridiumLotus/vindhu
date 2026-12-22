@@ -33,8 +33,9 @@ export interface StateEvent {
 /**
  * Why a room can't be a match's chat, or null if it can: it must be created by `creator`,
  * invite-only, encrypted with Megolm, nobody but the two of them may ever have been a member
- * (someone who left still counts: a room isn't reused for a new match), and `other` must be invited
- * or already in it (otherwise a room nobody can join could take the match's one chat).
+ * (someone who left still counts: a room isn't reused for a new match), `other` must be invited
+ * or already in it (otherwise a room nobody can join could take the match's one chat), and `other`
+ * must have at least the creator's power and be allowed to write (or the creator could mute or kick them).
  */
 export function roomProblem(state: StateEvent[], creator: string, other: string): string | null {
   const find = (type: string) => state.find((e) => e.type === type && e.state_key === "");
@@ -50,7 +51,30 @@ export function roomProblem(state: StateEvent[], creator: string, other: string)
   if (members.find((e) => e.state_key === creator)?.content.membership !== "join") return "creator_left";
   const theirs = members.find((e) => e.state_key === other)?.content.membership;
   if (theirs !== "invite" && theirs !== "join") return "other_not_invited";
+  const levels = find("m.room.power_levels")?.content;
+  if (!levels) return "no_power_levels";
+  const level = powerLevel(create, levels);
+  const writeLevel = num((levels.events as Record<string, unknown> | undefined)?.["m.room.encrypted"]) ?? num(levels.events_default) ?? 0;
+  if (level(other) < level(creator) || level(other) < writeLevel) return "unequal_power";
   return null;
+}
+
+const num = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
+
+/**
+ * Someone's power level in a room. From room version 12 on, the creator and any additional
+ * creators outrank everyone (they aren't listed in the power levels at all).
+ */
+function powerLevel(create: StateEvent, levels: Record<string, unknown>): (user: string) => number {
+  const version = String(create.content.room_version ?? "1");
+  const creatorsPrivileged = /^\d+$/.test(version) && Number(version) >= 12;
+  const extra = Array.isArray(create.content.additional_creators) ? create.content.additional_creators : [];
+  const creators = new Set([create.sender, ...extra.filter((u): u is string => typeof u === "string")]);
+  const users = (levels.users ?? {}) as Record<string, unknown>;
+  return (user) => {
+    if (creatorsPrivileged && creators.has(user)) return Infinity;
+    return num(users[user]) ?? num(levels.users_default) ?? 0;
+  };
 }
 
 /** The only room encryption the apps use (and the only one the homeserver module accepts). */
@@ -72,12 +96,18 @@ export function userIdFromMxid(mxid: string, serverName: string): string | null 
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 }
 
+/** The admin bot's Matrix name: "vindhu-admin-" and a part only someone with the server's secret can work out. */
+export function adminLocalpart(passwordPepper: string): string {
+  return "vindhu-admin-" + createHmac("sha256", passwordPepper).update("matrix-admin-name").digest("hex").slice(0, 16);
+}
+
 export function oneTimePassword(): string {
   return randomBytes(32).toString("base64url");
 }
 
 export class SynapseAdmin implements MatrixAdmin {
   private adminToken: string | null = null;
+  private adminLogin: Promise<string> | null = null;
 
   constructor(private readonly cfg: Config["matrix"]) {}
 
@@ -101,10 +131,22 @@ export class SynapseAdmin implements MatrixAdmin {
     throw new Error(`Synapse registration failed: ${res.status} ${JSON.stringify(body)}`);
   }
 
-  /** The internal admin bot is the only account whose password is derived from a server secret. */
-  private async getAdminToken(): Promise<string> {
-    if (this.adminToken) return this.adminToken;
-    const username = "vindhu-admin";
+  /**
+   * The internal admin bot is the only account whose password is derived from a server secret.
+   * Its name is derived from one too: Synapse refuses logins to an account after a few wrong
+   * passwords, so anyone who knew the name could keep the API from signing in.
+   */
+  private getAdminToken(): Promise<string> {
+    if (this.adminToken) return Promise.resolve(this.adminToken);
+    // One login at a time: requests that arrive meanwhile wait for it.
+    this.adminLogin ??= this.loginAdmin().finally(() => {
+      this.adminLogin = null;
+    });
+    return this.adminLogin;
+  }
+
+  private async loginAdmin(): Promise<string> {
+    const username = adminLocalpart(this.cfg.passwordPepper);
     const password = createHmac("sha256", this.cfg.passwordPepper).update("matrix-admin").digest("base64url");
     await this.register(username, password, "Vindhu", true);
     const res = await fetch(`${this.cfg.internalUrl}/_matrix/client/v3/login`, {
@@ -117,13 +159,24 @@ export class SynapseAdmin implements MatrixAdmin {
     return this.adminToken;
   }
 
-  private async admin(method: string, path: string, body: unknown): Promise<Response> {
-    const token = await this.getAdminToken();
-    return fetch(`${this.cfg.internalUrl}${path}`, {
-      method,
-      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-      body: JSON.stringify(body),
-    });
+  /** An admin request. If Synapse no longer accepts the token, signs in again once and retries. */
+  private async adminFetch(path: string, init: { method?: string; body?: unknown } = {}): Promise<Response> {
+    const send = async () => {
+      const token = await this.getAdminToken();
+      return fetch(`${this.cfg.internalUrl}${path}`, {
+        method: init.method ?? "GET",
+        headers: { authorization: `Bearer ${token}`, ...(init.body !== undefined ? { "content-type": "application/json" } : {}) },
+        ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
+      });
+    };
+    const res = await send();
+    if (res.status !== 401) return res;
+    this.adminToken = null;
+    return send();
+  }
+
+  private admin(method: string, path: string, body: unknown): Promise<Response> {
+    return this.adminFetch(path, { method, body });
   }
 
   async setPassword(localpart: string, password: string, displayName: string): Promise<"created" | "reset"> {
@@ -147,13 +200,9 @@ export class SynapseAdmin implements MatrixAdmin {
 
   /** Deletes the files (photos) the user uploaded. They're encrypted, but nothing should outlive the account. */
   private async deleteUploads(mxid: string): Promise<void> {
-    const token = await this.getAdminToken();
     // Each call deletes one page of the user's media; repeat until none is left.
     for (let page = 0; page < 100; page++) {
-      const res = await fetch(
-        `${this.cfg.internalUrl}/_synapse/admin/v1/users/${encodeURIComponent(mxid)}/media?limit=500`,
-        { method: "DELETE", headers: { authorization: `Bearer ${token}` } },
-      );
+      const res = await this.adminFetch(`/_synapse/admin/v1/users/${encodeURIComponent(mxid)}/media?limit=500`, { method: "DELETE" });
       if (res.status === 404) return;
       if (!res.ok) throw new Error(`Media delete failed: ${res.status}`);
       const { deleted_media } = (await res.json()) as { deleted_media?: string[] };
@@ -164,8 +213,7 @@ export class SynapseAdmin implements MatrixAdmin {
   async setLocked(mxid: string, locked: boolean): Promise<void> {
     const path = `/_synapse/admin/v2/users/${encodeURIComponent(mxid)}`;
     // This PUT would create the account if it didn't exist; someone who never chatted has none.
-    const token = await this.getAdminToken();
-    const exists = await fetch(`${this.cfg.internalUrl}${path}`, { headers: { authorization: `Bearer ${token}` } });
+    const exists = await this.adminFetch(path);
     if (exists.status === 404) return;
     if (!exists.ok) throw new Error(`User lookup failed: ${exists.status}`);
     const res = await this.admin("PUT", path, { locked });
@@ -173,20 +221,14 @@ export class SynapseAdmin implements MatrixAdmin {
   }
 
   async roomState(roomId: string): Promise<StateEvent[] | null> {
-    const token = await this.getAdminToken();
-    const res = await fetch(`${this.cfg.internalUrl}/_synapse/admin/v1/rooms/${encodeURIComponent(roomId)}/state`, {
-      headers: { authorization: `Bearer ${token}` },
-    });
+    const res = await this.adminFetch(`/_synapse/admin/v1/rooms/${encodeURIComponent(roomId)}/state`);
     if (res.status === 404 || res.status === 400) return null;
     if (!res.ok) throw new Error(`Room state failed: ${res.status}`);
     return ((await res.json()) as { state: StateEvent[] }).state;
   }
 
   async joinedRooms(mxid: string): Promise<string[]> {
-    const token = await this.getAdminToken();
-    const res = await fetch(`${this.cfg.internalUrl}/_synapse/admin/v1/users/${encodeURIComponent(mxid)}/joined_rooms`, {
-      headers: { authorization: `Bearer ${token}` },
-    });
+    const res = await this.adminFetch(`/_synapse/admin/v1/users/${encodeURIComponent(mxid)}/joined_rooms`);
     if (res.status === 404) return [];
     if (!res.ok) throw new Error(`Joined rooms failed: ${res.status}`);
     return ((await res.json()) as { joined_rooms: string[] }).joined_rooms;

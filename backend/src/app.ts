@@ -44,6 +44,11 @@ const OTP_FAILS_PER_HOUR = 10;
 /** All emails together, so a flood can't get our mail account suspended. */
 const OTP_SENDS_PER_HOUR_GLOBAL = 300;
 /**
+ * Past that limit only people with an account still get codes. Those emails don't count against
+ * it (see below), so they have a ceiling of their own.
+ */
+const OTP_MEMBER_SENDS_PER_HOUR_OVER_LIMIT = 300;
+/**
  * Someone who keeps hammering a limit (this many refused tries in an hour) only gets "try
  * later", without the time: a person who mistyped gets told how long to wait, a script doesn't.
  */
@@ -503,14 +508,15 @@ export async function buildApp(deps: AppDeps) {
       await db.query("DELETE FROM email_code_events WHERE at < now() - interval '1 day'");
       if (!isTest) {
         const [c] = await db.query<{
-          hour: number; fails: number; global: number; last_sent_age: number | null; oldest_sent_age: number | null; oldest_fail_age: number | null;
+          hour: number; fails: number; global: number; over_cap: number; last_sent_age: number | null; oldest_sent_age: number | null; oldest_fail_age: number | null;
         }>(
           `SELECT
-             count(*) FILTER (WHERE email = $1 AND kind IN ('sent', 'suppressed'))::int AS hour,
+             count(*) FILTER (WHERE email = $1 AND kind IN ('sent', 'suppressed', 'sent_over_cap'))::int AS hour,
              count(*) FILTER (WHERE email = $1 AND kind = 'failed')::int AS fails,
              count(*) FILTER (WHERE kind = 'sent' AND email NOT LIKE 'admin:%')::int AS global,
-             extract(epoch FROM now() - max(at) FILTER (WHERE email = $1 AND kind IN ('sent', 'suppressed')))::float AS last_sent_age,
-             extract(epoch FROM now() - min(at) FILTER (WHERE email = $1 AND kind IN ('sent', 'suppressed')))::float AS oldest_sent_age,
+             count(*) FILTER (WHERE kind = 'sent_over_cap')::int AS over_cap,
+             extract(epoch FROM now() - max(at) FILTER (WHERE email = $1 AND kind IN ('sent', 'suppressed', 'sent_over_cap')))::float AS last_sent_age,
+             extract(epoch FROM now() - min(at) FILTER (WHERE email = $1 AND kind IN ('sent', 'suppressed', 'sent_over_cap')))::float AS oldest_sent_age,
              extract(epoch FROM now() - min(at) FILTER (WHERE email = $1 AND kind = 'failed'))::float AS oldest_fail_age
            FROM email_code_events WHERE at > now() - interval '1 hour'`,
           [email],
@@ -520,7 +526,9 @@ export async function buildApp(deps: AppDeps) {
         // already have one get an email: a flood of made-up addresses can't lock them out.
         if (c.global >= OTP_SENDS_PER_HOUR_GLOBAL) {
           overCap = true;
-          deliver = (await db.query("SELECT 1 FROM users WHERE email = $1", [email])).length > 0;
+          deliver =
+            (await db.query("SELECT 1 FROM users WHERE email = $1", [email])).length > 0 &&
+            c.over_cap < OTP_MEMBER_SENDS_PER_HOUR_OVER_LIMIT;
         }
         if (c.fails >= OTP_FAILS_PER_HOUR) return refuse(reply, email, "too_many_attempts", 3600 - (c.oldest_fail_age ?? 0));
         if (c.hour >= OTP_SENDS_PER_HOUR) return refuse(reply, email, "too_many_requests", 3600 - (c.oldest_sent_age ?? 0));
@@ -544,12 +552,13 @@ export async function buildApp(deps: AppDeps) {
       // Past the mail limit every request counts against its own address's limits (so the limits
       // don't tell anyone which addresses have accounts) and none against the mail limit: if
       // emails to existing accounts still counted, the limit would stay full for longer after
-      // probing an address that has one, and a later probe could tell.
+      // probing an address that has one, and a later probe could tell. The emails that do go out
+      // are counted on their own ('sent_over_cap'), against a ceiling nobody can see.
       let event: { kind: string; at: string } | undefined;
       if (!isTest) {
         [event] = await db.query<{ kind: string; at: string }>(
           "INSERT INTO email_code_events (email, kind) VALUES ($1, $2) RETURNING kind, at::text AS at",
-          [email, overCap ? "suppressed" : "sent"],
+          [email, !overCap ? "sent" : deliver ? "sent_over_cap" : "suppressed"],
         );
       }
       if (isTest) return { sent: true, devCode: code };
@@ -635,9 +644,9 @@ export async function buildApp(deps: AppDeps) {
   );
 
   // Public pages the stores link to.
-  app.get("/privacy", async (_req, reply) => reply.type("text/html; charset=utf-8").send(privacyPage(config.contactEmail)));
+  app.get("/privacy", async (_req, reply) => reply.type("text/html; charset=utf-8").send(privacyPage(config.contactEmail, config.siteUrl)));
   app.get("/delete-account", async (_req, reply) =>
-    reply.type("text/html; charset=utf-8").send(deleteAccountPage(config.contactEmail)),
+    reply.type("text/html; charset=utf-8").send(deleteAccountPage(config.contactEmail, config.siteUrl)),
   );
 
   // ---- Me -----------------------------------------------------------------
@@ -1044,8 +1053,9 @@ export async function buildApp(deps: AppDeps) {
           .optional(),
       })
       .parse(req.body);
-    // The account may have been deleted since the reporter saw it.
-    if ((await db.query("SELECT 1 FROM users WHERE id = $1", [r.userId])).length === 0) return reply.code(404).send({ error: "not_found" });
+    // The account may have been deleted since the reporter saw it. The answer is the same either
+    // way, so reports can't be used to tell which accounts exist.
+    if ((await db.query("SELECT 1 FROM users WHERE id = $1", [r.userId])).length === 0) return { reported: true };
     // The store review account's reports about anyone but our test accounts go nowhere.
     if (!(await reviewerMayReach(req.uid, r.userId))) return { reported: true };
     // Chat messages can only be real if the two were matched (the apps report before they block).
@@ -1076,6 +1086,9 @@ export async function buildApp(deps: AppDeps) {
     // A match has one chat. Once it's recorded, no other room can bring the two together; before
     // that, a room is only allowed if no other match has it.
     const recorded = matched[0].room_id;
+    // No room yet: the homeserver asks before creating one. Once the match has its chat, a new
+    // room would only be an extra one.
+    if (q.room === undefined && recorded !== null) return { allowed: false };
     if (q.room !== undefined) {
       if (recorded !== null && recorded !== q.room) return { allowed: false };
       if (recorded === null && (await db.query("SELECT 1 FROM matches WHERE room_id = $1", [q.room])).length > 0) {

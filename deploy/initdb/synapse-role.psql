@@ -1,0 +1,39 @@
+-- Synapse's own database and login, kept apart from the API's: a flaw in Synapse (which handles
+-- every chat client's requests) can then reach only Synapse's data, not accounts, emails or reports.
+-- Run as the database superuser in the "postgres" database with -v pw=<Synapse's password>.
+-- Safe to run again: it also moves an older install, whose Synapse used the superuser, over.
+
+SELECT format('CREATE ROLE synapse LOGIN PASSWORD %L', :'pw')
+WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'synapse') \gexec
+SELECT format('ALTER ROLE synapse LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD %L', :'pw') \gexec
+
+-- Synapse needs C collation.
+SELECT 'CREATE DATABASE synapse WITH OWNER synapse ENCODING ''UTF8'' LC_COLLATE ''C'' LC_CTYPE ''C'' TEMPLATE template0'
+WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = 'synapse') \gexec
+ALTER DATABASE synapse OWNER TO synapse;
+
+-- Only owners and the superuser can connect to the other databases.
+SELECT format('REVOKE CONNECT ON DATABASE %I FROM PUBLIC', datname) FROM pg_database
+WHERE datname <> 'synapse' AND NOT datistemplate \gexec
+
+\connect synapse
+ALTER SCHEMA public OWNER TO synapse;
+-- An older install's tables were made by the superuser: hand them over. Tables first (that moves
+-- the sequences they own too), then whatever is left.
+DO $$
+DECLARE r record;
+BEGIN
+  FOR r IN SELECT c.oid::regclass AS name FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+           WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND pg_get_userbyid(c.relowner) <> 'synapse' LOOP
+    EXECUTE format('ALTER TABLE %s OWNER TO synapse', r.name);
+  END LOOP;
+  FOR r IN SELECT c.oid::regclass AS name, c.relkind FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+           WHERE n.nspname = 'public' AND c.relkind IN ('S', 'v', 'm') AND pg_get_userbyid(c.relowner) <> 'synapse' LOOP
+    EXECUTE format('ALTER %s %s OWNER TO synapse',
+      CASE r.relkind WHEN 'S' THEN 'SEQUENCE' WHEN 'v' THEN 'VIEW' ELSE 'MATERIALIZED VIEW' END, r.name);
+  END LOOP;
+  FOR r IN SELECT p.oid::regprocedure AS sig FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+           WHERE n.nspname = 'public' AND pg_get_userbyid(p.proowner) <> 'synapse' LOOP
+    EXECUTE format('ALTER ROUTINE %s OWNER TO synapse', r.sig);
+  END LOOP;
+END $$;

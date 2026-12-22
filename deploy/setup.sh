@@ -7,9 +7,9 @@ cd "$(dirname "$0")"
 DOMAIN="${1:-}"
 CONTACT_EMAIL="${2:-}"
 
+rnd() { openssl rand -base64 48 | tr -d '/+=\n' | head -c 48; }
 if [ ! -f .env ]; then
   [ -n "$DOMAIN" ] || { echo "usage: setup.sh <domain> <contact-email>"; exit 1; }
-  rnd() { openssl rand -base64 48 | tr -d '/+=\n' | head -c 48; }
   umask 077
   cat > .env <<ENV
 DOMAIN=$DOMAIN
@@ -33,6 +33,7 @@ MAIL_FROM=
 # see docs/SELF_HOSTING.md). Separate them with spaces and keep the double quotes, for example:
 # TRUSTED_PROXIES="173.245.48.0/20 103.21.244.0/22"
 POSTGRES_PASSWORD=$(rnd)
+SYNAPSE_DB_PASSWORD=$(rnd)
 JWT_SECRET=$(rnd)
 OTP_PEPPER=$(rnd)
 MATRIX_REGISTRATION_SHARED_SECRET=$(rnd)
@@ -42,6 +43,11 @@ MACAROON_SECRET=$(rnd)
 FORM_SECRET=$(rnd)
 ENV
   echo "Created deploy/.env with new secrets (back it up somewhere safe)."
+fi
+# Older .env files: Synapse used to share the API's database login and now has its own.
+if ! grep -q '^SYNAPSE_DB_PASSWORD=' .env; then
+  (umask 077; echo "SYNAPSE_DB_PASSWORD=$(rnd)" >> .env)
+  echo "Added SYNAPSE_DB_PASSWORD to deploy/.env (back it up with the rest)."
 fi
 
 set -a; . ./.env; set +a
@@ -60,5 +66,13 @@ if ! chown 991:991 generated/homeserver.yaml; then
   exit 1
 fi
 
+# Synapse's own database login: made on the database's first start, and made or updated here for
+# databases from before it existed (safe to repeat).
+docker compose up -d --wait db
+docker compose exec -T db psql -v ON_ERROR_STOP=1 -q -U vindhu -d postgres -v pw="$SYNAPSE_DB_PASSWORD" \
+  -f /docker-entrypoint-initdb.d/synapse-role.psql
+
 docker compose up -d --build --remove-orphans
+# Synapse reads homeserver.yaml only when it starts, and changes to it don't recreate the container.
+docker compose restart synapse
 docker compose ps

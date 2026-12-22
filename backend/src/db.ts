@@ -145,9 +145,10 @@ CREATE TABLE IF NOT EXISTS email_code_events (
 );
 CREATE INDEX IF NOT EXISTS email_code_events_email_at ON email_code_events (email, at);
 CREATE INDEX IF NOT EXISTS email_code_events_at ON email_code_events (at);
--- 'refused': a sign-in step turned away by a limit (to tell people from scripts).
+-- 'refused': a sign-in step turned away by a limit (to tell people from scripts). Past the global
+-- mail limit: 'suppressed' (no email) and 'sent_over_cap' (an email to an existing account).
 ALTER TABLE email_code_events DROP CONSTRAINT IF EXISTS email_code_events_kind_check;
-ALTER TABLE email_code_events ADD CONSTRAINT email_code_events_kind_check CHECK (kind IN ('sent', 'failed', 'refused', 'suppressed'));
+ALTER TABLE email_code_events ADD CONSTRAINT email_code_events_kind_check CHECK (kind IN ('sent', 'failed', 'refused', 'suppressed', 'sent_over_cap'));
 
 -- Moderation: a report stays open until a moderator resolves or dismisses it in /admin.
 ALTER TABLE reports ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT 'open';
@@ -177,6 +178,13 @@ CREATE TABLE IF NOT EXISTS admin_strikes (
   at  timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS admin_strikes_ip_at ON admin_strikes (ip, at);
+-- When a moderator email last went out, per kind ('report'), so they go out at most every so often.
+CREATE TABLE IF NOT EXISTS notices (
+  name     text PRIMARY KEY,
+  sent_at  timestamptz NOT NULL
+);
+-- Confirmation emails sent for an unconfirmed waitlist sign-up (capped).
+ALTER TABLE waitlist ADD COLUMN IF NOT EXISTS confirm_count int NOT NULL DEFAULT 0;
 CREATE TABLE IF NOT EXISTS admin_bans (
   ip     text PRIMARY KEY,
   until  timestamptz NOT NULL

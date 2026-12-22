@@ -51,6 +51,9 @@ export class SmtpMailer implements Mailer {
     if (!startsInTls) Object.assign(options, { requireTLS: true, ignoreTLS: false, opportunisticTLS: false });
     // And the TLS itself must be real: a checked certificate (whatever the URL says) and TLS 1.2 or later.
     options.tls = { ...(options.tls ?? {}), rejectUnauthorized: true, minVersion: "TLSv1.2" };
+    // Sign-in and report requests wait for the mail server: a stalled one mustn't hold them for
+    // minutes (the library's defaults are 2 and 10).
+    Object.assign(options, { connectionTimeout: 15_000, greetingTimeout: 15_000, socketTimeout: 30_000 });
   }
 
   async send(to: string, subject: string, text: string, html?: string, headers?: Record<string, string>): Promise<void> {

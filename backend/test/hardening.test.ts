@@ -160,6 +160,7 @@ describe("chat rooms", () => {
     ev("m.room.create", { room_version: "11" }),
     ev("m.room.join_rules", { join_rule: "invite" }),
     ev("m.room.encryption", { algorithm: "m.megolm.v1.aes-sha2" }),
+    ev("m.room.power_levels", { users: { "@a:x": 100, "@b:x": 100 }, events_default: 0 }),
     ev("m.room.member", { membership: "join" }, "@a:x"),
     ...extra,
   ];
@@ -177,6 +178,24 @@ describe("chat rooms", () => {
     expect(roomProblem(weak, "@a:x", "@b:x")).toBe("not_encrypted");
   });
 
+  it("refuses a room where the creator outranks the other person", () => {
+    const invited = ev("m.room.member", { membership: "invite" }, "@b:x");
+    const withLevels = (content: Record<string, unknown>, version = "11") =>
+      room(invited).map((e) =>
+        e.type === "m.room.power_levels" ? ev("m.room.power_levels", content)
+        : e.type === "m.room.create" ? ev("m.room.create", { room_version: version, ...(version === "12" ? { additional_creators: content.extra ?? [] } : {}) })
+        : e);
+    // private_chat: the invitee gets the default 0, the creator 100.
+    expect(roomProblem(withLevels({ users: { "@a:x": 100 }, events_default: 0 }), "@a:x", "@b:x")).toBe("unequal_power");
+    // Equal levels, but writing needs more than the other person has.
+    expect(roomProblem(withLevels({ users: { "@a:x": 50, "@b:x": 50 }, events_default: 60 }), "@a:x", "@b:x")).toBe("unequal_power");
+    expect(roomProblem(withLevels({ users: { "@a:x": 50, "@b:x": 50 }, events: { "m.room.encrypted": 60 } }), "@a:x", "@b:x")).toBe("unequal_power");
+    expect(roomProblem(room(invited).filter((e) => e.type !== "m.room.power_levels"), "@a:x", "@b:x")).toBe("no_power_levels");
+    // Room version 12: creators outrank everyone, so the other person has to be a creator too.
+    expect(roomProblem(withLevels({ users: {}, events_default: 0 }, "12"), "@a:x", "@b:x")).toBe("unequal_power");
+    expect(roomProblem(withLevels({ users: {}, events_default: 0, extra: ["@b:x"] }, "12"), "@a:x", "@b:x")).toBeNull();
+  });
+
   it("only lets the homeserver invite into the match's own room", async () => {
     const a = await person("Hana", "female");
     const b = await person("Zayan", "male");
@@ -188,11 +207,14 @@ describe("chat rooms", () => {
     const ask = async (from: { id: string }, to: { id: string }, roomId?: string) =>
       (await call("GET", `/internal/may-invite?inviter=${encodeURIComponent(mx(from))}&invitee=${encodeURIComponent(mx(to))}${roomId ? `&room=${encodeURIComponent(roomId)}` : ""}`, undefined, undefined, { authorization: "Bearer internal" })).body.allowed;
     expect(await ask(a, b, "!new:x")).toBe(true); // no room recorded yet
+    expect(await ask(a, b)).toBe(true); // creating a room: no ID yet
+    expect(await ask(a, c)).toBe(false); // creating a room with someone they aren't matched with
     await db.query("UPDATE matches SET room_id = '!cd:x' WHERE id = $1", [cd]);
     expect(await ask(a, b, "!cd:x")).toBe(false); // another match's room
     await db.query("UPDATE matches SET room_id = '!ab:x' WHERE id = $1", [ab]);
     expect(await ask(a, b, "!ab:x")).toBe(true);
     expect(await ask(a, b, "!other:x")).toBe(false);
+    expect(await ask(a, b)).toBe(false); // the match has its chat: no new room
     expect(await ask(a, c, "!ab:x")).toBe(false); // not matched
   });
 

@@ -14,6 +14,8 @@ services:
       POSTGRES_USER: vindhu
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: vindhu
+      # Synapse's own login (initdb/synapse-role.psql), so it can't reach the API's database.
+      SYNAPSE_DB_PASSWORD: ${SYNAPSE_DB_PASSWORD}
     volumes:
       - db-data:/var/lib/postgresql/data
       - ./initdb:/docker-entrypoint-initdb.d:ro

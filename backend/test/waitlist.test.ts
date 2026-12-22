@@ -278,6 +278,33 @@ describe("waitlist sign-up", () => {
     expect(sent).toHaveLength(1);
   });
 
+  it("sends at most a few confirmation emails to one unconfirmed address", async () => {
+    for (let i = 0; i < 6; i++) {
+      await signUpForm("email=again%40example.com&android=on");
+      await db.query("UPDATE waitlist SET confirm_sent_at = now() - interval '3 minutes' WHERE email = 'again@example.com'");
+    }
+    expect(sent.filter((m) => m.to === "again@example.com")).toHaveLength(3);
+  });
+
+  it("a send that fails late doesn't undo a newer one's wait", async () => {
+    let release!: (e: Error) => void;
+    const slow = new Promise<void>((_, reject) => { release = reject; });
+    const own = await buildApp({ db, config, matrix: noMatrix, mailer: { async send(to: string, subject: string, text: string) { if (to === "late@example.com" && !sent.some((m) => m.to === to)) { sent.push({ to, subject, text }); return slow; } sent.push({ to, subject, text }); } } as typeof mailer });
+    const form = (ip: string) => own.inject({ method: "POST", url: "/notify", headers: { ...BROWSER, "content-type": "application/x-www-form-urlencoded" }, payload: "email=late%40example.com&android=on", remoteAddress: ip });
+    try {
+      await form("10.9.0.1"); // first send hangs
+      await db.query("UPDATE waitlist SET confirm_sent_at = now() - interval '3 minutes' WHERE email = 'late@example.com'");
+      await form("10.9.0.2"); // a retry sends
+      release(new Error("timed out"));
+      await new Promise((r) => setTimeout(r, 20));
+      const [row] = await db.query<{ recent: boolean; n: number }>(
+        "SELECT confirm_sent_at > now() - interval '1 minute' AS recent, confirm_count AS n FROM waitlist WHERE email = 'late@example.com'");
+      expect(row).toEqual({ recent: true, n: 2 });
+    } finally {
+      await own.close();
+    }
+  });
+
   it("limits sign-ups per IP", async () => {
     const codes: number[] = [];
     for (let i = 0; i < 6; i++) codes.push((await signUpForm(`email=ip${i}%40example.com&android=on`, true, "192.0.2.77")).statusCode);

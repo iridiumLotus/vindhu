@@ -82,11 +82,16 @@ async function matrixLogin(user, password) {
   }
 }
 
-function createRoom(user, invitee) {
+function createRoom(user, invitee, extra = {}) {
   return json("POST", `${MX}/_matrix/client/v3/createRoom`, {
     token: user.mxToken,
-    body: { preset: "trusted_private_chat", is_direct: true, invite: [invitee.mxid] },
+    body: { preset: "trusted_private_chat", is_direct: true, invite: [invitee.mxid], ...extra },
   });
+}
+
+let txn = 0;
+function send(user, roomId, type, content) {
+  return json("PUT", `${MX}/_matrix/client/v3/rooms/${encodeURIComponent(roomId)}/send/${type}/smoke${++txn}`, { token: user.mxToken, body: content });
 }
 
 await waitFor(`${API}/health`, "API");
@@ -112,6 +117,12 @@ check("interest + accept creates a match", acc.body?.status === "matched");
 
 const stranger = await createRoom(hassan, aisha);
 check("unmatched user cannot invite", stranger.status === 403, `status ${stranger.status}`);
+const hassanRooms = await json("GET", `${MX}/_matrix/client/v3/joined_rooms`, { token: hassan.mxToken });
+check("a refused room isn't left behind", hassanRooms.body?.joined_rooms?.length === 0, JSON.stringify(hassanRooms.body));
+const unequal = await createRoom(ahmed, aisha, { preset: "private_chat" });
+check("rooms where the invitee has less power are refused", unequal.status === 403, `status ${unequal.status}`);
+const override = await createRoom(ahmed, aisha, { power_level_content_override: { events_default: 100 } });
+check("power level overrides are refused", override.status === 403, `status ${override.status}`);
 
 const room = await createRoom(ahmed, aisha);
 check("matched user can open a room", room.status === 200, `status ${room.status} ${JSON.stringify(room.body)}`);
@@ -132,6 +143,13 @@ if (room.status === 200) {
   check("room recorded on the match", rec.body?.roomId === roomId, JSON.stringify(rec.body));
   const join = await json("POST", `${MX}/_matrix/client/v3/join/${encodeURIComponent(roomId)}`, { token: aisha.mxToken, body: {} });
   check("invitee can join", join.status === 200);
+  const plain = await send(ahmed, roomId, "m.room.message", { msgtype: "m.text", body: "not encrypted" });
+  check("plaintext messages are refused", plain.status === 403, `status ${plain.status}`);
+  // The content is opaque to the server: any ciphertext-shaped body goes through.
+  const sealed = await send(ahmed, roomId, "m.room.encrypted", { algorithm: "m.megolm.v1.aes-sha2", ciphertext: "smoke", sender_key: "smoke", session_id: "smoke", device_id: "SMOKE" });
+  check("encrypted messages go through", sealed.status === 200, `status ${sealed.status} ${JSON.stringify(sealed.body)}`);
+  const another = await createRoom(ahmed, aisha);
+  check("no new room once the match has its chat", another.status === 403, `status ${another.status}`);
 }
 
 await json("POST", `${API}/v1/blocks/${ahmed.id}`, { token: aisha.token });

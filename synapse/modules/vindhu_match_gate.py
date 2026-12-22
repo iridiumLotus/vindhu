@@ -6,7 +6,9 @@
 - Joins: only with a pending invite that the API still allows (the match may have ended since
   the invite was sent). Nobody can walk into a room by its ID.
 - Encryption: set once at creation, Megolm only; it can't be changed or redacted afterwards.
-- Rooms: private presets only, no aliases, never published to a room directory.
+  Messages must be encrypted: plaintext messages are refused, even from a modified app.
+- Rooms: opened only with someone the API says may be invited, the trusted private preset only
+  (both people get the same power level), no aliases, never published to a room directory.
 - Room settings: after creation nobody can open a room up (join rules, power levels,
   history visibility, aliases, upgrades).
 - No 3pid (email) invites: they would make Synapse call a server the inviter chooses.
@@ -22,7 +24,12 @@ from synapse.module_api.errors import Codes
 
 logger = logging.getLogger(__name__)
 
-_PRIVATE_PRESETS = {"private_chat", "trusted_private_chat"}
+# Both people get the same power level, so neither can mute, kick or ban the other.
+_PRESET = "trusted_private_chat"
+
+# Events that aren't room state: everything a person writes goes out encrypted. Redactions are
+# never encrypted (the server has to apply them), and only remove content.
+_UNENCRYPTED_ALLOWED = {"m.room.encrypted", "m.room.redaction"}
 
 # State that would open a room up or change who controls it. Allowed only while the room is
 # being created (before the first m.room.power_levels exists).
@@ -56,11 +63,14 @@ class VindhuMatchGate:
 
     # ---- Invites and joins ---------------------------------------------------
 
-    async def _api_allows(self, inviter: str, invitee: str, room_id: str) -> bool:
+    async def _api_allows(self, inviter: str, invitee: str, room_id: Optional[str]) -> bool:
+        args = {"inviter": inviter, "invitee": invitee}
+        if room_id is not None:
+            args["room"] = room_id
         try:
             result = await self._api.http_client.get_json(
                 self._url,
-                args={"inviter": inviter, "invitee": invitee, "room": room_id},
+                args=args,
                 headers={"Authorization": [f"Bearer {self._token}"]},
             )
         except Exception:
@@ -114,7 +124,11 @@ class VindhuMatchGate:
         if room_config is None:
             # Older Synapse without the room config: can't check, so refuse rather than guess.
             return Codes.FORBIDDEN
-        if room_config.get("preset") not in _PRIVATE_PRESETS:
+        if room_config.get("preset") != _PRESET:
+            return Codes.FORBIDDEN
+        # Power levels come only from the preset: an override could leave the other person unable
+        # to write, or let the creator kick them.
+        if room_config.get("power_level_content_override") is not None:
             return Codes.FORBIDDEN
         if room_config.get("visibility", "private") != "private" or room_config.get("room_alias_name"):
             return Codes.FORBIDDEN
@@ -126,8 +140,14 @@ class VindhuMatchGate:
         if (room_config.get("creation_content") or {}).get("type"):
             return Codes.FORBIDDEN  # spaces and other special room types
         for ev in room_config.get("initial_state") or []:
+            if ev.get("type") == "m.room.power_levels":
+                return Codes.FORBIDDEN
             if not self._state_allowed(ev.get("type"), ev.get("content") or {}, creating=True):
                 return Codes.FORBIDDEN
+        # Synapse creates the room before it sends the invite, so a refused invite would still
+        # leave an empty room behind: ask the API first (no room yet, so no room ID).
+        if not isinstance(invites[0], str) or not await self._api_allows(user_id, invites[0], None):
+            return Codes.FORBIDDEN
         return NOT_SPAM
 
     async def user_may_create_room_alias(self, user_id: str, room_alias: Any) -> Union["NOT_SPAM", Codes]:
@@ -165,7 +185,9 @@ class VindhuMatchGate:
                 return False, None
             return True, None
         if not event.is_state():
-            return True, None
+            # Plaintext would be readable by the server, and the other app couldn't tell it apart
+            # from a real message: only encrypted events (and redactions) are let through.
+            return event.type in _UNENCRYPTED_ALLOWED, None
         if event.type == "m.room.encryption" and ("m.room.encryption", "") in state_events:
             return False, None  # set once, never changed
         creating = ("m.room.power_levels", "") not in state_events

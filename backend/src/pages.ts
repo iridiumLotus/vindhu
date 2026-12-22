@@ -5,7 +5,9 @@ export function escapeHtml(s: string): string {
 }
 
 /** Our public pages: the same header, type and colours as the website. */
-export function page(title: string, body: string): string {
+/** `siteUrl` is the website the header links to and the icon comes from (each server its own). */
+export function page(title: string, body: string, siteUrl = "https://vindhu.date"): string {
+  const site = escapeHtml(siteUrl.replace(/\/+$/, ""));
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -13,8 +15,8 @@ export function page(title: string, body: string): string {
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
 <title>${title} · Vindhu</title>
-<link rel="icon" type="image/png" href="https://vindhu.date/img/favicon.png">
-<link rel="apple-touch-icon" href="https://vindhu.date/img/apple-touch-icon.png">
+<link rel="icon" type="image/png" href="${site}/img/favicon.png">
+<link rel="apple-touch-icon" href="${site}/img/apple-touch-icon.png">
 <style>
   /* Same look as the website (web/index.html): neutrals tinted toward plum, the brand purple as the one accent.
      web/child-safety/index.html carries a copy of these rules. */
@@ -56,14 +58,14 @@ export function page(title: string, body: string): string {
 </style>
 </head>
 <body>
-<header class="wrap"><a class="brand" href="https://vindhu.date/"><img src="https://vindhu.date/img/favicon.png" alt="" width="28" height="28">Vindhu<span class="dv" lang="dv" dir="rtl">ވިންދު</span></a></header>
+<header class="wrap"><a class="brand" href="${site}/"><img src="${site}/img/favicon.png" alt="" width="28" height="28">Vindhu<span class="dv" lang="dv" dir="rtl">ވިންދު</span></a></header>
 <main class="wrap">${body}</main>
 <footer class="wrap">© Vindhu · <span class="dv" lang="dv" dir="rtl">ވިންދު</span> · Find a life partner, privately</footer>
 </body>
 </html>`;
 }
 
-export function privacyPage(contactEmail: string): string {
+export function privacyPage(contactEmail: string, siteUrl?: string): string {
   const email = escapeHtml(contactEmail);
   return page(
     "Privacy policy",
@@ -115,10 +117,12 @@ export function privacyPage(contactEmail: string): string {
 
 <h2>Contact</h2>
 <p>Questions or requests about your data: <a href="mailto:${email}">${email}</a></p>`,
+
+    siteUrl,
   );
 }
 
-export function deleteAccountPage(contactEmail: string): string {
+export function deleteAccountPage(contactEmail: string, siteUrl?: string): string {
   const email = escapeHtml(contactEmail);
   return page(
     "Delete your account",
@@ -140,5 +144,7 @@ export function deleteAccountPage(contactEmail: string): string {
 <li>Your chat account, which is erased from the chat server, and the encrypted photo files you sent. Messages and photos were end-to-end encrypted and only ever readable on the phones in the chat.</li>
 </ul>
 <p>Reports you sent about others may be kept to protect other users, without your name attached. Server backups are overwritten within 30 days.</p>`,
+
+    siteUrl,
   );
 }

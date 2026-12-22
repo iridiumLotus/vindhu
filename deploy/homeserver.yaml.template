@@ -21,8 +21,8 @@ listeners:
 database:
   name: psycopg2
   args:
-    user: vindhu
-    password: "${POSTGRES_PASSWORD}"
+    user: synapse
+    password: "${SYNAPSE_DB_PASSWORD}"
     database: synapse
     host: db
     cp_min: 2
@@ -57,6 +57,11 @@ enable_3pid_changes: false
 push:
   enabled: false
 
+# No online status or last-seen time: the apps don't show it, and a match shouldn't be able to
+# read it from the server either.
+presence:
+  enabled: false
+
 # Every room is end-to-end encrypted from the moment it is created.
 encryption_enabled_by_default_for_room_type: all
 
@@ -74,4 +79,6 @@ modules:
     config:
       api_url: "http://api:8080"
       internal_token: "${INTERNAL_TOKEN}"
-      admin_users: ["@vindhu-admin:${DOMAIN}"]
+      # Accounts the module doesn't restrict. None are needed: the API's admin bot only uses
+      # Synapse's admin API, which doesn't go through these checks.
+      admin_users: []

@@ -1,6 +1,6 @@
 import { PGlite } from "@electric-sql/pglite";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { makeSession, readSession } from "../src/admin.js";
+import { makeSession, notifyModerators, readSession } from "../src/admin.js";
 import { buildApp } from "../src/app.js";
 import { readDefaultGateway, type Config } from "../src/config.js";
 import { migrate, type Db } from "../src/db.js";
@@ -25,10 +25,14 @@ const config: Config = {
 };
 
 const locks: [string, boolean][] = [];
+let lockFails = false;
 const matrix: MatrixAdmin = {
   async setPassword() { return "created"; },
   async deactivateUser() {},
-  async setLocked(mxid, locked) { locks.push([mxid, locked]); },
+  async setLocked(mxid, locked) {
+    if (lockFails) throw new Error("synapse down");
+    locks.push([mxid, locked]);
+  },
   async roomState() { return null; },
   async deleteRoom() {},
   async joinedRooms() { return []; },
@@ -64,6 +68,7 @@ afterAll(async () => {
 beforeEach(async () => {
   sent.length = 0;
   locks.length = 0;
+  lockFails = false;
   // Each test signs in afresh; a code issued by an earlier test would block a new one for a minute.
   await db.query("DELETE FROM email_codes WHERE email LIKE 'admin:%'");
   await db.query("DELETE FROM email_code_events WHERE email LIKE 'admin:%'");
@@ -333,8 +338,8 @@ describe("moderating reports", () => {
     for (let i = 0; i < 3; i++) {
       await app.inject({ method: "POST", url: "/v1/reports", headers: { authorization: `Bearer ${a.token}` }, payload: { userId: b.id, reason: "other" } });
     }
-    expect(sent.filter((s) => s.subject === "New report on Vindhu")).toHaveLength(0); // the earlier test's report is < 15 min old
-    await db.query("UPDATE reports SET created_at = now() - interval '1 hour'");
+    expect(sent.filter((s) => s.subject === "New report on Vindhu")).toHaveLength(0); // the earlier test's notice is < 15 min old
+    await db.query("UPDATE notices SET sent_at = now() - interval '1 hour'");
     await app.inject({ method: "POST", url: "/v1/reports", headers: { authorization: `Bearer ${a.token}` }, payload: { userId: b.id, reason: "scam" } });
     expect(sent.filter((s) => s.subject === "New report on Vindhu")).toHaveLength(1);
 
@@ -345,6 +350,32 @@ describe("moderating reports", () => {
     const [after] = await db.query<{ status: string; closed_by: string }>("SELECT status, closed_by FROM reports WHERE id = $1", [r.id]);
     expect(after).toEqual({ status: "dismissed", closed_by: "mod@example.com" });
     expect(locks).toHaveLength(0);
+  });
+
+  it("keeps the reports open when the chat account couldn't be locked, and can lock it again", async () => {
+    const a = await person("Raufa", "female");
+    const b = await person("Nasih", "male");
+    await app.inject({ method: "POST", url: "/v1/reports", headers: { authorization: `Bearer ${a.token}` }, payload: { userId: b.id, reason: "scam" } });
+    const cookie = await signIn();
+    lockFails = true;
+    const ban = await inject("POST", `/admin/users/${b.id}/ban`, { cookie, payload: "" });
+    expect(ban.body).toContain("couldn&#39;t be locked");
+    expect(ban.body).toContain("Lock chat account again");
+    const open = await db.query("SELECT 1 FROM reports WHERE reported = $1 AND status = 'open'", [b.id]);
+    expect(open).toHaveLength(1);
+    lockFails = false;
+    const again = await inject("POST", `/admin/users/${b.id}/ban`, { cookie, payload: "" });
+    expect(again.statusCode).toBe(303);
+    expect(locks).toEqual([[matrixUserId(b.id, "vindhu.test"), true]]);
+    expect(await db.query("SELECT 1 FROM reports WHERE reported = $1 AND status = 'open'", [b.id])).toHaveLength(0);
+  });
+
+  it("sends one notice when two reports arrive at once", async () => {
+    await db.query("DELETE FROM notices");
+    sent.length = 0;
+    const deps = { db, config, mailer, log: () => {} };
+    await Promise.all([notifyModerators(deps), notifyModerators(deps), notifyModerators(deps)]);
+    expect(sent.filter((m) => m.subject === "New report on Vindhu")).toHaveLength(1);
   });
 
   it("refuses changes without a session or from another site", async () => {

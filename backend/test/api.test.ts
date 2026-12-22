@@ -74,6 +74,7 @@ function goodRoom(creator: string, ...others: string[]): StateEvent[] {
     ev("m.room.join_rules", { join_rule: "invite" }),
     ev("m.room.encryption", { algorithm: "m.megolm.v1.aes-sha2" }),
     ev("m.room.history_visibility", { history_visibility: "shared" }),
+    ev("m.room.power_levels", { users: Object.fromEntries([creator, ...others].map((u) => [u, 100])), events_default: 0 }),
     ev("m.room.member", { membership: "join" }, creator),
     ...others.map((o) => ev("m.room.member", { membership: "invite" }, o)),
   ];
@@ -300,10 +301,11 @@ describe("api flow", () => {
   });
 
   it("lets Synapse invite only matched pairs", async () => {
+    // Asked about the match's own room (recorded above).
     const may = (inviter: string, invitee: string, token = "internal") =>
       app.inject({
         method: "GET",
-        url: `/internal/may-invite?inviter=${encodeURIComponent(matrixUserId(inviter, "vindhu.test"))}&invitee=${encodeURIComponent(matrixUserId(invitee, "vindhu.test"))}`,
+        url: `/internal/may-invite?inviter=${encodeURIComponent(matrixUserId(inviter, "vindhu.test"))}&invitee=${encodeURIComponent(matrixUserId(invitee, "vindhu.test"))}&room=${encodeURIComponent("!first:vindhu.test")}`,
         headers: { authorization: `Bearer ${token}` },
       });
     expect((await may(ahmed.id, aisha.id)).json().allowed).toBe(true);
@@ -662,9 +664,27 @@ describe("email sign-in", () => {
     expect(sentTo).toEqual(["member@example.com"]);
     const kinds = await mailDb.query<{ email: string; kind: string }>("SELECT email, kind FROM email_code_events WHERE email NOT LIKE 'filler%' ORDER BY email");
     expect(kinds).toEqual([
-      { email: "member@example.com", kind: "suppressed" },
+      { email: "member@example.com", kind: "sent_over_cap" },
       { email: "stranger@example.com", kind: "suppressed" },
     ]);
+    await mailApp.close();
+    await mailDb.close();
+  });
+
+  it("past the global mail limit, emails to existing accounts have a ceiling of their own", async () => {
+    const mailDb = pgliteDb(new PGlite());
+    await migrate(mailDb);
+    const sentTo: string[] = [];
+    const mailApp = await buildApp({ db: mailDb, config: { ...config, devOtp: false }, matrix: fakeMatrix, mailer: { async send(to) { sentTo.push(to); } } });
+    await mailDb.query("INSERT INTO email_code_events (email, kind) SELECT 'filler' || g || '@example.com', 'sent' FROM generate_series(1, 300) g");
+    await mailDb.query("INSERT INTO email_code_events (email, kind) SELECT 'member' || g || '@example.com', 'sent_over_cap' FROM generate_series(1, 300) g");
+    await mailDb.query("INSERT INTO users (email) VALUES ('late@example.com')");
+    const r = await mailApp.inject({ method: "POST", url: "/v1/auth/email/request", payload: { email: "late@example.com" }, remoteAddress: `10.3.0.${++ipCounter % 250}` });
+    expect(r.json()).toEqual({ sent: true });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(sentTo).toEqual([]);
+    const [k] = await mailDb.query<{ kind: string }>("SELECT kind FROM email_code_events WHERE email = 'late@example.com'");
+    expect(k.kind).toBe("suppressed");
     await mailApp.close();
     await mailDb.close();
   });
@@ -898,9 +918,11 @@ describe("audit fixes", () => {
     expect((await call("POST", `/v1/interests/${her.id}/accept`, him.token)).status).toBe(404);
   });
 
-  it("answers 404 to a report about an account that no longer exists", async () => {
+  it("answers a report about an account that no longer exists like any other, and keeps nothing", async () => {
     const me = await signUp("reporter", person("Reporter", "female"));
     const r = await call("POST", "/v1/reports", me.token, { userId: "00000000-0000-4000-8000-000000000000", reason: "other" });
-    expect(r.status).toBe(404);
+    expect(r.status).toBe(200);
+    expect(r.body).toEqual({ reported: true });
+    expect(await db.query("SELECT 1 FROM reports WHERE reporter = $1", [me.id])).toHaveLength(0);
   });
 });
