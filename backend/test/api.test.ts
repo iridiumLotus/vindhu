@@ -513,6 +513,38 @@ describe("email sign-in", () => {
     await mailDb.close();
   });
 
+  it("counts a sign-in email once when two requests for it arrive at the same time", async () => {
+    const mailDb = pgliteDb(new PGlite());
+    await migrate(mailDb);
+    // A double-tap: both requests read the limits before either one writes anything. Each holds at
+    // the limit check until the other has reached it too.
+    let waiting = 0;
+    let release!: () => void;
+    const bothArrived = new Promise<void>((resolve) => (release = resolve));
+    const racingDb: Db = {
+      ...mailDb,
+      async query(sql, params) {
+        if (sql.includes("AS last_sent_age")) {
+          if (++waiting === 2) release();
+          await bothArrived;
+        }
+        return mailDb.query(sql, params);
+      },
+    };
+    const sent: string[] = [];
+    const mailApp = await buildApp({ db: racingDb, config: { ...config, devOtp: false }, matrix: fakeMatrix, mailer: { async send(to) { sent.push(to); } } });
+    const request = (n: number) =>
+      mailApp.inject({ method: "POST", url: "/v1/auth/email/request", payload: { email: "double-tap@example.com" }, remoteAddress: `10.3.0.${n}` });
+    const statuses = (await Promise.all([request(1), request(2)])).map((r) => r.statusCode).sort();
+    expect(statuses).toEqual([200, 429]);
+    expect(sent).toEqual(["double-tap@example.com"]);
+    // Only the request that sent a code counts against the hourly and global mail limits.
+    const rows = await mailDb.query<{ kind: string }>("SELECT kind FROM email_code_events WHERE email = $1 ORDER BY kind", ["double-tap@example.com"]);
+    expect(rows.map((r) => r.kind)).toEqual(["refused", "sent"]);
+    await mailApp.close();
+    await mailDb.close();
+  });
+
   it("says when a code is used up or expired", async () => {
     const codes: string[] = [];
     const mailDb = pgliteDb(new PGlite());

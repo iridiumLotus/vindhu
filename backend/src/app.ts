@@ -515,9 +515,6 @@ export async function buildApp(deps: AppDeps) {
         if (c.fails >= OTP_FAILS_PER_HOUR) return refuse(reply, email, "too_many_attempts", 3600 - (c.oldest_fail_age ?? 0));
         if (c.hour >= OTP_SENDS_PER_HOUR) return refuse(reply, email, "too_many_requests", 3600 - (c.oldest_sent_age ?? 0));
         if (c.last_sent_age !== null && c.last_sent_age < 30) return refuse(reply, email, "too_many_requests", 30 - c.last_sent_age);
-        // Addresses past the limit count against their own limits like everyone else's (so the
-        // limits don't give them away either), but not against the mail limit: nothing was sent.
-        await db.query("INSERT INTO email_code_events (email, kind) VALUES ($1, $2)", [email, deliver ? "sent" : "suppressed"]);
       }
       const code = isReview ? config.reviewCode! : String(randomInt(0, 1_000_000)).padStart(6, "0");
       // The 30-second wait, made atomic: two requests at once can't both get through the checks
@@ -531,6 +528,13 @@ export async function buildApp(deps: AppDeps) {
         [email, hashOtp(config.otpPepper, `email:${email}`, code)],
       );
       if (issued.length === 0) return refuse(reply, email, "too_many_requests", 30);
+      // Recorded only once this request has won the upsert, so a request that lost the race (and
+      // sent nothing) doesn't count against the address's hourly limit or the global mail limit.
+      // Addresses past the limit count against their own limits like everyone else's (so the
+      // limits don't give them away either), but not against the mail limit: nothing was sent.
+      if (!isTest) {
+        await db.query("INSERT INTO email_code_events (email, kind) VALUES ($1, $2)", [email, deliver ? "sent" : "suppressed"]);
+      }
       if (isTest) return { sent: true, devCode: code };
       if (isReview) return { sent: true }; // the reviewer already has the code from the store listing
       if (overCap) {
