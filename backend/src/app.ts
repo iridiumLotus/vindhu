@@ -527,6 +527,7 @@ export async function buildApp(deps: AppDeps) {
         if (c.last_sent_age !== null && c.last_sent_age < 30) return refuse(reply, email, "too_many_requests", 30 - c.last_sent_age);
       }
       const code = isReview ? config.reviewCode! : String(randomInt(0, 1_000_000)).padStart(6, "0");
+      const codeHash = hashOtp(config.otpPepper, `email:${email}`, code);
       // The 30-second wait, made atomic: two requests at once can't both get through the checks
       // above and send two codes.
       const issued = await db.query(
@@ -535,7 +536,7 @@ export async function buildApp(deps: AppDeps) {
          ON CONFLICT (email) DO UPDATE SET code_hash = EXCLUDED.code_hash, expires_at = EXCLUDED.expires_at, attempts = 0
          ${isTest ? "" : `WHERE email_codes.expires_at < now() + interval '${OTP_TTL_MINUTES * 60 - 30} seconds'`}
          RETURNING 1`,
-        [email, hashOtp(config.otpPepper, `email:${email}`, code)],
+        [email, codeHash],
       );
       if (issued.length === 0) return refuse(reply, email, "too_many_requests", 30);
       // Recorded only once this request has won the upsert, so a request that lost the race (and
@@ -569,10 +570,12 @@ export async function buildApp(deps: AppDeps) {
         app.log.error({ err: e }, "sending sign-in email failed");
         // Nothing went out: the request doesn't count against the limits or start the 30-second
         // wait, so the person can try again at once. (The new code replaced the old one, though.)
+        // Only this request's own code: a send that took over 30 seconds to fail mustn't expire a
+        // newer code that a retry meanwhile sent.
         if (event) {
           await db.query("DELETE FROM email_code_events WHERE email = $1 AND kind = $2 AND at = $3::timestamptz", [email, event.kind, event.at]);
         }
-        await db.query("UPDATE email_codes SET expires_at = now() - interval '1 second' WHERE email = $1", [email]);
+        await db.query("UPDATE email_codes SET expires_at = now() - interval '1 second' WHERE email = $1 AND code_hash = $2", [email, codeHash]);
         return reply.code(502).send({ error: "email_failed" });
       }
       return { sent: true };

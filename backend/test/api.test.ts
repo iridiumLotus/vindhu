@@ -608,6 +608,41 @@ describe("email sign-in", () => {
     await mailDb.close();
   });
 
+  it("a send that fails late doesn't expire the code a retry sent meanwhile", async () => {
+    const mailDb = pgliteDb(new PGlite());
+    await migrate(mailDb);
+    const codes: string[] = [];
+    let failFirst!: (e: Error) => void;
+    let calls = 0;
+    const mailApp = await buildApp({
+      db: mailDb,
+      config: { ...config, devOtp: false },
+      matrix: fakeMatrix,
+      mailer: {
+        send(_to, subject) {
+          codes.push(subject.match(/\d{6}/)![0]);
+          // The first send hangs until the retry has gone out, then fails.
+          if (++calls === 1) return new Promise<void>((_resolve, reject) => (failFirst = reject));
+          return Promise.resolve();
+        },
+      },
+    });
+    const request = (n: number) =>
+      mailApp.inject({ method: "POST", url: "/v1/auth/email/request", payload: { email: "slow@example.com" }, remoteAddress: `10.4.0.${n}` });
+    const first = request(1);
+    while (calls < 1) await new Promise((r) => setTimeout(r, 5));
+    // Over 30 seconds later, the person asks again and that email goes out.
+    await mailDb.query("UPDATE email_code_events SET at = at - interval '31 seconds'");
+    await mailDb.query("UPDATE email_codes SET expires_at = expires_at - interval '31 seconds'");
+    expect((await request(2)).statusCode).toBe(200);
+    failFirst(new Error("smtp timed out"));
+    expect((await first).statusCode).toBe(502);
+    const verify = await mailApp.inject({ method: "POST", url: "/v1/auth/email/verify", payload: { email: "slow@example.com", code: codes[1] }, remoteAddress: "10.4.0.3" });
+    expect(verify.statusCode).toBe(200);
+    await mailApp.close();
+    await mailDb.close();
+  });
+
   it("past the global mail limit, counts no request against it, so probing an address can't show it has an account", async () => {
     const mailDb = pgliteDb(new PGlite());
     await migrate(mailDb);
