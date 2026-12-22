@@ -23,6 +23,8 @@ const logo = Buffer.from(EMAIL_LOGO_GIF_BASE64, "base64");
  * Any SMTP server, configured with one URL, e.g. an account with an app password:
  * smtps://user%40example.com:APP_PASSWORD@smtp.example.com:465
  */
+type TransportSettings = { secure?: unknown; port?: unknown; requireTLS?: boolean; ignoreTLS?: boolean; opportunisticTLS?: boolean };
+
 export class SmtpMailer implements Mailer {
   private readonly transport: ReturnType<typeof nodemailer.createTransport>;
 
@@ -35,9 +37,11 @@ export class SmtpMailer implements Mailer {
     // These are the transport's final options (URL and preset merged), the object every connection
     // is opened with, and "starts in TLS" is decided the way the connection decides it: secure set,
     // or secure unset and port 465. Sessions that start in TLS are left as they were.
-    const options = (this.transport.transporter as unknown as { options: { secure?: unknown; port?: unknown; requireTLS?: boolean } }).options;
+    // ignoreTLS and opportunisticTLS (from the URL or a preset) are cleared too, so nothing can
+    // talk the session out of STARTTLS, whatever the mail library's version does with both set.
+    const options = (this.transport.transporter as unknown as { options: TransportSettings }).options;
     const startsInTls = Boolean(options.secure) || (options.secure === undefined && Number(options.port) === 465);
-    if (!startsInTls) options.requireTLS = true;
+    if (!startsInTls) Object.assign(options, { requireTLS: true, ignoreTLS: false, opportunisticTLS: false });
   }
 
   async send(to: string, subject: string, text: string, html?: string, headers?: Record<string, string>): Promise<void> {

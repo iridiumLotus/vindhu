@@ -62,7 +62,7 @@ afterEach(() => {
   expect(unexpected).toEqual([]);
 });
 
-type Settings = { secure?: unknown; port?: unknown; requireTLS?: boolean };
+type Settings = { secure?: unknown; port?: unknown; requireTLS?: boolean; ignoreTLS?: boolean; opportunisticTLS?: boolean };
 
 /** The transport's final options, the ones each SMTP connection is opened with. */
 function settingsOf(mailer: SmtpMailer): Settings {
@@ -120,7 +120,10 @@ describe("SmtpMailer never sends without TLS", () => {
     `smtps://${auth}@127.0.0.1:465?url=${encodeURIComponent("smtp://127.0.0.1:25")}`,
     "direct:",
   ])("requires STARTTLS for a session that starts in plaintext: %s", (url) => {
-    expect(settingsOf(new SmtpMailer(url, from)).requireTLS).toBe(true);
+    const settings = settingsOf(new SmtpMailer(url, from));
+    expect(settings.requireTLS).toBe(true);
+    expect(settings.ignoreTLS).toBe(false);
+    expect(settings.opportunisticTLS).toBe(false);
   });
 
   it.each([
