@@ -18,7 +18,7 @@ sleep 90
 in_front() { adb shell dumpsys activity activities | grep -E "mResumedActivity|topResumedActivity" | grep -q org.vindhu.app; }
 
 for theme in dark light; do
-  for screen in welcome discover detail interests chats chat verify me; do
+  for screen in welcome terms discover detail interests chats chat verify me; do
     for attempt in 1 2 3; do
       adb shell am force-stop org.vindhu.app
       adb shell am start -W -n org.vindhu.app/.MainActivity -e demo "$screen" -e theme "$theme" >/dev/null

@@ -80,6 +80,8 @@ struct Me: Codable {
     var userId: String
     var profile: Profile?
     var matrixUserId: String
+    /// Agreed to the current terms of use. Missing from a server without terms.
+    var termsAccepted: Bool?
 }
 
 struct Interest: Codable, Identifiable {

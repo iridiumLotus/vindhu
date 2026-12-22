@@ -28,6 +28,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ChildCare
 import androidx.compose.material.icons.rounded.MailOutline
+import androidx.compose.material.icons.rounded.Gavel
 import androidx.compose.material.icons.rounded.PrivacyTip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -127,6 +128,7 @@ private fun AboutSection() {
                 modifier = Modifier.padding(horizontal = 22.dp, vertical = 8.dp),
             )
             MenuRow(Icons.Rounded.MailOutline, "Feedback: feedback@vindhu.date") { uri.openUri("mailto:feedback@vindhu.date") }
+            MenuRow(Icons.Rounded.Gavel, "Terms of use") { uri.openUri("https://vindhu.date/terms") }
             MenuRow(Icons.Rounded.PrivacyTip, "Privacy policy") { uri.openUri("https://vindhu.date/privacy") }
             MenuRow(Icons.Rounded.ChildCare, "Child safety") { uri.openUri("https://vindhu.date/child-safety") }
         }
@@ -135,7 +137,7 @@ private fun AboutSection() {
 
 /** Deleting the account on its own page: what goes, and typing DELETE before the button works. */
 @Composable
-private fun DeleteAccountPage(onCancel: () -> Unit, onDelete: () -> Unit) {
+internal fun DeleteAccountPage(onCancel: () -> Unit, onDelete: () -> Unit) {
     FullScreenPage(onCancel) {
         val palette = LocalPalette.current
         var typed by remember { mutableStateOf("") }

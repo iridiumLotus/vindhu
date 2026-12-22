@@ -85,6 +85,7 @@ final class APIClient: @unchecked Sendable {
 
     func me() async throws -> Me { try await get("/v1/me") }
     func saveProfile(_ input: ProfileInput) async throws -> Profile { try await send("PUT", "/v1/me/profile", input) }
+    func acceptTerms() async throws { try await raw("POST", "/v1/me/terms") }
     func deleteAccount() async throws { try await raw("DELETE", "/v1/me") }
     /// One-time chat credentials. `reset` moves chats to this phone and needs a fresh sign-in.
     func matrixCredentials(reset: Bool = false) async throws -> MatrixCredentials {

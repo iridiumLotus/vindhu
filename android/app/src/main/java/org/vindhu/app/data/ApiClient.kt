@@ -81,6 +81,7 @@ class ApiClient(
         send("POST", "/v1/auth/email/verify", EmailVerify(email, code))
     suspend fun me(): Me = get("/v1/me")
     suspend fun saveProfile(input: ProfileInput): Profile = send("PUT", "/v1/me/profile", input)
+    suspend fun acceptTerms() { raw("POST", "/v1/me/terms") }
     suspend fun deleteAccount() { raw("DELETE", "/v1/me") }
     @Serializable data class CredentialsRequest(val reset: Boolean)
 

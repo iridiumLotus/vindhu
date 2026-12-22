@@ -125,6 +125,10 @@ CREATE TABLE IF NOT EXISTS name_shares (
 ALTER TABLE users ADD COLUMN IF NOT EXISTS matrix_claimed boolean NOT NULL DEFAULT false;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS matrix_reset_at timestamptz;
 
+-- Which version of the terms of use someone agreed to, and when (see TERMS_VERSION).
+ALTER TABLE users ADD COLUMN IF NOT EXISTS terms_version text;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS terms_accepted_at timestamptz;
+
 -- evidence holds messages the reporter's own app decrypted and chose to share.
 CREATE TABLE IF NOT EXISTS reports (
   id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),

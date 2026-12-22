@@ -21,7 +21,7 @@ struct VindhuApp: App {
 /// `xcrun simctl launch booted org.vindhu.app -demo chats -theme dark`
 /// (`-theme dark|light` overrides the Me → Appearance choice.)
 enum DemoStart: String {
-    case discover, detail, interests, chats, chat, verify, me, welcome, profile
+    case discover, detail, interests, chats, chat, verify, me, welcome, terms, profile
 }
 
 @MainActor
@@ -30,6 +30,8 @@ final class AppModel {
     enum State {
         case loading
         case signedOut
+        /// Signed in but hasn't agreed to the current terms: nothing else opens first. No profile when signing up.
+        case needsTerms(Profile?)
         case needsProfile
         case ready(Profile)
         /// Signed in, but the account couldn't be loaded (no connection, or the server is down). Never
@@ -103,8 +105,7 @@ final class AppModel {
             // Chats kept on this phone from a different account must not show up for this one.
             PhotoMemory.clear()
             if !isDemo { await matrixChat.forgetOtherAccount(matrixUserId: me.matrixUserId) }
-            if let p = me.profile { return .ready(p) }
-            return .needsProfile
+            return me.termsAccepted == false ? .needsTerms(me.profile) : signedInState(me.profile)
         } catch let e as APIError where e.status == 401 {
             await sessionExpired()
             return .signedOut
@@ -112,6 +113,17 @@ final class AppModel {
             // Only a rejected token signs out. Anything else (offline, server down) keeps the session.
             return .cantConnect(friendlyMessage(error, fallback: "Couldn't reach Vindhu. Check your connection."))
         }
+    }
+
+    private func signedInState(_ profile: Profile?) -> State {
+        if let profile { .ready(profile) } else { .needsProfile }
+    }
+
+    /// "I agree" on the terms screen. Throws when the server couldn't be told, and stays there.
+    func acceptTerms() async throws {
+        guard case .needsTerms(let profile) = state else { return }
+        try await repository.acceptTerms()
+        if case .needsTerms = state { state = signedInState(profile) }
     }
 
     func startDemo(_ start: DemoStart = .discover) {
@@ -122,6 +134,7 @@ final class AppModel {
         Task {
             switch start {
             case .welcome: state = .signedOut
+            case .terms: state = .needsTerms(nil)
             case .profile: state = .needsProfile
             default: state = await loadMe()
             }
@@ -150,7 +163,7 @@ final class AppModel {
     /// Only while signed in: `loadMe` handles its own 401, and signed-out screens have no token to lose.
     private func tokenRejected() {
         switch state {
-        case .ready, .needsProfile: signInAgain()
+        case .ready, .needsProfile, .needsTerms: signInAgain()
         default: break
         }
     }

@@ -4,6 +4,8 @@ import Foundation
 protocol VindhuRepository: AnyObject {
     var isDemo: Bool { get }
     func me() async throws -> Me
+    /// "I agree" to the current terms of use.
+    func acceptTerms() async throws
     func saveProfile(_ input: ProfileInput) async throws -> Profile
     /// `cursor` is the previous page's `nextCursor`; nil starts from the top.
     func discover(_ filter: DiscoverFilter, cursor: String?) async throws -> DiscoverPage
@@ -38,6 +40,7 @@ final class RemoteRepository: VindhuRepository {
 
     var isDemo: Bool { false }
     func me() async throws -> Me { try await api.me() }
+    func acceptTerms() async throws { try await api.acceptTerms() }
     func saveProfile(_ input: ProfileInput) async throws -> Profile { try await api.saveProfile(input) }
     func discover(_ filter: DiscoverFilter, cursor: String?) async throws -> DiscoverPage { try await api.discover(filter, cursor: cursor) }
     func sendInterest(_ id: String) async throws -> InterestResult { try await api.sendInterest(id) }
@@ -70,6 +73,8 @@ final class DemoRepository: VindhuRepository {
 
     var isDemo: Bool { true }
     private func pause() async { try? await Task.sleep(for: .milliseconds(250)) }
+
+    func acceptTerms() async throws { await pause() }
 
     func me() async throws -> Me {
         await pause()

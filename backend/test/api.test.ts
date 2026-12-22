@@ -358,6 +358,15 @@ describe("api flow", () => {
 });
 
 describe("public pages", () => {
+  it("serves the terms of use, with the rules the app stores require", async () => {
+    const terms = await app.inject({ method: "GET", url: "/terms" });
+    expect(terms.statusCode).toBe(200);
+    expect(terms.headers["content-type"]).toContain("text/html");
+    for (const text of ["Terms of use", "What isn't allowed", "Reporting and blocking", "privacy@vindhu.test", 'href="/privacy"', "https://vindhu.test/child-safety/"]) {
+      expect(terms.body).toContain(text);
+    }
+  });
+
   it("serves the privacy policy and account deletion pages", async () => {
     const privacy = await app.inject({ method: "GET", url: "/privacy" });
     expect(privacy.statusCode).toBe(200);
@@ -771,6 +780,27 @@ describe("optional profile fields, statuses and hidden names", () => {
     const again = { ...silly, displayName: before.displayName };
     expect((await call("PUT", "/v1/me/profile", z.token, { ...minimal, ...again })).body).toMatchObject(again);
     expect((await call("PUT", "/v1/me/profile", z.token, { ...minimal, about: "Class teacher from Essex" })).body).toMatchObject({ displayName: "Zara", about: "Class teacher from Essex", job: "" });
+  });
+
+  it("records who agreed to the terms, and asks again when they change", async () => {
+    const z = await signUp("7790050", minimal);
+    const other = await signUp("7790051", minimal);
+    const accepted = async (token: string) => (await call("GET", "/v1/me", token)).body.termsAccepted;
+    // An app from before the terms screen: saved a profile, never agreed, still works.
+    expect(await accepted(z.token)).toBe(false);
+    expect((await call("PUT", "/v1/me/profile", z.token, minimal)).status).toBe(200);
+    expect(await call("POST", "/v1/me/terms", z.token)).toMatchObject({ status: 200, body: { termsAccepted: true } });
+    expect(await accepted(z.token)).toBe(true);
+    expect(await accepted(other.token)).toBe(false);
+    const when = async () => (await ownDb.query<{ at: Date }>("SELECT terms_accepted_at AS at FROM users WHERE id = $1", [z.id]))[0]!.at;
+    const first = await when();
+    expect(first).toBeTruthy();
+    // Agreeing twice keeps the first time.
+    await call("POST", "/v1/me/terms", z.token);
+    expect(await when()).toEqual(first);
+    await ownDb.query("UPDATE users SET terms_version = '2020-01-01' WHERE id = $1", [z.id]);
+    expect(await accepted(z.token)).toBe(false);
+    expect((await app.inject({ method: "POST", url: "/v1/me/terms" })).statusCode).toBe(401);
   });
 
   it("keeps profiles in English letters", async () => {

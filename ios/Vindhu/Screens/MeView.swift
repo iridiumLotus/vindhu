@@ -70,6 +70,9 @@ struct MeView: View {
             Link(destination: URL(string: "mailto:feedback@vindhu.date")!) { rowLabel("Feedback: feedback@vindhu.date", "envelope") }
                 .buttonStyle(.plain)
             Divider().padding(.leading, 56)
+            Link(destination: URL(string: "https://vindhu.date/terms")!) { rowLabel("Terms of use", "doc.text") }
+                .buttonStyle(.plain)
+            Divider().padding(.leading, 56)
             Link(destination: URL(string: "https://vindhu.date/privacy")!) { rowLabel("Privacy policy", "hand.raised") }
                 .buttonStyle(.plain)
             Divider().padding(.leading, 56)

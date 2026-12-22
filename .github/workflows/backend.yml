@@ -146,4 +146,8 @@ jobs:
           check GET /_synapse/admin/v1/users 200 api
           check GET /_matrix/federation/v1/version 200 api
           check GET /health 200 api
+          for p in /privacy /terms /delete-account; do
+            out=$(curl -sk --resolve localhost:8443:127.0.0.1 "https://localhost:8443$p")
+            if [ "$out" = api ]; then echo "ok   site $p"; else echo "FAIL site $p: got '$out'"; fail=1; fi
+          done
           [ "$fail" = 0 ] || { docker logs caddy | tail -50; exit 1; }

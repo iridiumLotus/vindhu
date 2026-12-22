@@ -19,6 +19,8 @@ struct RootView: View {
                 ErrorRetryView(message: message, onRetry: { model.retry() })
             case .signedOut:
                 SignedOutFlow()
+            case .needsTerms:
+                NavigationStack { TermsView() }
             case .needsProfile:
                 NavigationStack { ProfileEditView(existing: nil) }
             case .ready(let me):

@@ -8,7 +8,7 @@ import type { Config } from "./config.js";
 import type { Db } from "./db.js";
 import { matrixLocalpart, matrixUserId, oneTimePassword, roomProblem, userIdFromMxid, type MatrixAdmin } from "./matrix.js";
 import { LogMailer, normalizeEmail, type Mailer } from "./mail.js";
-import { deleteAccountPage, privacyPage } from "./pages.js";
+import { deleteAccountPage, privacyPage, TERMS_VERSION, termsPage } from "./pages.js";
 import { signInEmail } from "./emails.js";
 import { registerWaitlist } from "./waitlist.js";
 import { notifyModerators, registerAdmin } from "./admin.js";
@@ -666,6 +666,7 @@ export async function buildApp(deps: AppDeps) {
 
   // Public pages the stores link to.
   app.get("/privacy", async (_req, reply) => reply.type("text/html; charset=utf-8").send(privacyPage(config.contactEmail, config.siteUrl)));
+  app.get("/terms", async (_req, reply) => reply.type("text/html; charset=utf-8").send(termsPage(config.contactEmail, config.siteUrl)));
   app.get("/delete-account", async (_req, reply) =>
     reply.type("text/html; charset=utf-8").send(deleteAccountPage(config.contactEmail, config.siteUrl)),
   );
@@ -674,17 +675,31 @@ export async function buildApp(deps: AppDeps) {
 
   app.get("/v1/me", { preHandler: authenticate }, async (req) => {
     const p = await myProfile(req.uid);
+    const [user] = await db.query<{ terms_version: string | null }>("SELECT terms_version FROM users WHERE id = $1", [req.uid]);
     return {
       userId: req.uid,
       profile: p ? { ...publicProfile(p, true), birthDate: isoDate(p.birth_date) } : null,
       matrixUserId: matrixUserId(req.uid, config.matrix.serverName),
+      // False sends the apps to their "agree to the terms" screen. Not enforced here: apps from
+      // before that screen can't agree, and must keep working.
+      termsAccepted: user?.terms_version === TERMS_VERSION,
     };
+  });
+
+  /** "I agree" to the current terms of use. */
+  app.post("/v1/me/terms", { preHandler: authenticate }, async (req) => {
+    await db.query(
+      "UPDATE users SET terms_version = $2, terms_accepted_at = now() WHERE id = $1 AND terms_version IS DISTINCT FROM $2",
+      [req.uid, TERMS_VERSION],
+    );
+    return { termsAccepted: true };
   });
 
   app.put("/v1/me/profile", { preHandler: authenticate }, async (req, reply) => {
     const p = profileInput.parse(req.body);
-    // Letters of other scripts are dropped, and rude text is saved as something silly instead. Only text that changed is checked: the apps send
-    // the whole profile with every save, and a word blocked later must not rewrite older text.
+    // Letters of other scripts are dropped, and rude text is saved as something silly instead. Only
+    // text that changed is checked: the apps send the whole profile with every save, and a word
+    // blocked later must not rewrite older text.
     const saved = await myProfile(req.uid);
     const swap = (text: string, before: string | undefined, standIn: string) => {
       if (text === before) return text;

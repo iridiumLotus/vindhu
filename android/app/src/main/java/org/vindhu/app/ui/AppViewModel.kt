@@ -15,6 +15,8 @@ import org.vindhu.app.data.userMessage
 sealed interface AppState {
     data object Loading : AppState
     data object SignedOut : AppState
+    /** Signed in but hasn't agreed to the current terms: nothing else opens first. [profile] is null when signing up. */
+    data class NeedsTerms(val profile: Profile?) : AppState
     data object NeedsProfile : AppState
     data class Ready(val me: Profile) : AppState
     /**
@@ -25,7 +27,7 @@ sealed interface AppState {
 }
 
 /** Screens a demo launch can open on (used for store screenshots: `adb shell am start -e demo chats ...`). */
-enum class DemoStart { Discover, Detail, Interests, Chats, Chat, Verify, Me, Welcome, Profile }
+enum class DemoStart { Discover, Detail, Interests, Chats, Chat, Verify, Me, Welcome, Terms, Profile }
 
 class AppViewModel(val container: AppContainer, launchDemo: DemoStart? = null) : ViewModel() {
     var state by mutableStateOf<AppState>(AppState.Loading)
@@ -50,7 +52,7 @@ class AppViewModel(val container: AppContainer, launchDemo: DemoStart? = null) :
         // The server rejected our token while the app was open: sign out (chats stay on the phone).
         viewModelScope.launch {
             container.tokenRejected.collect {
-                if (state is AppState.Ready || state is AppState.NeedsProfile) {
+                if (state is AppState.Ready || state is AppState.NeedsProfile || state is AppState.NeedsTerms) {
                     container.sessionExpired()
                     state = AppState.SignedOut
                 }
@@ -67,7 +69,7 @@ class AppViewModel(val container: AppContainer, launchDemo: DemoStart? = null) :
     private suspend fun loadMe(): AppState = try {
         val me = container.repository.me()
         container.signedInAs(me.matrixUserId)
-        me.profile?.let { AppState.Ready(it) } ?: AppState.NeedsProfile
+        if (me.termsAccepted) signedInState(me.profile) else AppState.NeedsTerms(me.profile)
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
@@ -79,6 +81,8 @@ class AppViewModel(val container: AppContainer, launchDemo: DemoStart? = null) :
             AppState.CantConnect(e.userMessage("Couldn't reach Vindhu. Check your connection."))
         }
     }
+
+    private fun signedInState(profile: Profile?) = profile?.let { AppState.Ready(it) } ?: AppState.NeedsProfile
 
     /** Loads the account again after [AppState.CantConnect]. */
     fun retry() {
@@ -93,6 +97,7 @@ class AppViewModel(val container: AppContainer, launchDemo: DemoStart? = null) :
         viewModelScope.launch {
             state = when (start) {
                 DemoStart.Welcome -> AppState.SignedOut
+                DemoStart.Terms -> AppState.NeedsTerms(null)
                 DemoStart.Profile -> AppState.NeedsProfile
                 else -> loadMe()
             }
@@ -104,6 +109,13 @@ class AppViewModel(val container: AppContainer, launchDemo: DemoStart? = null) :
             container.store.setApiToken(token)
             state = loadMe()
         }
+    }
+
+    /** "I agree" on the terms screen. Throws when the server couldn't be told, and stays there. */
+    suspend fun acceptTerms() {
+        val profile = (state as? AppState.NeedsTerms ?: return).profile
+        container.repository.acceptTerms()
+        if (state is AppState.NeedsTerms) state = signedInState(profile)
     }
 
     fun onProfileSaved(profile: Profile) {

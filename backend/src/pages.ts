@@ -70,7 +70,7 @@ export function privacyPage(contactEmail: string, siteUrl?: string): string {
   return page(
     "Privacy policy",
     `<h1>Privacy policy</h1>
-<p class="meta">Last updated 2 December 2026</p>
+<p class="meta">Last updated 22 December 2026</p>
 
 <p>Vindhu is an app for adults who are looking for marriage. This policy explains what we collect, why, and what we can't see. Vindhu is open source, so anyone can check that it does what this page says.</p>
 
@@ -81,6 +81,7 @@ export function privacyPage(contactEmail: string, siteUrl?: string): string {
 <table>
 <tr><th>Data</th><th>Why</th></tr>
 <tr><td>Your email address</td><td>To sign you in with a one-time code. It is never shown to other users.</td></tr>
+<tr><td>Which version of our <a href="/terms">terms of use</a> you agreed to, and when</td><td>To know that you agreed, and to ask again if they change.</td></tr>
 <tr><td>Your profile: name, gender, date of birth (shown as age), marital status, what you are looking for, and, if you add them, atoll and island, job, education, height, the "about you" text, lifestyle answers (such as smoking or wanting children) and interests</td><td>To show your profile to possible matches and to filter who you see. Your exact birth date is never shown to others. You can hide your name: others then see "Anonymous" until you both choose to share names in a chat.</td></tr>
 <tr><td>Interests, favourites, matches and blocks, with timestamps</td><td>To run matching, and so blocked people can't contact you.</td></tr>
 <tr><td>Chat metadata: that a chat exists between two matches, when encrypted messages are sent, and the size of encrypted photo files</td><td>Needed to deliver messages and photos. We can't see what they say or show.</td></tr>
@@ -118,6 +119,75 @@ export function privacyPage(contactEmail: string, siteUrl?: string): string {
 
 <h2>Contact</h2>
 <p>Questions or requests about your data: <a href="mailto:${email}">${email}</a></p>`,
+
+    siteUrl,
+  );
+}
+
+/**
+ * The terms people agree to in the apps. Changing this asks everyone again, so change it only when
+ * the terms change in a way that matters, together with the date on the page.
+ */
+export const TERMS_VERSION = "2026-12-22";
+
+export function termsPage(contactEmail: string, siteUrl?: string): string {
+  const email = escapeHtml(contactEmail);
+  const site = escapeHtml((siteUrl ?? "https://vindhu.date").replace(/\/+$/, ""));
+  return page(
+    "Terms of use",
+    `<h1>Terms of use</h1>
+<p class="meta">Last updated 22 December 2026</p>
+
+<p>These are the rules for using Vindhu. You agree to them in the app before you make a profile. If you don't agree, please don't use Vindhu. How we handle your data is in our separate <a href="/privacy">privacy policy</a>.</p>
+
+<h2>Who can use Vindhu</h2>
+<ul>
+<li>You must be 18 or older.</li>
+<li>Vindhu is for finding a life partner. Use it for yourself, with one account.</li>
+<li>You can't come back with a new account after we've removed you.</li>
+</ul>
+
+<h2>Your profile</h2>
+<ul>
+<li>Be honest about who you are, your age and whether you're married. Don't pretend to be someone else.</li>
+<li>Write in English letters. Other letters are left out when you save.</li>
+<li>If your profile has offensive words, the app doesn't refuse it: our server swaps that part for something harmless and a bit silly before anyone sees it. Check your profile after saving, and edit it if something was swapped by mistake.</li>
+<li>What you write stays yours. You let us store it and show it to other people on Vindhu so the app can work.</li>
+</ul>
+
+<h2>What isn't allowed</h2>
+<p>These rules cover your profile, your chats, your photos and anything else you do on Vindhu:</p>
+<ul>
+<li>Insults, threats, bullying, harassment or stalking.</li>
+<li>Hate against people for their race, nationality, religion, gender, disability or anything like that.</li>
+<li>Sexual content, nudity, or asking for it, and sharing anyone's private photos or messages without their permission.</li>
+<li>Anything that sexualises or harms children. See our <a href="${site}/child-safety/">child safety standards</a>.</li>
+<li>Scams, asking matches for money, selling things, advertising, and offering or asking for paid sex.</li>
+<li>Encouraging violence, self-harm or anything illegal.</li>
+<li>Fake accounts, spam, bots, copying other people's profiles, and trying to break or get around the app's security.</li>
+</ul>
+
+<h2>Reporting and blocking</h2>
+<p>You can report or block anyone from their profile or from a chat. Someone you block can't contact you again. Chats are end-to-end encrypted, so we can't read them: we only see the messages you choose to attach to a report.</p>
+
+<h2>If someone breaks these rules</h2>
+<p>We look at reports and can remove content or accounts, without warning if it's serious. We may tell the police or other authorities when someone is in danger or the law requires it. If you think we got it wrong, email us.</p>
+
+<h2>Stay safe</h2>
+<p>We don't check who people are, their background or whether what they say is true. Take your time, compare the emojis in the chat to check you're talking to the right phone, meet in a public place, tell someone you trust, and never send money to a match.</p>
+
+<h2>The app</h2>
+<p>Vindhu is free. We work to keep it running and safe, but we provide it as it is and can't promise that it will always work, that you'll find a match, or how other people behave. As far as the law allows, we aren't responsible for losses caused by other users or by the app being unavailable. Nothing here takes away rights the law gives you.</p>
+<p>The app's source code is open, under its own licence (AGPL-3.0). These terms are about using our service.</p>
+
+<h2>Leaving</h2>
+<p>You can stop at any time. <a href="/delete-account">Deleting your account</a> removes your profile and matches.</p>
+
+<h2>Changes</h2>
+<p>If we change these terms in a way that matters, we'll update the date above and ask you to agree again in the app.</p>
+
+<h2>Contact</h2>
+<p>Questions about these terms: <a href="mailto:${email}">${email}</a></p>`,
 
     siteUrl,
   );

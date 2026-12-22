@@ -41,6 +41,11 @@
 			header_up X-Forwarded-For {client_ip}
 		}
 	}
+	handle /terms {
+		reverse_proxy api:8080 {
+			header_up X-Forwarded-For {client_ip}
+		}
+	}
 	handle /delete-account {
 		reverse_proxy api:8080 {
 			header_up X-Forwarded-For {client_ip}

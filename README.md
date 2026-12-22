@@ -78,7 +78,7 @@ See [docs/SELF_HOSTING.md](docs/SELF_HOSTING.md). Besides the database, Matrix a
 |---|---|
 | `SMTP_URL` | Where sign-in emails are sent from, as one URL, e.g. `smtp://user%40example.com:TOKEN@smtp.example.com:587`. An `smtp://` server must offer STARTTLS: mail is never sent unencrypted. Required in production: the API won't start without it unless `DEV_OTP` is on (then codes are only logged). |
 | `MAIL_FROM` | Sender shown on sign-in emails, e.g. `Vindhu <noreply@example.com>` |
-| `CONTACT_EMAIL` | Shown on the privacy and account-deletion pages (`/privacy`, `/delete-account`) |
+| `CONTACT_EMAIL` | Shown on the privacy, terms and account-deletion pages (`/privacy`, `/terms`, `/delete-account`) |
 | `REVIEW_EMAIL`, `REVIEW_CODE` | Optional app-store review login: that email accepts that fixed 6-digit code and no email is sent |
 | `REVIEW_CONTACTS` | Optional, comma-separated emails of your own test accounts: the review account's interests then reach only them (to anyone else they look sent but go nowhere). Empty = no limit |
 | `ADMIN_EMAILS` | Comma-separated moderator emails. They sign in to the moderation dashboard at `/admin` on the API host (from the server's own network only; see `ADMIN_PUBLIC`) with an emailed code, and get an email when a report comes in. Unset = no dashboard. |

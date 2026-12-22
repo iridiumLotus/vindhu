@@ -5,6 +5,8 @@ import kotlinx.coroutines.delay
 /** Everything the screens need. The live app talks to the API; demo mode runs on sample data. */
 interface VindhuRepository {
     suspend fun me(): Me
+    /** "I agree" to the current terms of use. */
+    suspend fun acceptTerms()
     suspend fun saveProfile(input: ProfileInput): Profile
     /** One page of people; pass the page's [DiscoverPage.nextCursor] back for the next one. */
     suspend fun discover(filter: DiscoverFilter, cursor: String? = null): DiscoverPage
@@ -27,6 +29,7 @@ interface VindhuRepository {
 
 class RemoteRepository(private val api: ApiClient) : VindhuRepository {
     override suspend fun me() = api.me()
+    override suspend fun acceptTerms() = api.acceptTerms()
     override suspend fun saveProfile(input: ProfileInput) = api.saveProfile(input)
     override suspend fun discover(filter: DiscoverFilter, cursor: String?) = api.discover(filter, cursor)
     override suspend fun sendInterest(userId: String) = api.sendInterest(userId)
@@ -59,6 +62,8 @@ class DemoRepository : VindhuRepository {
     private val matches = DemoData.matches.toMutableList()
 
     private suspend fun pause() = delay(250)
+
+    override suspend fun acceptTerms() = pause()
 
     override suspend fun me(): Me { pause(); return Me("demo-me", myProfile, "@demo:vindhu.local") }
 

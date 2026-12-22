@@ -51,7 +51,13 @@ data class ProfileInput(
 )
 
 @Serializable
-data class Me(val userId: String, val profile: Profile?, val matrixUserId: String)
+data class Me(
+    val userId: String,
+    val profile: Profile?,
+    val matrixUserId: String,
+    /** Agreed to the current terms of use. A server without terms doesn't send it. */
+    val termsAccepted: Boolean = true,
+)
 
 @Serializable
 data class Interest(val profile: Profile, val status: String, val sentAt: String)

@@ -114,6 +114,11 @@ fun VindhuRoot(vm: AppViewModel) {
                     ErrorRetry(s.message, onRetry = vm::retry)
                 }
                 AppState.SignedOut -> SignedOutFlow(vm)
+                is AppState.NeedsTerms -> org.vindhu.app.ui.screens.TermsScreen(
+                    onAgree = vm::acceptTerms,
+                    onSignOut = { vm.signOut() },
+                    onDeleteAccount = vm::deleteAccount,
+                )
                 AppState.NeedsProfile -> ProfileEditScreen(existing = null, onSaved = vm::onProfileSaved, onBack = null)
                 is AppState.Ready -> {
                     MainScaffold(vm, s)
