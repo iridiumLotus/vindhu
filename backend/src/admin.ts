@@ -199,7 +199,7 @@ const REPORT_SELECT = `
   SELECT r.id, r.reason, r.details, r.evidence, r.matched, r.created_at, r.status, r.closed_at, r.closed_by, r.reporter, r.reported,
     ru.email AS reporter_email, rp.display_name AS reporter_name,
     tu.email AS reported_email, tp.display_name AS reported_name, tu.banned AS reported_banned,
-    (SELECT count(*) FROM reports x WHERE x.reported = r.reported)::int AS reports_against
+    (SELECT count(DISTINCT x.reporter) FROM reports x WHERE x.reported = r.reported)::int AS reports_against
   FROM reports r
   LEFT JOIN users ru ON ru.id = r.reporter LEFT JOIN profiles rp ON rp.user_id = r.reporter
   LEFT JOIN users tu ON tu.id = r.reported LEFT JOIN profiles tp ON tp.user_id = r.reported`;
@@ -447,7 +447,7 @@ export function registerAdmin(app: FastifyInstance, deps: { db: Db; config: Conf
 
   function reportCard(r: ReportRow, withActions: boolean): string {
     const banned = r.reported_banned ? ` <span class="tag bad">banned</span>` : "";
-    const count = r.reports_against > 1 ? ` <span class="tag bad">${r.reports_against} reports</span>` : "";
+    const count = r.reports_against > 1 ? ` <span class="tag bad">reported by ${r.reports_against} people</span>` : "";
     const closed =
       r.status !== "open"
         ? `<p class="small muted">${r.status === "resolved" ? "Resolved" : "Dismissed"} ${esc(when(r.closed_at))} by ${esc(r.closed_by ?? "")}</p>`

@@ -43,6 +43,9 @@ export function roomProblem(state: StateEvent[], creator: string, other: string)
   if (!create) return "no_room";
   if (create.sender !== creator) return "not_creator";
   if (create.content.type !== undefined) return "special_room";
+  // Room version 12 lists extra creators, who outrank everyone: only the match may be one.
+  const extra = create.content.additional_creators;
+  if (extra !== undefined && (!Array.isArray(extra) || extra.some((u) => u !== other))) return "other_creators";
   if (find("m.room.join_rules")?.content.join_rule !== "invite") return "not_invite_only";
   if (find("m.room.encryption")?.content.algorithm !== MEGOLM) return "not_encrypted";
   if (find("m.room.history_visibility")?.content.history_visibility === "world_readable") return "world_readable";
@@ -105,6 +108,10 @@ export function oneTimePassword(): string {
   return randomBytes(32).toString("base64url");
 }
 
+/** Every request to Synapse gives up after this long, so a stuck homeserver can't hold requests open. */
+const SYNAPSE_TIMEOUT_MS = 30_000;
+const timedFetch = (url: string, init: RequestInit = {}) => fetch(url, { ...init, signal: AbortSignal.timeout(SYNAPSE_TIMEOUT_MS) });
+
 export class SynapseAdmin implements MatrixAdmin {
   private adminToken: string | null = null;
   private adminLogin: Promise<string> | null = null;
@@ -114,13 +121,13 @@ export class SynapseAdmin implements MatrixAdmin {
   /** Shared-secret registration. Returns false if the user already exists. */
   private async register(username: string, password: string, displayName: string, admin: boolean): Promise<boolean> {
     const url = `${this.cfg.internalUrl}/_synapse/admin/v1/register`;
-    const nonceRes = await fetch(url);
+    const nonceRes = await timedFetch(url);
     if (!nonceRes.ok) throw new Error(`Synapse nonce request failed: ${nonceRes.status}`);
     const { nonce } = (await nonceRes.json()) as { nonce: string };
     const mac = createHmac("sha1", this.cfg.registrationSharedSecret)
       .update([nonce, username, password, admin ? "admin" : "notadmin"].join("\x00"))
       .digest("hex");
-    const res = await fetch(url, {
+    const res = await timedFetch(url, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ nonce, username, displayname: displayName, password, admin, mac }),
@@ -149,21 +156,42 @@ export class SynapseAdmin implements MatrixAdmin {
     const username = adminLocalpart(this.cfg.passwordPepper);
     const password = createHmac("sha256", this.cfg.passwordPepper).update("matrix-admin").digest("base64url");
     await this.register(username, password, "Vindhu", true);
-    const res = await fetch(`${this.cfg.internalUrl}/_matrix/client/v3/login`, {
+    const res = await timedFetch(`${this.cfg.internalUrl}/_matrix/client/v3/login`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ type: "m.login.password", identifier: { type: "m.id.user", user: username }, password }),
     });
     if (!res.ok) throw new Error(`Admin login failed: ${res.status}`);
     this.adminToken = ((await res.json()) as { access_token: string }).access_token;
+    if (!this.legacyChecked) {
+      this.legacyChecked = true;
+      void this.demoteLegacyAdmin(this.adminToken).catch(() => {});
+    }
     return this.adminToken;
+  }
+
+  private legacyChecked = false;
+
+  /**
+   * Older versions used a fixed name, @vindhu-admin, for the admin bot. Anyone who ever learned
+   * its password could act as a server admin, so on upgrade it loses its admin rights.
+   */
+  private async demoteLegacyAdmin(token: string): Promise<void> {
+    const legacy = `@vindhu-admin:${this.cfg.serverName}`;
+    if (legacy === `@${adminLocalpart(this.cfg.passwordPepper)}:${this.cfg.serverName}`) return;
+    const url = `${this.cfg.internalUrl}/_synapse/admin/v2/users/${encodeURIComponent(legacy)}`;
+    const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
+    const res = await timedFetch(url, { headers });
+    if (!res.ok || ((await res.json()) as { admin?: boolean }).admin !== true) return;
+    await timedFetch(url, { method: "PUT", headers, body: JSON.stringify({ admin: false }) });
   }
 
   /** An admin request. If Synapse no longer accepts the token, signs in again once and retries. */
   private async adminFetch(path: string, init: { method?: string; body?: unknown } = {}): Promise<Response> {
+    let used = "";
     const send = async () => {
-      const token = await this.getAdminToken();
-      return fetch(`${this.cfg.internalUrl}${path}`, {
+      const token = (used = await this.getAdminToken());
+      return timedFetch(`${this.cfg.internalUrl}${path}`, {
         method: init.method ?? "GET",
         headers: { authorization: `Bearer ${token}`, ...(init.body !== undefined ? { "content-type": "application/json" } : {}) },
         ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
@@ -171,7 +199,8 @@ export class SynapseAdmin implements MatrixAdmin {
     };
     const res = await send();
     if (res.status !== 401) return res;
-    this.adminToken = null;
+    // Another request may already have signed in again: only a token nobody replaced is dropped.
+    if (this.adminToken === used) this.adminToken = null;
     return send();
   }
 

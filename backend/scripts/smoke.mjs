@@ -123,14 +123,31 @@ const unequal = await createRoom(ahmed, aisha, { preset: "private_chat" });
 check("rooms where the invitee has less power are refused", unequal.status === 403, `status ${unequal.status}`);
 const override = await createRoom(ahmed, aisha, { power_level_content_override: { events_default: 100 } });
 check("power level overrides are refused", override.status === 403, `status ${override.status}`);
+for (const [label, extra] of [
+  ["a chosen room version", { room_version: "12" }],
+  ["custom creation content", { creation_content: { additional_creators: [hassan.mxid] } }],
+  ["a room name (stored in the clear)", { name: "plain" }],
+  ["other room settings", { initial_state: [{ type: "m.room.topic", state_key: "", content: { topic: "plain" } }] }],
+]) {
+  const r = await createRoom(ahmed, aisha, extra);
+  check(`rooms with ${label} are refused`, r.status === 403, `status ${r.status}`);
+}
 
-const room = await createRoom(ahmed, aisha);
+// Exactly what the apps send (the SDK adds the encryption setting itself).
+const MEGOLM_STATE = { type: "m.room.encryption", state_key: "", content: { algorithm: "m.megolm.v1.aes-sha2" } };
+const room = await createRoom(ahmed, aisha, { initial_state: [MEGOLM_STATE] });
 check("matched user can open a room", room.status === 200, `status ${room.status} ${JSON.stringify(room.body)}`);
 // A second room opened before the chat is recorded (both phones opening chat at once does this):
 // it must not outlive a block either.
 const extra = await createRoom(ahmed, aisha);
 const extraId = extra.body?.room_id;
 if (extraId) await json("POST", `${MX}/_matrix/client/v3/join/${encodeURIComponent(extraId)}`, { token: aisha.mxToken, body: {} });
+// The other person can turn down an invite.
+const declined = await createRoom(ahmed, aisha);
+const decline = declined.body?.room_id
+  ? await json("POST", `${MX}/_matrix/client/v3/rooms/${encodeURIComponent(declined.body.room_id)}/leave`, { token: aisha.mxToken, body: {} })
+  : { status: 0 };
+check("an invite can be declined", decline.status === 200, `status ${decline.status} ${JSON.stringify(declined.body)}`);
 
 if (room.status === 200) {
   const roomId = room.body.room_id;
@@ -150,6 +167,19 @@ if (room.status === 200) {
   check("encrypted messages go through", sealed.status === 200, `status ${sealed.status} ${JSON.stringify(sealed.body)}`);
   const another = await createRoom(ahmed, aisha);
   check("no new room once the match has its chat", another.status === 403, `status ${another.status}`);
+  const r = encodeURIComponent(roomId);
+  const topic = await json("PUT", `${MX}/_matrix/client/v3/rooms/${r}/state/m.room.topic/`, { token: ahmed.mxToken, body: { topic: "plain" } });
+  check("no room settings stored in the clear", topic.status === 403, `status ${topic.status}`);
+  const custom = await json("PUT", `${MX}/_matrix/client/v3/rooms/${r}/state/org.example.note/x`, { token: ahmed.mxToken, body: { note: "plain" } });
+  check("no custom room state", custom.status === 403, `status ${custom.status}`);
+  const history = await json("PUT", `${MX}/_matrix/client/v3/rooms/${r}/state/m.room.history_visibility/`, { token: ahmed.mxToken, body: { history_visibility: "joined" } });
+  check("room settings can't be changed later", history.status === 403, `status ${history.status}`);
+  const ban = await json("POST", `${MX}/_matrix/client/v3/rooms/${r}/ban`, { token: ahmed.mxToken, body: { user_id: hassan.mxid } });
+  check("no bans (they'd add other people to the room)", ban.status === 403, `status ${ban.status}`);
+  // A name change is a new join event for each room you're in.
+  const renamed = await json("PUT", `${MX}/_matrix/client/v3/profile/${encodeURIComponent(aisha.mxid)}/displayname`, { token: aisha.mxToken, body: { displayname: "Aisha R" } });
+  const member = await json("GET", `${MX}/_matrix/client/v3/rooms/${r}/state/m.room.member/${encodeURIComponent(aisha.mxid)}`, { token: ahmed.mxToken });
+  check("name changes reach the room", renamed.status === 200 && member.body?.displayname === "Aisha R", `status ${renamed.status} ${JSON.stringify(member.body)}`);
 }
 
 await json("POST", `${API}/v1/blocks/${ahmed.id}`, { token: aisha.token });
@@ -168,6 +198,26 @@ for (const [label, id] of [["recorded room", room.body?.room_id], ["room opened 
   }
   check(`block ends the ${label}`, gone, id ? "" : "no room");
 }
+
+// Deleting an account takes the person out of their chats.
+const mariyam = await signUp("mariyam", { displayName: "Mariyam", gender: "female", birthDate: "1997-05-05" });
+const ibrahim = await signUp("ibrahim", { displayName: "Ibrahim", gender: "male", birthDate: "1994-09-09" });
+await json("POST", `${API}/v1/interests/${mariyam.id}`, { token: ibrahim.token });
+const mi = await json("POST", `${API}/v1/interests/${ibrahim.id}/accept`, { token: mariyam.token });
+const miRoom = await createRoom(ibrahim, mariyam, { initial_state: [MEGOLM_STATE] });
+const miId = miRoom.body?.room_id;
+if (miId) {
+  await json("PUT", `${API}/v1/matches/${mi.body.matchId}/room`, { token: ibrahim.token, body: { roomId: miId } });
+  await json("POST", `${MX}/_matrix/client/v3/join/${encodeURIComponent(miId)}`, { token: mariyam.mxToken, body: {} });
+}
+const deleted = await json("DELETE", `${API}/v1/me`, { token: mariyam.token });
+let left = false;
+for (let i = 0; i < 40 && miId && !left; i++) {
+  const m = await json("GET", `${MX}/_matrix/client/v3/rooms/${encodeURIComponent(miId)}/state/m.room.member/${encodeURIComponent(mariyam.mxid)}`, { token: ibrahim.mxToken });
+  left = m.body?.membership === "leave";
+  if (!left) await new Promise((r) => setTimeout(r, 500));
+}
+check("a deleted account leaves its chats", deleted.status === 200 && left, `status ${deleted.status} room ${miRoom.status}`);
 
 // New phone: a fresh sign-in may reset the chat account, which signs out the old device.
 const again = await json("POST", `${API}/v1/auth/email/request`, { body: { email: hassan.email } });

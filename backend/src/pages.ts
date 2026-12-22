@@ -14,7 +14,7 @@ export function page(title: string, body: string, siteUrl = "https://vindhu.date
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<title>${title} · Vindhu</title>
+<title>${escapeHtml(title)} · Vindhu</title>
 <link rel="icon" type="image/png" href="${site}/img/favicon.png">
 <link rel="apple-touch-icon" href="${site}/img/apple-touch-icon.png">
 <style>

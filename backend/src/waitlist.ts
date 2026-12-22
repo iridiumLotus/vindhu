@@ -89,7 +89,7 @@ function htmlPage(reply: FastifyReply, status: number, title: string, body: stri
   return reply.code(status).type("text/html; charset=utf-8").header("cache-control", "no-store").send(page(title, body, siteUrl));
 }
 
-const BACK = `<p><a href="/">Back to vindhu.date</a></p>`;
+const back = (siteUrl: string) => `<p><a href="/">Back to ${escapeHtml(new URL(siteUrl).host)}</a></p>`;
 
 export function registerWaitlist(app: FastifyInstance, deps: { db: Db; config: Config; mailer: Mailer }) {
   const { db, config, mailer } = deps;
@@ -113,7 +113,7 @@ export function registerWaitlist(app: FastifyInstance, deps: { db: Db; config: C
       404,
       "Link not valid",
       `<h1>This link isn't valid any more</h1>
-<p>It may have expired: unconfirmed sign-ups are deleted after 7 days. You can sign up again on the website.</p>${BACK}`,
+<p>It may have expired: unconfirmed sign-ups are deleted after 7 days. You can sign up again on the website.</p>${back(config.siteUrl)}`,
     );
 
   app.post("/notify", { config: { rateLimit: { max: 5, timeWindow: "10 minutes" } } }, async (req, reply) => {
@@ -122,7 +122,7 @@ export function registerWaitlist(app: FastifyInstance, deps: { db: Db; config: C
     const fail = (status: number, error: string, message: string) =>
       json
         ? reply.code(status).send({ error })
-        : html(reply, status, "Something went wrong", `<h1>Something went wrong</h1><p>${message}</p><p><a href="/">Back to vindhu.date</a></p>`);
+        : html(reply, status, "Something went wrong", `<h1>Something went wrong</h1><p>${message}</p>${back(config.siteUrl)}`);
     const done = () =>
       json
         ? reply.send({ ok: true })
@@ -132,7 +132,7 @@ export function registerWaitlist(app: FastifyInstance, deps: { db: Db; config: C
             "Check your email",
             `<h1>Check your email</h1>
 <p>If you haven't confirmed this address before, we've sent you an email. Tap the button in it to confirm, and we'll tell you when the beta opens.</p>
-<p class="meta">Can't find it? Look in your spam or promotions folder.</p>${BACK}`,
+<p class="meta">Can't find it? Look in your spam or promotions folder.</p>${back(config.siteUrl)}`,
           );
 
     // A bot: pretend it worked, so it doesn't learn what to change.
@@ -189,7 +189,7 @@ export function registerWaitlist(app: FastifyInstance, deps: { db: Db; config: C
     );
     if (!claimed) return done();
     const platforms = PLATFORMS.filter((p) => row[p]);
-    const message = waitlistConfirmEmail(platforms, waitlistUrl(config, "confirm", row.id));
+    const message = waitlistConfirmEmail(platforms, waitlistUrl(config, "confirm", row.id), config.siteUrl);
     mailer.send(email, message.subject, message.text, message.html).catch(async (e) => {
       app.log.error({ err: e }, "sending waitlist confirmation failed");
       // Only this request's own claim: a send that fails late mustn't undo a newer one.
@@ -236,7 +236,7 @@ export function registerWaitlist(app: FastifyInstance, deps: { db: Db; config: C
       "You're on the list",
       `<h1>You're on the list</h1>
 <p>We'll email you once when the Vindhu beta opens on ${platformList(PLATFORMS.filter((p) => row[p]))}. Nothing else.</p>
-<p class="meta">Changed your mind? <a href="${remove}">Remove me from the list</a>.</p>${BACK}`,
+<p class="meta">Changed your mind? <a href="${remove}">Remove me from the list</a>.</p>${back(config.siteUrl)}`,
     );
   });
 
@@ -259,7 +259,7 @@ export function registerWaitlist(app: FastifyInstance, deps: { db: Db; config: C
     const id = validLink(req.query, "unsubscribe");
     if (!id) return invalidLink(reply);
     await db.query("DELETE FROM waitlist WHERE id = $1", [id]);
-    return html(reply, 200, "Removed", `<h1>You're off the list</h1><p>Your email address is deleted. You won't hear from us.</p>${BACK}`);
+    return html(reply, 200, "Removed", `<h1>You're off the list</h1><p>Your email address is deleted. You won't hear from us.</p>${back(config.siteUrl)}`);
   });
 }
 
@@ -292,7 +292,7 @@ export async function notifyWaitlist(
   let failed: string | null = null;
   for (const row of rows) {
     const unsubscribe = waitlistUrl(config, "unsubscribe", row.id);
-    const message = waitlistLaunchEmail(platform, link, unsubscribe, row.other ? other : null);
+    const message = waitlistLaunchEmail(platform, link, unsubscribe, row.other ? other : null, config.siteUrl);
     try {
       await mailer.send(row.email, message.subject, message.text, message.html, {
         "List-Unsubscribe": `<${unsubscribe}>`,

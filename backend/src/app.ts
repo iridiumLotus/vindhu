@@ -196,6 +196,24 @@ export function rateLimitKey(ip: string): string {
   return groups.slice(0, 4).map((g) => g.toLowerCase().replace(/^0+(?=.)/, "")).join(":") + "::/64";
 }
 
+/** At most `max` uses per key in any `windowMs`, kept in memory (a restart forgets it, which is fine here). */
+export function windowLimiter(max: number, windowMs: number) {
+  const uses = new Map<string, number[]>();
+  return {
+    take(key: string, now = Date.now()): boolean {
+      const recent = (uses.get(key) ?? []).filter((t) => now - t < windowMs);
+      if (recent.length >= max) {
+        uses.set(key, recent);
+        return false;
+      }
+      recent.push(now);
+      uses.set(key, recent);
+      if (uses.size > 10_000) for (const [k, v] of uses) if (v.every((t) => now - t >= windowMs)) uses.delete(k);
+      return true;
+    },
+  };
+}
+
 function safeEqual(a: string, b: string): boolean {
   const ab = Buffer.from(a);
   const bb = Buffer.from(b);
@@ -567,13 +585,13 @@ export async function buildApp(deps: AppDeps) {
         // Sent in the background: waiting for the mail server only for some addresses would show
         // which ones have accounts.
         if (deliver) {
-          const message = signInEmail(code, OTP_TTL_MINUTES);
+          const message = signInEmail(code, OTP_TTL_MINUTES, config.siteUrl);
           mailer.send(email, message.subject, message.text, message.html).catch((e) => app.log.error({ err: e }, "sending sign-in email failed"));
         }
         return { sent: true };
       }
       try {
-        const message = signInEmail(code, OTP_TTL_MINUTES);
+        const message = signInEmail(code, OTP_TTL_MINUTES, config.siteUrl);
         await mailer.send(email, message.subject, message.text, message.html);
       } catch (e) {
         app.log.error({ err: e }, "sending sign-in email failed");
@@ -755,7 +773,8 @@ export async function buildApp(deps: AppDeps) {
 
   // ---- Discover & profiles ---------------------------------------------------
 
-  app.get("/v1/discover", { preHandler: authenticate }, async (req, reply) => {
+  // Read limits: generous for a person scrolling, low enough that one account can't copy every profile.
+  app.get("/v1/discover", { preHandler: authenticate, config: { rateLimit: { max: 60, timeWindow: "1 minute", keyGenerator: perAccount } } }, async (req, reply) => {
     const q = z
       .object({
         minAge: z.coerce.number().int().min(18).default(18),
@@ -795,11 +814,16 @@ export async function buildApp(deps: AppDeps) {
     return { profiles: rows.map((r) => publicProfile(r)), nextCursor: last };
   });
 
-  app.get("/v1/profiles/:id", { preHandler: authenticate }, async (req, reply) => {
+  app.get("/v1/profiles/:id", { preHandler: authenticate, config: { rateLimit: { max: 120, timeWindow: "1 minute", keyGenerator: perAccount } } }, async (req, reply) => {
     const id = uuid.parse((req.params as { id: string }).id);
+    const me = await myProfile(req.uid);
+    if (!me) return reply.code(409).send({ error: "profile_required" });
     if (await isBlockedEitherWay(req.uid, id)) return reply.code(404).send({ error: "not_found" });
     const p = await myProfile(id);
-    if (!p || (await isBanned(id)) || !(await reviewerMayReach(req.uid, id))) return reply.code(404).send({ error: "not_found" });
+    // Like Discover: only profiles you could be shown there (or your own).
+    if (!p || (id !== req.uid && p.gender === me.gender) || (await isBanned(id)) || !(await reviewerMayReach(req.uid, id))) {
+      return reply.code(404).send({ error: "not_found" });
+    }
     return publicProfile(p, await nameVisibleTo(id, req.uid));
   });
 
@@ -889,9 +913,13 @@ export async function buildApp(deps: AppDeps) {
 
   // ---- Favorites ------------------------------------------------------------
 
-  app.put("/v1/favorites/:id", { preHandler: authenticate }, async (req, reply) => {
+  app.put("/v1/favorites/:id", { preHandler: authenticate, config: { rateLimit: { max: 120, timeWindow: "1 hour", keyGenerator: perAccount } } }, async (req, reply) => {
     const target = uuid.parse((req.params as { id: string }).id);
-    if (!(await myProfile(target)) || (await isBanned(target)) || (await isBlockedEitherWay(req.uid, target)) || !(await reviewerMayReach(req.uid, target))) {
+    if (target === req.uid) return reply.code(400).send({ error: "self" });
+    const me = await myProfile(req.uid);
+    if (!me) return reply.code(409).send({ error: "profile_required" });
+    const them = await myProfile(target);
+    if (!them || them.gender === me.gender || (await isBanned(target)) || (await isBlockedEitherWay(req.uid, target)) || !(await reviewerMayReach(req.uid, target))) {
       return reply.code(404).send({ error: "not_found" });
     }
     await db.query("INSERT INTO favorites (user_id, target_id) VALUES ($1, $2) ON CONFLICT DO NOTHING", [req.uid, target]);
@@ -951,7 +979,8 @@ export async function buildApp(deps: AppDeps) {
    * The first app to open a chat creates the encrypted room and records it here.
    * If both race, the second gets the first room back and should use that one.
    */
-  app.put("/v1/matches/:id/room", { preHandler: authenticate }, async (req, reply) => {
+  // Each call asks Synapse for the room's state, so it's limited (an app calls it once per new chat).
+  app.put("/v1/matches/:id/room", { preHandler: authenticate, config: { rateLimit: { max: 30, timeWindow: "1 hour", keyGenerator: perAccount } } }, async (req, reply) => {
     const id = uuid.parse((req.params as { id: string }).id);
     const { roomId } = z.object({ roomId: z.string().regex(/^![^\s]{1,254}$/) }).parse(req.body);
     const match = await db.query<{ other: string; room_id: string | null }>(
@@ -1067,11 +1096,16 @@ export async function buildApp(deps: AppDeps) {
       "INSERT INTO reports (reporter, reported, reason, details, evidence, matched) VALUES ($1, $2, $3, $4, $5, $6)",
       [req.uid, r.userId, r.reason, r.details, evidence, matched],
     );
-    await notifyModerators({ db, config, mailer, log: (e) => app.log.warn({ err: e }, "report notice email failed") });
+    // In the background: waiting for the email would make reports about real accounts slower
+    // than the instant answer for deleted ones, and a slow mail server would hold the request.
+    const log = (e: unknown) => app.log.warn({ err: e }, "report notice email failed");
+    void notifyModerators({ db, config, mailer, log }).catch(log);
     return { reported: true };
   });
 
   // ---- Internal (Synapse match-gate module) -----------------------------------
+
+  const roomCreations = windowLimiter(10, 60 * 60_000);
 
   app.get("/internal/may-invite", async (req, reply) => {
     const auth = req.headers.authorization ?? "";
@@ -1089,6 +1123,9 @@ export async function buildApp(deps: AppDeps) {
     // No room yet: the homeserver asks before creating one. Once the match has its chat, a new
     // room would only be an extra one.
     if (q.room === undefined && recorded !== null) return { allowed: false };
+    // Before then, a few new rooms are fine (both phones may open the chat at once, or an attempt
+    // may fail), but not an endless stream of invites.
+    if (q.room === undefined && !roomCreations.take(`${lo}|${hi}`)) return { allowed: false };
     if (q.room !== undefined) {
       if (recorded !== null && recorded !== q.room) return { allowed: false };
       if (recorded === null && (await db.query("SELECT 1 FROM matches WHERE room_id = $1", [q.room])).length > 0) {

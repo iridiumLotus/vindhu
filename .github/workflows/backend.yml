@@ -60,6 +60,7 @@ jobs:
           CONTACT_EMAIL=privacy@example.com
           POSTGRES_PASSWORD=x
           SYNAPSE_DB_PASSWORD=x
+          API_DB_PASSWORD=x
           JWT_SECRET=x
           OTP_PEPPER=x
           MATRIX_REGISTRATION_SHARED_SECRET=x
@@ -82,21 +83,35 @@ jobs:
         working-directory: deploy
         run: |
           set -euo pipefail
-          docker run -d --name pg -e POSTGRES_USER=vindhu -e POSTGRES_PASSWORD=x -e POSTGRES_DB=vindhu -e SYNAPSE_DB_PASSWORD=syn \
+          docker run -d --name pg -e POSTGRES_USER=vindhu -e POSTGRES_PASSWORD=x -e POSTGRES_DB=vindhu -e SYNAPSE_DB_PASSWORD=syn -e API_DB_PASSWORD=api \
             -v "$PWD/initdb:/docker-entrypoint-initdb.d:ro" postgres:17-alpine
           for i in $(seq 1 60); do docker exec pg pg_isready -U vindhu -h 127.0.0.1 >/dev/null 2>&1 && break; sleep 1; done
           sleep 3
           q() { docker exec -e PGPASSWORD="$2" pg psql -h 127.0.0.1 -U "$1" -d "$3" -tAc "$4"; }
-          migrate() { docker exec pg psql -v ON_ERROR_STOP=1 -q -U vindhu -d postgres -v pw=syn -f /docker-entrypoint-initdb.d/synapse-role.psql; }
+          migrate() {
+            docker exec pg psql -v ON_ERROR_STOP=1 -q -U vindhu -d postgres -v pw=syn -f /docker-entrypoint-initdb.d/synapse-role.psql
+            docker exec pg psql -v ON_ERROR_STOP=1 -q -U vindhu -d postgres -v pw=api -f /docker-entrypoint-initdb.d/api-role.psql
+          }
           test "$(q synapse syn synapse 'select current_user')" = synapse
           test "$(q vindhu x postgres "select rolsuper from pg_roles where rolname = 'synapse'")" = f
           if q synapse syn vindhu 'select 1' 2>/dev/null; then echo "synapse can reach the API's database"; exit 1; fi
+          # The API's login: owns its database, can make tables there, can't reach Synapse's, isn't a superuser.
+          test "$(q vindhu_api api vindhu 'select current_user')" = vindhu_api
+          test "$(q vindhu x postgres "select rolsuper from pg_roles where rolname = 'vindhu_api'")" = f
+          q vindhu_api api vindhu 'create table api_probe (id int); drop table api_probe' >/dev/null
+          if q vindhu_api api synapse 'select 1' 2>/dev/null; then echo "the API can reach Synapse's database"; exit 1; fi
           migrate
           # An older install: Synapse's tables made by the superuser.
           docker exec pg psql -q -U vindhu -d synapse -c "CREATE TABLE t (id serial PRIMARY KEY); CREATE SEQUENCE s; CREATE VIEW v AS SELECT 1 AS x; ALTER TABLE t OWNER TO vindhu; ALTER SEQUENCE s OWNER TO vindhu; ALTER VIEW v OWNER TO vindhu; ALTER DATABASE synapse OWNER TO vindhu"
           migrate
           test "$(q vindhu x synapse "select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and pg_get_userbyid(c.relowner) <> 'synapse'")" = 0
           test "$(q synapse syn synapse 'with i as (insert into t default values returning id) select id from i')" = 1
+          # An older install: the API's tables made by the superuser.
+          docker exec pg psql -q -U vindhu -d vindhu -c "CREATE TABLE users (id serial PRIMARY KEY, email text UNIQUE); ALTER TABLE users OWNER TO vindhu; ALTER DATABASE vindhu OWNER TO vindhu; ALTER SCHEMA public OWNER TO pg_database_owner"
+          migrate
+          test "$(q vindhu x vindhu "select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and pg_get_userbyid(c.relowner) <> 'vindhu_api'")" = 0
+          test "$(q vindhu_api api vindhu "with i as (insert into users (email) values ('a@x') returning id) select id from i")" = 1
+          q vindhu_api api vindhu 'alter table users add column if not exists name text' >/dev/null
           echo "database roles ok"
 
       # Requests through the kit's Caddyfile, with stand-ins for the API and Synapse that say which

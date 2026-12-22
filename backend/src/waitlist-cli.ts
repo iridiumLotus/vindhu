@@ -49,7 +49,7 @@ async function main() {
   switch (command) {
     case "test-confirm": {
       const to = emailArg(rest[0]);
-      const m = waitlistConfirmEmail(["android", "ios"], `${siteUrl}/notify/confirm?id=00000000-0000-0000-0000-000000000000&t=sample`);
+      const m = waitlistConfirmEmail(["android", "ios"], `${siteUrl}/notify/confirm?id=00000000-0000-0000-0000-000000000000&t=sample`, siteUrl);
       await mailerFromEnv().send(to, m.subject, m.text, m.html);
       console.log(`sent a sample confirmation email to ${to} (its link is a sample and won't work)`);
       return;
@@ -59,7 +59,7 @@ async function main() {
       const to = emailArg(rest[1]);
       const link = option("link") ?? siteUrl;
       const unsubscribe = `${siteUrl}/notify/unsubscribe?id=00000000-0000-0000-0000-000000000000&t=sample`;
-      const m = waitlistLaunchEmail(platform, link, unsubscribe, platform === "android" ? "ios" : null);
+      const m = waitlistLaunchEmail(platform, link, unsubscribe, platform === "android" ? "ios" : null, siteUrl);
       await mailerFromEnv().send(to, m.subject, m.text, m.html, {
         "List-Unsubscribe": `<${unsubscribe}>`,
         "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",

@@ -9,8 +9,10 @@
   Messages must be encrypted: plaintext messages are refused, even from a modified app.
 - Rooms: opened only with someone the API says may be invited, the trusted private preset only
   (both people get the same power level), no aliases, never published to a room directory.
-- Room settings: after creation nobody can open a room up (join rules, power levels,
-  history visibility, aliases, upgrades).
+- Room settings: only the few a private chat needs, each set once while the room is created
+  (power levels, join rules, history visibility, guest access, encryption). Afterwards the only
+  state anyone can send is their own join or leave, or an invite (checked above): no names,
+  topics, bans or anything else stored in the clear.
 - No 3pid (email) invites: they would make Synapse call a server the inviter chooses.
 
 Anything not explicitly allowed is refused. Message content never passes through here.
@@ -31,10 +33,9 @@ _PRESET = "trusted_private_chat"
 # never encrypted (the server has to apply them), and only remove content.
 _UNENCRYPTED_ALLOWED = {"m.room.encrypted", "m.room.redaction"}
 
-# State that would open a room up or change who controls it. Allowed only while the room is
-# being created (before the first m.room.power_levels exists).
-_LOCKED_AFTER_CREATION = {"m.room.power_levels"}
-_NEVER_ALLOWED = {"m.room.canonical_alias", "m.room.aliases", "m.room.tombstone", "m.room.third_party_invite"}
+# Room state a chat needs, each set exactly once while the room is created. Anything else
+# (names, topics, avatars, aliases, upgrades, custom state) is refused.
+_SET_ONCE = {"m.room.power_levels", "m.room.join_rules", "m.room.history_visibility", "m.room.guest_access", "m.room.encryption"}
 _MEGOLM = "m.megolm.v1.aes-sha2"
 
 
@@ -137,12 +138,16 @@ class VindhuMatchGate:
         invites = room_config.get("invite") or []
         if room_config.get("invite_3pid") or len(invites) != 1 or invites[0] == user_id:
             return Codes.FORBIDDEN
-        if (room_config.get("creation_content") or {}).get("type"):
-            return Codes.FORBIDDEN  # spaces and other special room types
+        # The server's default room version and creation content: a custom one could add room
+        # creators (who outrank everyone) or make a special room type such as a space.
+        if room_config.get("room_version") is not None or room_config.get("creation_content"):
+            return Codes.FORBIDDEN
+        if room_config.get("name") or room_config.get("topic"):
+            return Codes.FORBIDDEN  # would be stored in the clear
         for ev in room_config.get("initial_state") or []:
-            if ev.get("type") == "m.room.power_levels":
+            if ev.get("type") == "m.room.power_levels" or ev.get("state_key", "") != "":
                 return Codes.FORBIDDEN
-            if not self._state_allowed(ev.get("type"), ev.get("content") or {}, creating=True):
+            if ev.get("type") not in _SET_ONCE or not self._value_allowed(ev.get("type"), ev.get("content") or {}):
                 return Codes.FORBIDDEN
         # Synapse creates the room before it sends the invite, so a refused invite would still
         # leave an empty room behind: ask the API first (no room yet, so no room ID).
@@ -159,11 +164,7 @@ class VindhuMatchGate:
     # ---- Room settings -------------------------------------------------------
 
     @staticmethod
-    def _state_allowed(event_type: Optional[str], content: Dict[str, Any], creating: bool) -> bool:
-        if event_type in _NEVER_ALLOWED:
-            return False
-        if event_type in _LOCKED_AFTER_CREATION and not creating:
-            return False
+    def _value_allowed(event_type: Optional[str], content: Dict[str, Any]) -> bool:
         if event_type == "m.room.join_rules" and content.get("join_rule") != "invite":
             return False
         if event_type == "m.room.history_visibility" and content.get("history_visibility") == "world_readable":
@@ -177,7 +178,7 @@ class VindhuMatchGate:
     async def check_event_allowed(self, event: Any, state_events: Any) -> Tuple[bool, Optional[dict]]:
         if event.sender in self._admins:
             return True, None
-        if event.type == "m.room.redaction":
+        if event.type == "m.room.redaction" and not event.is_state():
             # Redacting a room setting would strip it (an encryption event without its algorithm,
             # for one), so current state can't be redacted.
             target = getattr(event, "redacts", None) or event.content.get("redacts")
@@ -188,7 +189,27 @@ class VindhuMatchGate:
             # Plaintext would be readable by the server, and the other app couldn't tell it apart
             # from a real message: only encrypted events (and redactions) are let through.
             return event.type in _UNENCRYPTED_ALLOWED, None
-        if event.type == "m.room.encryption" and ("m.room.encryption", "") in state_events:
-            return False, None  # set once, never changed
-        creating = ("m.room.power_levels", "") not in state_events
-        return self._state_allowed(event.type, event.content, creating), None
+        if event.type == "m.room.create":
+            return True, None  # only ever the room's first event
+        if event.type == "m.room.member":
+            return self._membership_allowed(event, state_events), None
+        if event.type in _SET_ONCE:
+            # Set while the room is created, then never changed.
+            if event.get_state_key() != "" or (event.type, "") in state_events:
+                return False, None
+            return self._value_allowed(event.type, event.content), None
+        return False, None
+
+    @staticmethod
+    def _membership_allowed(event: Any, state_events: Any) -> bool:
+        membership = event.content.get("membership")
+        target = event.get_state_key()
+        # The creator's own join, before the room has power levels.
+        if ("m.room.power_levels", "") not in state_events:
+            return membership == "join" and target == event.sender
+        # Invites are checked by user_may_invite (and joins by user_may_join_room).
+        if membership == "invite":
+            return target != event.sender
+        # Otherwise only your own join or leave (a profile change is a join too). No bans, kicks
+        # or knocks: they would only add other people's names to the room.
+        return target == event.sender and membership in ("join", "leave")

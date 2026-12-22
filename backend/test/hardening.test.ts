@@ -68,6 +68,12 @@ async function person(name: string, gender: "male" | "female", nameHidden = fals
   return { token, id: ver.body.userId as string, profile };
 }
 
+async function signedInWithoutProfile(): Promise<string> {
+  const email = "noprofile@hardening.test";
+  const req = await call("POST", "/v1/auth/email/request", undefined, { email });
+  return (await call("POST", "/v1/auth/email/verify", undefined, { email, code: req.body.devCode })).body.token as string;
+}
+
 async function match(a: { token: string; id: string }, b: { token: string; id: string }): Promise<string> {
   await call("POST", `/v1/interests/${b.id}`, a.token);
   const r = await call("POST", `/v1/interests/${a.id}`, b.token);
@@ -194,6 +200,8 @@ describe("chat rooms", () => {
     // Room version 12: creators outrank everyone, so the other person has to be a creator too.
     expect(roomProblem(withLevels({ users: {}, events_default: 0 }, "12"), "@a:x", "@b:x")).toBe("unequal_power");
     expect(roomProblem(withLevels({ users: {}, events_default: 0, extra: ["@b:x"] }, "12"), "@a:x", "@b:x")).toBeNull();
+    // Nobody else may be a creator, even someone who never joins.
+    expect(roomProblem(withLevels({ users: {}, events_default: 0, extra: ["@b:x", "@c:x"] }, "12"), "@a:x", "@b:x")).toBe("other_creators");
   });
 
   it("only lets the homeserver invite into the match's own room", async () => {
@@ -216,6 +224,34 @@ describe("chat rooms", () => {
     expect(await ask(a, b, "!other:x")).toBe(false);
     expect(await ask(a, b)).toBe(false); // the match has its chat: no new room
     expect(await ask(a, c, "!ab:x")).toBe(false); // not matched
+  });
+
+  it("allows a few new rooms per match before its chat is recorded, not an endless stream", async () => {
+    const a = await person("Nuha", "female");
+    const b = await person("Riyaz", "male");
+    await match(a, b);
+    const mx = (p: { id: string }) => matrixUserId(p.id, "vindhu.test");
+    const ask = async () =>
+      (await call("GET", `/internal/may-invite?inviter=${encodeURIComponent(mx(b))}&invitee=${encodeURIComponent(mx(a))}`, undefined, undefined, { authorization: "Bearer internal" })).body.allowed;
+    const answers = [];
+    for (let i = 0; i < 11; i++) answers.push(await ask());
+    expect(answers.slice(0, 10).every(Boolean)).toBe(true);
+    expect(answers[10]).toBe(false);
+  });
+
+  it("shows profiles and takes favorites only as Discover would", async () => {
+    const her = await person("Zara", "female");
+    const him = await person("Faisal", "male");
+    const other = await person("Saba", "female");
+    expect((await call("GET", `/v1/profiles/${other.id}`, her.token)).status).toBe(404); // same gender
+    expect((await call("GET", `/v1/profiles/${her.id}`, her.token)).status).toBe(200); // your own
+    expect((await call("GET", `/v1/profiles/${him.id}`, her.token)).status).toBe(200);
+    expect((await call("PUT", `/v1/favorites/${her.id}`, her.token)).status).toBe(400);
+    expect((await call("PUT", `/v1/favorites/${other.id}`, her.token)).status).toBe(404);
+    expect((await call("PUT", `/v1/favorites/${him.id}`, her.token)).status).toBe(200);
+    const nobody = await signedInWithoutProfile();
+    expect((await call("GET", `/v1/profiles/${him.id}`, nobody)).status).toBe(409);
+    expect((await call("PUT", `/v1/favorites/${him.id}`, nobody)).status).toBe(409);
   });
 
   it("keeps trying to delete a match's room until it's gone", async () => {

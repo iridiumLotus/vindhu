@@ -32,6 +32,8 @@ function brandedEmail(o: {
   button: { label: string; url: string };
   /** Small print under the button (HTML, already safe). */
   smallHtml: string[];
+  /** The website named at the bottom. */
+  site: string;
 }): string {
   const url = escapeHtml(o.button.url);
   return `<!doctype html>
@@ -74,7 +76,7 @@ function brandedEmail(o: {
   </td></tr>
   </table>
   <p class="muted" style="margin:20px 0 0;font-family:${FONT};font-size:12px;line-height:18px;color:#8A7A96;">
-    Vindhu · Find a life partner, privately. · <a class="link" href="https://vindhu.date" style="color:#6E2FA6;text-decoration:none;">vindhu.date</a>
+    Vindhu · Find a life partner, privately. · <a class="link" href="${escapeHtml(o.site)}" style="color:#6E2FA6;text-decoration:none;">${escapeHtml(new URL(o.site).host)}</a>
   </p>
 </td></tr>
 </table>
@@ -83,7 +85,8 @@ function brandedEmail(o: {
 }
 
 /** Sent after someone leaves their email on the website: one tap to confirm it's really theirs. */
-export function waitlistConfirmEmail(platforms: readonly Platform[], confirmUrl: string): EmailContent {
+export function waitlistConfirmEmail(platforms: readonly Platform[], confirmUrl: string, site = "https://vindhu.date"): EmailContent {
+  const host = new URL(site).host;
   const which = platformList(platforms);
   const subject = "Confirm your email for Vindhu";
   const text =
@@ -91,10 +94,11 @@ export function waitlistConfirmEmail(platforms: readonly Platform[], confirmUrl:
     `You asked to hear when the Vindhu beta opens on ${which}. Open this link to confirm it's your email:\n\n` +
     `${confirmUrl}\n\n` +
     `We'll send you one email when it opens, and that's it. No newsletters.\n\n` +
-    `Didn't sign up on vindhu.date? Ignore this email and you won't hear from us again. ` +
+    `Didn't sign up on ${host}? Ignore this email and you won't hear from us again. ` +
     `Unconfirmed addresses are deleted after 7 days.\n\n` +
-    `Vindhu · https://vindhu.date`;
+    `Vindhu · ${site}`;
   const html = brandedEmail({
+    site,
     subject,
     preheader: `One tap and we'll tell you when Vindhu opens on ${which}.`,
     title: "Confirm your email",
@@ -102,7 +106,7 @@ export function waitlistConfirmEmail(platforms: readonly Platform[], confirmUrl:
     button: { label: "Confirm my email", url: confirmUrl },
     smallHtml: [
       "We'll send you one email when it opens, and that's it. No newsletters.",
-      "Didn't sign up on vindhu.date? Ignore this email and you won't hear from us again. Unconfirmed addresses are deleted after 7 days.",
+      `Didn't sign up on ${escapeHtml(host)}? Ignore this email and you won't hear from us again. Unconfirmed addresses are deleted after 7 days.`,
     ],
   });
   return { subject, text, html };
@@ -117,6 +121,7 @@ export function waitlistLaunchEmail(
   link: string,
   unsubscribeUrl: string,
   stillWaitingFor: Platform | null,
+  site = "https://vindhu.date",
 ): EmailContent {
   const name = PLATFORM_NAMES[platform];
   const subject = `Vindhu is ready on ${name}`;
@@ -134,8 +139,9 @@ export function waitlistLaunchEmail(
     `Get Vindhu: ${link}\n\n` +
     `${after}\n` +
     (stillWaitingFor ? `Don't want that email? Remove yourself from the list: ${unsubscribeUrl}\n` : "") +
-    `\nVindhu · https://vindhu.date`;
+    `\nVindhu · ${site}`;
   const html = brandedEmail({
+    site,
     subject,
     preheader: "The beta is open. Free to chat once you match, and your chats are end-to-end encrypted.",
     title: `Vindhu is ready on ${name}`,

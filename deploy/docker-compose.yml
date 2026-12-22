@@ -16,6 +16,8 @@ services:
       POSTGRES_DB: vindhu
       # Synapse's own login (initdb/synapse-role.psql), so it can't reach the API's database.
       SYNAPSE_DB_PASSWORD: ${SYNAPSE_DB_PASSWORD}
+      # The API's own login (initdb/api-role.psql): not a superuser, owns only the API's database.
+      API_DB_PASSWORD: ${API_DB_PASSWORD}
     volumes:
       - db-data:/var/lib/postgresql/data
       - ./initdb:/docker-entrypoint-initdb.d:ro
@@ -32,7 +34,7 @@ services:
         condition: service_healthy
     environment:
       PORT: "8080"
-      DATABASE_URL: postgres://vindhu:${POSTGRES_PASSWORD}@db:5432/vindhu
+      DATABASE_URL: postgres://vindhu_api:${API_DB_PASSWORD}@db:5432/vindhu
       JWT_SECRET: ${JWT_SECRET}
       OTP_PEPPER: ${OTP_PEPPER}
       MATRIX_INTERNAL_URL: http://synapse:8008

@@ -1,3 +1,4 @@
+import { escapeHtml } from "./pages.js";
 /** The sign-in email: a plain-text part plus a branded HTML part with the logo inline. */
 export interface EmailContent {
   subject: string;
@@ -8,14 +9,15 @@ export interface EmailContent {
 /** Content-ID of the inline logo (see SmtpMailer). */
 export const LOGO_CID = "logo@vindhu.date";
 
-export function signInEmail(code: string, ttlMinutes: number): EmailContent {
+/** `site` is the website named at the bottom (each server its own). */
+export function signInEmail(code: string, ttlMinutes: number, site = "https://vindhu.date"): EmailContent {
   if (!/^\d{6}$/.test(code)) throw new Error("sign-in codes are six digits");
   const subject = `Your Vindhu code is ${code}`;
   const text =
     `Your Vindhu sign-in code is ${code}\n\n` +
     `Enter it in the Vindhu app. It expires in ${ttlMinutes} minutes.\n\n` +
     `If you didn't ask for this code, you can ignore this email. Someone may have typed your address by mistake.\n\n` +
-    `Vindhu · https://vindhu.date`;
+    `Vindhu · ${site}`;
 
   // Table layout and inline styles, so it looks the same in Gmail, Outlook, Apple Mail and Proton.
   // The <style> block only adds dark mode for the apps that support it.
@@ -56,7 +58,7 @@ export function signInEmail(code: string, ttlMinutes: number): EmailContent {
   </td></tr>
   </table>
   <p class="muted" style="margin:20px 0 0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:12px;line-height:18px;color:#8A7A96;">
-    Vindhu · Find a life partner, privately. · <a class="link" href="https://vindhu.date" style="color:#6E2FA6;text-decoration:none;">vindhu.date</a>
+    Vindhu · Find a life partner, privately. · <a class="link" href="${escapeHtml(site)}" style="color:#6E2FA6;text-decoration:none;">${escapeHtml(new URL(site).host)}</a>
   </p>
 </td></tr>
 </table>

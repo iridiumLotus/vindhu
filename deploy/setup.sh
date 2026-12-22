@@ -34,6 +34,7 @@ MAIL_FROM=
 # TRUSTED_PROXIES="173.245.48.0/20 103.21.244.0/22"
 POSTGRES_PASSWORD=$(rnd)
 SYNAPSE_DB_PASSWORD=$(rnd)
+API_DB_PASSWORD=$(rnd)
 JWT_SECRET=$(rnd)
 OTP_PEPPER=$(rnd)
 MATRIX_REGISTRATION_SHARED_SECRET=$(rnd)
@@ -44,11 +45,15 @@ FORM_SECRET=$(rnd)
 ENV
   echo "Created deploy/.env with new secrets (back it up somewhere safe)."
 fi
-# Older .env files: Synapse used to share the API's database login and now has its own.
-if ! grep -q '^SYNAPSE_DB_PASSWORD=' .env; then
-  (umask 077; echo "SYNAPSE_DB_PASSWORD=$(rnd)" >> .env)
-  echo "Added SYNAPSE_DB_PASSWORD to deploy/.env (back it up with the rest)."
-fi
+# Older .env files: Synapse and the API used to share the superuser login and now have their own.
+# (A file edited by hand may not end in a newline: add one first, or the new line joins the last.)
+for var in SYNAPSE_DB_PASSWORD API_DB_PASSWORD; do
+  if ! grep -q "^$var=" .env; then
+    [ -z "$(tail -c1 .env)" ] || echo >> .env
+    (umask 077; echo "$var=$(rnd)" >> .env)
+    echo "Added $var to deploy/.env (back it up with the rest)."
+  fi
+done
 
 set -a; . ./.env; set +a
 if [ -z "${SMTP_URL:-}" ]; then
@@ -66,11 +71,15 @@ if ! chown 991:991 generated/homeserver.yaml; then
   exit 1
 fi
 
-# Synapse's own database login: made on the database's first start, and made or updated here for
-# databases from before it existed (safe to repeat).
+# Synapse's and the API's own database logins: made on the database's first start, and made or
+# updated here for databases from before they existed (safe to repeat). Both are stopped first: their
+# tables change owner, and a running one would still be signed in with the old login.
+docker compose stop synapse api 2>/dev/null || true
 docker compose up -d --wait db
 docker compose exec -T db psql -v ON_ERROR_STOP=1 -q -U vindhu -d postgres -v pw="$SYNAPSE_DB_PASSWORD" \
   -f /docker-entrypoint-initdb.d/synapse-role.psql
+docker compose exec -T db psql -v ON_ERROR_STOP=1 -q -U vindhu -d postgres -v pw="$API_DB_PASSWORD" \
+  -f /docker-entrypoint-initdb.d/api-role.psql
 
 docker compose up -d --build --remove-orphans
 # Synapse reads homeserver.yaml only when it starts, and changes to it don't recreate the container.

@@ -1,5 +1,5 @@
 import { PGlite } from "@electric-sql/pglite";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeSession, notifyModerators, readSession } from "../src/admin.js";
 import { buildApp } from "../src/app.js";
 import { readDefaultGateway, type Config } from "../src/config.js";
@@ -290,8 +290,8 @@ describe("moderating reports", () => {
       },
     });
     expect(report.statusCode).toBe(200);
-    // Moderators get one short notice with a link and no details.
-    expect(sent).toHaveLength(1);
+    // Moderators get one short notice with a link and no details (sent after the reply).
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0]).toMatchObject({ to: "mod@example.com", subject: "New report on Vindhu" });
     expect(sent[0].text).toContain("https://api.vindhu.test/admin");
     expect(sent[0].text).not.toContain("script");
@@ -341,7 +341,7 @@ describe("moderating reports", () => {
     expect(sent.filter((s) => s.subject === "New report on Vindhu")).toHaveLength(0); // the earlier test's notice is < 15 min old
     await db.query("UPDATE notices SET sent_at = now() - interval '1 hour'");
     await app.inject({ method: "POST", url: "/v1/reports", headers: { authorization: `Bearer ${a.token}` }, payload: { userId: b.id, reason: "scam" } });
-    expect(sent.filter((s) => s.subject === "New report on Vindhu")).toHaveLength(1);
+    await vi.waitFor(() => expect(sent.filter((s) => s.subject === "New report on Vindhu")).toHaveLength(1));
 
     const cookie = await signIn();
     const [r] = await db.query<{ id: string }>("SELECT id FROM reports WHERE reason = 'scam'");

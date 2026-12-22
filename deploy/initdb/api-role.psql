@@ -1,0 +1,36 @@
+-- The API's own login: it owns the API's database and nothing else, and isn't a superuser, so a
+-- flaw in the API can't read Synapse's database, run programs on the database server or change roles.
+-- Run as the database superuser in the "postgres" database with -v pw=<the API's password>.
+-- Safe to run again: it also moves an older install, whose API used the superuser, over.
+
+SELECT format('CREATE ROLE vindhu_api LOGIN PASSWORD %L', :'pw')
+WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'vindhu_api') \gexec
+SELECT format('ALTER ROLE vindhu_api LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD %L', :'pw') \gexec
+
+ALTER DATABASE vindhu OWNER TO vindhu_api;
+-- Only owners and the superuser can connect to the other databases.
+SELECT format('REVOKE CONNECT ON DATABASE %I FROM PUBLIC', datname) FROM pg_database
+WHERE datname NOT IN ('vindhu', 'synapse') AND NOT datistemplate \gexec
+REVOKE CONNECT ON DATABASE vindhu FROM PUBLIC;
+
+\connect vindhu
+ALTER SCHEMA public OWNER TO vindhu_api;
+-- An older install's tables were made by the superuser: hand them over (indexes and the
+-- sequences a table owns go with it), then whatever is left.
+DO $$
+DECLARE r record;
+BEGIN
+  FOR r IN SELECT c.oid::regclass AS name FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+           WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND pg_get_userbyid(c.relowner) <> 'vindhu_api' LOOP
+    EXECUTE format('ALTER TABLE %s OWNER TO vindhu_api', r.name);
+  END LOOP;
+  FOR r IN SELECT c.oid::regclass AS name, c.relkind FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+           WHERE n.nspname = 'public' AND c.relkind IN ('S', 'v', 'm') AND pg_get_userbyid(c.relowner) <> 'vindhu_api' LOOP
+    EXECUTE format('ALTER %s %s OWNER TO vindhu_api',
+      CASE r.relkind WHEN 'S' THEN 'SEQUENCE' WHEN 'v' THEN 'VIEW' ELSE 'MATERIALIZED VIEW' END, r.name);
+  END LOOP;
+  FOR r IN SELECT p.oid::regprocedure AS sig FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+           WHERE n.nspname = 'public' AND pg_get_userbyid(p.proowner) <> 'vindhu_api' LOOP
+    EXECUTE format('ALTER ROUTINE %s OWNER TO vindhu_api', r.sig);
+  END LOOP;
+END $$;
