@@ -64,7 +64,8 @@ const OTP_REFUSALS_BEFORE_SILENT = 3;
 /** How recent a sign-in must be to reset a chat account (moving to a new phone). */
 const FRESH_SIGN_IN_SECONDS = 10 * 60;
 
-const uuid = z.string().uuid();
+/** One spelling per person: `pairTurn` and `createMatch` compare them as text. */
+const uuid = z.string().uuid().toLowerCase();
 const WIFE_OPTIONS = new Set(["second_wife", "third_wife", "fourth_wife"]);
 
 /**
@@ -1051,10 +1052,17 @@ export async function buildApp(deps: AppDeps) {
     const target = uuid.parse((req.params as { id: string }).id);
     // Someone banned looks the same as someone who left, here and below.
     if (await isBanned(target)) return reply.code(404).send({ error: "not_found" });
-    const rows = await pairTurn(req.uid, target, () => db.query(
-      "DELETE FROM interests WHERE from_user = $1 AND to_user = $2 AND status = 'pending' RETURNING 1",
-      [req.uid, target],
-    ));
+    const rows = await pairTurn(req.uid, target, async () => {
+      const deleted = await db.query(
+        "DELETE FROM interests WHERE from_user = $1 AND to_user = $2 AND status = 'pending' RETURNING 1",
+        [req.uid, target],
+      );
+      // Just declined: then that can't be undone any more, since I don't want it either.
+      if (deleted.length === 0) {
+        await db.query("UPDATE interests SET declined_at = NULL WHERE from_user = $1 AND to_user = $2", [req.uid, target]);
+      }
+      return deleted;
+    });
     if (rows.length === 0) return reply.code(404).send({ error: "not_found" });
     return { withdrawn: true };
   });

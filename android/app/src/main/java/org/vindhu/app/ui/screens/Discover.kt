@@ -412,12 +412,16 @@ private fun FilterSheet(current: DiscoverFilter, seekingOptions: List<Pair<Strin
     var marital by remember { mutableStateOf(current.maritalStatus) }
     var seeking by remember { mutableStateOf(current.lookingFor) }
     var open by remember { mutableStateOf(false) }
+    fun chosen(): DiscoverFilter {
+        val top = ages.endValue.roundToInt()
+        return DiscoverFilter(ages.startValue.roundToInt(), if (top >= MAX_AGE.toInt()) NO_MAX_AGE else top, atoll, marital, seeking)
+    }
     // Only the slider row spans the sheet's full width; everything else is inset.
     val side = Modifier.padding(horizontal = 24.dp)
     Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
         Row(side, verticalAlignment = Alignment.CenterVertically) {
             Text("Filters", style = MaterialTheme.typography.titleLarge, color = palette.text, modifier = Modifier.weight(1f))
-            if (current != DiscoverFilter()) TextButton({ onApply(DiscoverFilter()) }) { Text("Clear filters", color = palette.accent) }
+            if (chosen() != DiscoverFilter()) TextButton({ onApply(DiscoverFilter()) }) { Text("Clear filters", color = palette.accent) }
         }
         Spacer(Modifier.height(20.dp))
         Row(side, verticalAlignment = Alignment.CenterVertically) {
@@ -474,10 +478,7 @@ private fun FilterSheet(current: DiscoverFilter, seekingOptions: List<Pair<Strin
         Spacer(Modifier.height(16.dp))
         FilterChoices("Looking for", seekingOptions, seeking, side) { seeking = it }
         Spacer(Modifier.height(20.dp))
-        ActionButton("Show people", {
-            val top = ages.endValue.roundToInt()
-            onApply(DiscoverFilter(ages.startValue.roundToInt(), if (top >= MAX_AGE.toInt()) NO_MAX_AGE else top, atoll, marital, seeking))
-        }, side.fillMaxWidth(), prominent = true)
+        ActionButton("Show people", { onApply(chosen()) }, side.fillMaxWidth(), prominent = true)
     }
 }
 

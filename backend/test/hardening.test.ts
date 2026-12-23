@@ -326,6 +326,11 @@ describe("chat rooms", () => {
     expect(await undo()).toBe(200);
     expect(await waiting()).toBe(1);
     expect(await db.query("SELECT 1 FROM hides WHERE user_id = $1", [a.id])).toHaveLength(0);
+    // Not once the sender tried to withdraw it.
+    await call("POST", `/v1/interests/${b.id}/decline`, a.token);
+    expect((await call("DELETE", `/v1/interests/${a.id}`, b.token)).status).toBe(404);
+    expect(await undo()).toBe(404);
+    await db.query("UPDATE interests SET status = 'pending' WHERE to_user = $1", [a.id]);
     // Only the one who declined can, and only for a while.
     await call("POST", `/v1/interests/${b.id}/decline`, a.token);
     expect((await call("DELETE", `/v1/interests/${a.id}/decline`, b.token)).status).toBe(404);
@@ -354,6 +359,18 @@ describe("chat rooms", () => {
       // A withdrawal that came too late says so; a block always wins.
       if (how === "block" || down.status === 200) expect(matches).toHaveLength(0);
     }
+  });
+
+  it("takes an id in capitals for the same person", async () => {
+    const a = await person("Capsa", "female");
+    const b = await person("Capsb", "male");
+    await call("POST", `/v1/interests/${b.id.toUpperCase()}`, a.token);
+    const [accepted] = await Promise.all([
+      call("POST", `/v1/interests/${a.id.toUpperCase()}/accept`, b.token),
+      call("POST", `/v1/blocks/${b.id}`, a.token),
+    ]);
+    expect([200, 404]).toContain(accepted.status);
+    expect(await db.query("SELECT 1 FROM matches WHERE $1 IN (user_a, user_b)", [a.id])).toHaveLength(0);
   });
 
   it("doesn't keep a name shared at the moment of unmatching", async () => {

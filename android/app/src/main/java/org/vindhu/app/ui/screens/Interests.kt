@@ -123,9 +123,9 @@ fun InterestsScreen(
                     if (!snackbar.notice("Declined ${p.displayName}.", "Undo")) return@onSuccess
                     runCatching { repo.undoDecline(p.id) }
                         .onSuccess {
+                            onWaiting(true)
                             if (tab != InterestTab.Received || rows.any { it.id == p.id }) return@onSuccess
                             rows.add(at.coerceIn(0, rows.size), p)
-                            onWaiting(true)
                         }
                         .onFailure { snackbar.notice("Couldn't undo that.") }
                 }

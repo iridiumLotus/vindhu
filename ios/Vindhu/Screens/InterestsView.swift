@@ -130,7 +130,12 @@ struct InterestsView: View {
     private func undoDecline(_ p: Profile, at index: Int) async {
         do {
             try await model.repository.undoDecline(p.id)
-            guard tab == "received", !rows.contains(where: { $0.id == p.id }) else { return }
+            guard tab == "received" else {
+                // Another list is open: count again.
+                if let received = try? await model.repository.interests(.received) { onWaiting(received.count) }
+                return
+            }
+            guard !rows.contains(where: { $0.id == p.id }) else { return }
             withAnimation { rows.insert(p, at: min(index, rows.count)) }
             onWaiting(rows.count)
         } catch {
