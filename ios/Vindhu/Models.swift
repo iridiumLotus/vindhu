@@ -117,6 +117,9 @@ struct DiscoverFilter: Equatable {
     var minAge = 18
     var maxAge = 60
     var atoll: String?
+    /// Any of these; empty means everyone.
+    var maritalStatus: Set<String> = []
+    var lookingFor: Set<String> = []
 }
 
 /// One page of Discover. `nextCursor` is nil on the last page.
@@ -129,17 +132,22 @@ enum InterestBox: String { case received, sent }
 
 enum ReportReason: String, CaseIterable, Identifiable {
     case fakeProfile = "fake_profile"
+    case hidesMarriage = "hides_marriage"
     case harassment
     case inappropriate
     case scam
     case underage
     case other
 
+    /// The ones offered on a profile's menu; the chat's report form has them all.
+    static let onProfile: [ReportReason] = [.fakeProfile, .hidesMarriage, .harassment, .inappropriate, .scam]
+
     var id: String { rawValue }
 
     var label: String {
         switch self {
         case .fakeProfile: "Fake profile"
+        case .hidesMarriage: "Married but says they're single"
         case .harassment: "Harassment"
         case .inappropriate: "Inappropriate content"
         case .scam: "Scam or money request"
@@ -250,6 +258,21 @@ func lookingForOptions(gender: String) -> [(String, String)] {
         ? [("second_wife", "Second wife"), ("third_wife", "Third wife"), ("fourth_wife", "Fourth wife")]
         : []
     return [("marriage", "Marriage")] + wives + [("not_sure", "Not sure yet"), ("friendship", "Friendship")]
+}
+
+/// What to ask before saving when status and "looking for" don't fit together; nil when they do.
+func statusMismatch(gender: String, maritalStatus: String, lookingFor: String) -> String? {
+    guard showMultipleWivesOptions else { return nil }
+    if maritalStatus == "married" && gender == "female" {
+        return "You said you're married. If that isn't right, change your status."
+    }
+    if maritalStatus == "married" && lookingFor == "marriage" {
+        return "You said you're married. If you're looking for a second, third or fourth wife, choose that under Looking for, so people know before they match with you."
+    }
+    if maritalStatus != "married" && ["second_wife", "third_wife", "fourth_wife"].contains(lookingFor) {
+        return "You're looking for another wife, but your status isn't Married. If you're married, choose that, so people know before they match with you."
+    }
+    return nil
 }
 
 /// One answer: `choice` on the edit form, `phrase` on someone's profile.

@@ -5,7 +5,11 @@ import android.content.SharedPreferences
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
+import org.vindhu.app.ui.MaritalOptions
+import org.vindhu.app.ui.lookingForOptions
 import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.platform.LocalContext
@@ -103,7 +107,7 @@ import org.vindhu.app.ui.theme.LocalPalette
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun DiscoverScreen(openFirst: Boolean = false) {
+fun DiscoverScreen(myGender: String, openFirst: Boolean = false) {
     val repo = LocalContainer.current.repository
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
@@ -239,7 +243,7 @@ fun DiscoverScreen(openFirst: Boolean = false) {
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = LocalPalette.current.base,
         ) {
-            FilterSheet(filter) {
+            FilterSheet(filter, lookingForOptions(if (myGender == "female") "male" else "female")) {
                 filter = it
                 saveFilter(prefs, it)
                 showFilter = false
@@ -252,28 +256,53 @@ private fun loadFilter(prefs: SharedPreferences) = DiscoverFilter(
     prefs.getInt("minAge", DiscoverFilter().minAge),
     prefs.getInt("maxAge", DiscoverFilter().maxAge),
     prefs.getString("atoll", null),
+    // Only answers still offered, so a hidden one can't keep filtering.
+    prefs.getStringSet("maritalStatus", null).orEmpty().filter { v -> MaritalOptions.any { it.first == v } }.toSet(),
+    prefs.getStringSet("lookingFor", null).orEmpty().filter { v -> lookingForOptions("male").any { it.first == v } }.toSet(),
 )
 
 private fun saveFilter(prefs: SharedPreferences, f: DiscoverFilter) {
-    prefs.edit().putInt("minAge", f.minAge).putInt("maxAge", f.maxAge).putString("atoll", f.atoll).apply()
+    prefs.edit().putInt("minAge", f.minAge).putInt("maxAge", f.maxAge).putString("atoll", f.atoll)
+        .putStringSet("maritalStatus", f.maritalStatus).putStringSet("lookingFor", f.lookingFor).apply()
 }
 
 
 private const val MIN_AGE = 18f
 private const val MAX_AGE = 70f
 
+/** Pick any number of answers; none picked shows everyone. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun FilterChoices(title: String, options: List<Pair<String, String>>, selected: Set<String>, modifier: Modifier, onChange: (Set<String>) -> Unit) {
+    val palette = LocalPalette.current
+    Column(modifier) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(title, style = MaterialTheme.typography.titleMedium, color = palette.text, modifier = Modifier.weight(1f))
+            if (selected.isEmpty()) Text("Any", style = MaterialTheme.typography.titleMedium, color = palette.accent)
+        }
+        Spacer(Modifier.height(8.dp))
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            options.forEach { (value, label) ->
+                InterestChip(label, value in selected) { onChange(if (value in selected) selected - value else selected + value) }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun FilterSheet(current: DiscoverFilter, onApply: (DiscoverFilter) -> Unit) {
+private fun FilterSheet(current: DiscoverFilter, seekingOptions: List<Pair<String, String>>, onApply: (DiscoverFilter) -> Unit) {
     val palette = LocalPalette.current
     val ages = remember {
         RangeSliderState(current.minAge.toFloat(), current.maxAge.toFloat(), (MAX_AGE - MIN_AGE).toInt() - 1, MIN_AGE..MAX_AGE)
     }
     var atoll by remember { mutableStateOf(current.atoll) }
+    var marital by remember { mutableStateOf(current.maritalStatus) }
+    var seeking by remember { mutableStateOf(current.lookingFor) }
     var open by remember { mutableStateOf(false) }
     // Only the slider row spans the sheet's full width; everything else is inset.
     val side = Modifier.padding(horizontal = 24.dp)
-    Column(Modifier.padding(bottom = 32.dp)) {
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
         Text("Filters", style = MaterialTheme.typography.titleLarge, color = palette.text, modifier = side)
         Spacer(Modifier.height(20.dp))
         Row(side, verticalAlignment = Alignment.CenterVertically) {
@@ -323,9 +352,13 @@ private fun FilterSheet(current: DiscoverFilter, onApply: (DiscoverFilter) -> Un
                 Atolls.forEach { a -> DropdownMenuItem(text = { Text(a) }, onClick = { atoll = a; open = false }) }
             }
         }
+        Spacer(Modifier.height(20.dp))
+        FilterChoices("Status", MaritalOptions, marital, side) { marital = it }
         Spacer(Modifier.height(16.dp))
+        FilterChoices("Looking for", seekingOptions, seeking, side) { seeking = it }
+        Spacer(Modifier.height(20.dp))
         ActionButton("Show people", {
-            onApply(DiscoverFilter(ages.startValue.roundToInt(), ages.endValue.roundToInt(), atoll))
+            onApply(DiscoverFilter(ages.startValue.roundToInt(), ages.endValue.roundToInt(), atoll, marital, seeking))
         }, side.fillMaxWidth(), prominent = true)
     }
 }
@@ -392,7 +425,7 @@ fun ProfileCard(
                     Box(Modifier.align(Alignment.End).padding(12.dp)) {
                         GlassIconButton(Icons.Rounded.MoreHoriz, "More", { menu = true }, size = 40.dp)
                         DropdownMenu(menu, { menu = false }) {
-                            ReportReason.entries.take(4).forEach { r ->
+                            ReportReason.onProfile.forEach { r ->
                                 DropdownMenuItem(text = { Text("Report: ${r.label}") }, onClick = { menu = false; onReport(r) })
                             }
                             DropdownMenuItem(text = { Text("Block", color = palette.danger) }, onClick = { menu = false; confirmBlock = true })

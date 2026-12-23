@@ -96,7 +96,9 @@ class ApiClient(
     suspend fun discover(f: DiscoverFilter, cursor: String? = null): DiscoverPage {
         val atoll = f.atoll?.let { "&atoll=" + java.net.URLEncoder.encode(it, "UTF-8") } ?: ""
         val after = cursor?.let { "&cursor=" + java.net.URLEncoder.encode(it, "UTF-8") } ?: ""
-        return get("/v1/discover?minAge=${f.minAge}&maxAge=${f.maxAge}$atoll$after")
+        val marital = if (f.maritalStatus.isEmpty()) "" else "&maritalStatus=" + f.maritalStatus.joinToString(",")
+        val seeking = if (f.lookingFor.isEmpty()) "" else "&lookingFor=" + f.lookingFor.joinToString(",")
+        return get("/v1/discover?minAge=${f.minAge}&maxAge=${f.maxAge}$atoll$marital$seeking$after")
     }
 
     suspend fun sendInterest(userId: String): InterestResult = post("/v1/interests/$userId")

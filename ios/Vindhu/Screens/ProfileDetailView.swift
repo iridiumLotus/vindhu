@@ -204,7 +204,7 @@ struct ProfileDetailView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         if let onReport {
-                            ForEach(ReportReason.allCases.prefix(4)) { r in
+                            ForEach(ReportReason.onProfile) { r in
                                 Button("Report: \(r.label)", systemImage: "flag") { onReport(r) }
                             }
                         }

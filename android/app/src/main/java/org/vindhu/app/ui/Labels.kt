@@ -73,6 +73,18 @@ fun lookingForOptions(gender: String): List<Pair<String, String>> {
     return listOf("marriage" to "Marriage") + wives + listOf("not_sure" to "Not sure yet", "friendship" to "Friendship")
 }
 
+/** What to ask before saving when status and "looking for" don't fit together; null when they do. */
+fun statusMismatch(gender: String, maritalStatus: String, lookingFor: String): String? = when {
+    !SHOW_MULTIPLE_WIVES_OPTIONS -> null
+    maritalStatus == "married" && gender == "female" ->
+        "You said you're married. If that isn't right, change your status."
+    maritalStatus == "married" && lookingFor == "marriage" ->
+        "You said you're married. If you're looking for a second, third or fourth wife, choose that under Looking for, so people know before they match with you."
+    maritalStatus != "married" && lookingFor in setOf("second_wife", "third_wife", "fourth_wife") ->
+        "You're looking for another wife, but your status isn't Married. If you're married, choose that, so people know before they match with you."
+    else -> null
+}
+
 /** One answer: [choice] on the edit form, [phrase] on someone's profile. */
 class DetailOption(val value: String, val choice: String, val phrase: String)
 

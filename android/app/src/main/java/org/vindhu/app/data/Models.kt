@@ -79,7 +79,14 @@ data class InterestResult(val status: String, val matchId: String? = null)
 @Serializable
 data class MatrixCredentials(val homeserverUrl: String, val userId: String, val username: String, val password: String)
 
-data class DiscoverFilter(val minAge: Int = 18, val maxAge: Int = 60, val atoll: String? = null)
+data class DiscoverFilter(
+    val minAge: Int = 18,
+    val maxAge: Int = 60,
+    val atoll: String? = null,
+    /** Any of these; empty means everyone. */
+    val maritalStatus: Set<String> = emptySet(),
+    val lookingFor: Set<String> = emptySet(),
+)
 
 /** One page of Discover. [nextCursor] is opaque (passed back as is); null when there's nothing more. */
 @Serializable
@@ -89,11 +96,17 @@ enum class InterestBox { Received, Sent }
 
 enum class ReportReason(val wire: String, val label: String) {
     FakeProfile("fake_profile", "Fake profile"),
+    HidesMarriage("hides_marriage", "Married but says they're single"),
     Harassment("harassment", "Harassment"),
     Inappropriate("inappropriate", "Inappropriate content"),
     Scam("scam", "Scam or money request"),
     Underage("underage", "Under 18"),
-    Other("other", "Something else"),
+    Other("other", "Something else");
+
+    companion object {
+        /** The ones offered on a profile's menu; the chat's report form has them all. */
+        val onProfile = listOf(FakeProfile, HidesMarriage, Harassment, Inappropriate, Scam)
+    }
 }
 
 data class ChatMessage(

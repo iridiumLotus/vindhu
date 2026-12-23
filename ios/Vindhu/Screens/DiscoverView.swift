@@ -2,12 +2,16 @@ import SwiftUI
 
 struct DiscoverView: View {
     @Environment(AppModel.self) private var model
+    var myGender: String
     /// Demo screenshots: open the first profile once loaded.
     var openFirst = false
     // Filters are kept between launches.
     @AppStorage("discover.minAge") private var minAge = DiscoverFilter().minAge
     @AppStorage("discover.maxAge") private var maxAge = DiscoverFilter().maxAge
     @AppStorage("discover.atoll") private var atoll = ""
+    // Several answers, as "a,b".
+    @AppStorage("discover.maritalStatus") private var maritalStatus = ""
+    @AppStorage("discover.lookingFor") private var lookingFor = ""
     @State private var profiles: [Profile] = []
     /// Where the next page starts; nil when everyone has been loaded.
     @State private var nextCursor: String?
@@ -19,7 +23,18 @@ struct DiscoverView: View {
     @State private var toast: String?
     @State private var openId: String?
 
-    private var filter: DiscoverFilter { DiscoverFilter(minAge: minAge, maxAge: maxAge, atoll: atoll.isEmpty ? nil : atoll) }
+    /// What the people shown here can be looking for: they're the opposite gender.
+    private var seekingOptions: [(String, String)] { lookingForOptions(gender: myGender == "female" ? "male" : "female") }
+
+    private var filter: DiscoverFilter {
+        DiscoverFilter(minAge: minAge, maxAge: maxAge, atoll: atoll.isEmpty ? nil : atoll,
+                       maritalStatus: Self.answers(maritalStatus, maritalOptions), lookingFor: Self.answers(lookingFor, seekingOptions))
+    }
+
+    /// Only answers still offered, so a hidden one can't keep filtering.
+    private static func answers(_ saved: String, _ options: [(String, String)]) -> Set<String> {
+        Set(saved.split(separator: ",").map(String.init)).intersection(options.map(\.0))
+    }
 
     var body: some View {
         Group {
@@ -77,13 +92,15 @@ struct DiscoverView: View {
             }
         }
         .sheet(isPresented: $showFilter) {
-            FilterSheet(filter: filter) { f in
+            FilterSheet(filter: filter, seekingOptions: seekingOptions) { f in
                 minAge = f.minAge
                 maxAge = f.maxAge
                 atoll = f.atoll ?? ""
+                maritalStatus = f.maritalStatus.sorted().joined(separator: ",")
+                lookingFor = f.lookingFor.sorted().joined(separator: ",")
                 showFilter = false
             }
-            .presentationDetents([.medium])
+            .presentationDetents([.large])
         }
         .navigationDestination(item: $openId) { id in
             if let p = profiles.first(where: { $0.id == id }) {
@@ -195,35 +212,61 @@ struct DiscoverView: View {
 
 private struct FilterSheet: View {
     @State var filter: DiscoverFilter
+    var seekingOptions: [(String, String)]
     var onApply: (DiscoverFilter) -> Void
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Text("Filters").font(.title2.weight(.semibold))
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text("Age").font(.headline)
-                    Spacer()
-                    Text("\(filter.minAge)–\(filter.maxAge)\(filter.maxAge >= 70 ? "+" : "")")
-                        .font(.headline)
-                        .foregroundStyle(Palette.of(scheme).accent)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                Text("Filters").font(.title2.weight(.semibold))
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Age").font(.headline)
+                        Spacer()
+                        Text("\(filter.minAge)–\(filter.maxAge)\(filter.maxAge >= 70 ? "+" : "")")
+                            .font(.headline)
+                            .foregroundStyle(Palette.of(scheme).accent)
+                    }
+                    AgeRangeSlider(lower: $filter.minAge, upper: $filter.maxAge, bounds: 18...70, tint: Palette.of(scheme).accent)
                 }
-                AgeRangeSlider(lower: $filter.minAge, upper: $filter.maxAge, bounds: 18...70, tint: Palette.of(scheme).accent)
+                Picker("Atoll", selection: $filter.atoll) {
+                    Text("Any atoll").tag(String?.none)
+                    ForEach(atolls, id: \.self) { Text($0).tag(String?.some($0)) }
+                }
+                .pickerStyle(.menu)
+                choices("Status", maritalOptions, $filter.maritalStatus)
+                choices("Looking for", seekingOptions, $filter.lookingFor)
+                Button {
+                    onApply(filter)
+                } label: {
+                    Text("Show people").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 8)
+                }
+                .buttonStyle(.primary)
             }
-            Picker("Atoll", selection: $filter.atoll) {
-                Text("Any atoll").tag(String?.none)
-                ForEach(atolls, id: \.self) { Text($0).tag(String?.some($0)) }
-            }
-            .pickerStyle(.menu)
-            Button {
-                onApply(filter)
-            } label: {
-                Text("Show people").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 8)
-            }
-            .buttonStyle(.primary)
+            .padding(24)
         }
-        .padding(24)
+    }
+
+    /// Pick any number of answers; none picked shows everyone.
+    private func choices(_ title: String, _ options: [(String, String)], _ selected: Binding<Set<String>>) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(title).font(.headline)
+                Spacer()
+                if selected.wrappedValue.isEmpty {
+                    Text("Any").font(.headline).foregroundStyle(Palette.of(scheme).accent)
+                }
+            }
+            ChipFlow(spacing: 8) {
+                ForEach(options, id: \.0) { value, label in
+                    let on = selected.wrappedValue.contains(value)
+                    InterestChip(label: label, selected: on) {
+                        if on { selected.wrappedValue.remove(value) } else { selected.wrappedValue.insert(value) }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -259,7 +302,7 @@ struct ProfileCard: View {
                     HStack {
                         Spacer()
                         Menu {
-                            ForEach(ReportReason.allCases.prefix(4)) { r in
+                            ForEach(ReportReason.onProfile) { r in
                                 Button("Report: \(r.label)", systemImage: "flag") { onReport(r) }
                             }
                             Button("Block", systemImage: "hand.raised", role: .destructive) { confirmBlock = true }

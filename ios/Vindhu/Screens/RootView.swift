@@ -74,7 +74,7 @@ struct MainTabs: View {
     var body: some View {
         TabView(selection: $tab) {
             Tab("Discover", systemImage: "sparkles", value: MainTab.discover) {
-                NavigationStack { DiscoverView(openFirst: model.demoStart == .detail) }
+                NavigationStack { DiscoverView(myGender: me.gender, openFirst: model.demoStart == .detail) }
             }
             Tab("Interests", systemImage: "heart.fill", value: MainTab.interests) {
                 NavigationStack { InterestsView(onMatched: { tab = .chats }) }

@@ -176,7 +176,7 @@ fun ProfileDetail(
                         GlassIconButton(Icons.Rounded.MoreHoriz, "More", { menu = true })
                         DropdownMenu(menu, { menu = false }) {
                             if (onReport != null) {
-                                ReportReason.entries.take(4).forEach { r ->
+                                ReportReason.onProfile.forEach { r ->
                                     DropdownMenuItem(text = { Text("Report: ${r.label}") }, onClick = { menu = false; onReport(r) })
                                 }
                             }

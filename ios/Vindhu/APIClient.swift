@@ -103,6 +103,12 @@ final class APIClient: @unchecked Sendable {
         var c = URLComponents()
         c.queryItems = [URLQueryItem(name: "minAge", value: "\(f.minAge)"), URLQueryItem(name: "maxAge", value: "\(f.maxAge)")]
         if let a = f.atoll { c.queryItems?.append(URLQueryItem(name: "atoll", value: a)) }
+        if !f.maritalStatus.isEmpty {
+            c.queryItems?.append(URLQueryItem(name: "maritalStatus", value: f.maritalStatus.sorted().joined(separator: ",")))
+        }
+        if !f.lookingFor.isEmpty {
+            c.queryItems?.append(URLQueryItem(name: "lookingFor", value: f.lookingFor.sorted().joined(separator: ",")))
+        }
         var query = c.percentEncodedQuery ?? ""
         // Encoded by hand: URLComponents leaves "+" as is, which servers read as a space.
         if let cursor, let encoded = cursor.addingPercentEncoding(withAllowedCharacters: Self.unreserved) {

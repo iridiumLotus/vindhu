@@ -30,6 +30,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenu
@@ -77,6 +78,7 @@ import org.vindhu.app.ui.Dv
 import org.vindhu.app.ui.LocalContainer
 import org.vindhu.app.ui.MaritalOptions
 import org.vindhu.app.ui.lookingForOptions
+import org.vindhu.app.ui.statusMismatch
 import org.vindhu.app.ui.components.ART_HUES
 import org.vindhu.app.ui.components.ART_STYLES
 import org.vindhu.app.ui.components.FLOWER_STYLES
@@ -107,7 +109,7 @@ fun ProfileEditScreen(existing: Profile?, onSaved: (Profile) -> Unit, onBack: ((
     var education by rememberSaveable { mutableStateOf(existing?.education ?: "") }
     var height by rememberSaveable { mutableFloatStateOf((existing?.heightCm ?: 165).toFloat()) }
     var heightSet by rememberSaveable { mutableStateOf(existing?.heightCm != null) }
-    var marital by rememberSaveable { mutableStateOf(existing?.maritalStatus ?: "never_married") }
+    var marital by rememberSaveable { mutableStateOf(existing?.maritalStatus ?: "") }
     var lookingFor by rememberSaveable { mutableStateOf(existing?.lookingFor ?: "marriage") }
     var nameHidden by rememberSaveable { mutableStateOf(existing?.nameHidden ?: false) }
     var art by rememberSaveable { mutableStateOf(existing?.art) }
@@ -118,11 +120,30 @@ fun ProfileEditScreen(existing: Profile?, onSaved: (Profile) -> Unit, onBack: ((
     var showDate by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var mismatch by remember { mutableStateOf<String?>(null) }
 
     // Only these are required; everything else can stay empty.
-    val valid = name.isNotBlank() && gender.isNotEmpty() && birthDate.isNotEmpty()
+    val valid = name.isNotBlank() && gender.isNotEmpty() && birthDate.isNotEmpty() && marital.isNotEmpty()
     val lookingForChoices = lookingForOptions(gender)
     if (lookingForChoices.none { it.first == lookingFor }) lookingFor = "marriage"
+
+    fun save() {
+        busy = true
+        error = null
+        scope.launch {
+            runCatching {
+                repo.saveProfile(
+                    ProfileInput(name.trim(), gender, birthDate, atoll, island.trim(), job.trim(), education.trim(),
+                        if (heightSet) height.toInt() else null, marital, about.trim(), lookingFor, nameHidden, art, artHue,
+                        details = if (existing != null) details else null,
+                        interests = if (existing != null) interests else null),
+                )
+            }.onSuccess(onSaved).onFailure {
+                error = if ((it as? ApiException)?.status == 400) "Check your details. You must be 18 or older." else "Couldn't save. Try again."
+            }
+            busy = false
+        }
+    }
 
     Column(
         Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()
@@ -230,7 +251,14 @@ fun ProfileEditScreen(existing: Profile?, onSaved: (Profile) -> Unit, onBack: ((
                 }
             }
         }
-        Field("Status", Dv.STATUS) { Choices(MaritalOptions, marital) { marital = it } }
+        Field("Status", Dv.STATUS) {
+            Choices(MaritalOptions, marital) { marital = it }
+            // Never filled in for them, so nobody is shown as "Never married" without saying so.
+            if (marital.isEmpty()) {
+                Text("Choose one. It's shown on your profile.", style = MaterialTheme.typography.labelSmall, color = palette.accent,
+                    modifier = Modifier.padding(start = 6.dp, top = 6.dp))
+            }
+        }
         Field("Looking for", Dv.LOOKING_FOR) { Choices(lookingForChoices, lookingFor) { lookingFor = it } }
         Field("About you (optional)", Dv.ABOUT) {
             TextInput(about, { about = englishLetters(it).take(500) }, "What matters to you? What are you looking for?",
@@ -273,24 +301,22 @@ fun ProfileEditScreen(existing: Profile?, onSaved: (Profile) -> Unit, onBack: ((
             enabled = valid && !busy,
             modifier = Modifier.fillMaxWidth(),
             onClick = {
-                busy = true
-                error = null
-                scope.launch {
-                    runCatching {
-                        repo.saveProfile(
-                            ProfileInput(name.trim(), gender, birthDate, atoll, island.trim(), job.trim(), education.trim(),
-                                if (heightSet) height.toInt() else null, marital, about.trim(), lookingFor, nameHidden, art, artHue,
-                                details = if (existing != null) details else null,
-                                interests = if (existing != null) interests else null),
-                        )
-                    }.onSuccess(onSaved).onFailure {
-                        error = if ((it as? ApiException)?.status == 400) "Check your details. You must be 18 or older." else "Couldn't save. Try again."
-                    }
-                    busy = false
-                }
+                val changed = existing == null || marital != existing.maritalStatus || lookingFor != existing.lookingFor
+                mismatch = if (changed) statusMismatch(gender, marital, lookingFor) else null
+                if (mismatch == null) save()
             },
         )
         Spacer(Modifier.height(32.dp))
+    }
+
+    mismatch?.let { question ->
+        AlertDialog(
+            onDismissRequest = { mismatch = null },
+            title = { Text("Check your answers") },
+            text = { Text(question) },
+            confirmButton = { TextButton(onClick = { mismatch = null }) { Text("Change it") } },
+            dismissButton = { TextButton(onClick = { mismatch = null; save() }) { Text("Save as it is") } },
+        )
     }
 
     if (showDate) {

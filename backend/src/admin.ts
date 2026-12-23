@@ -39,6 +39,7 @@ const REPORT_NOTICE_MINUTES = 15;
 
 export const REASONS: Record<string, string> = {
   fake_profile: "Fake profile",
+  hides_marriage: "Married but says single",
   harassment: "Harassment",
   inappropriate: "Inappropriate",
   scam: "Scam",

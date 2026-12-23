@@ -19,7 +19,7 @@ struct ProfileEditView: View {
     @State private var height = 165.0
     /// Height is optional: the slider stays greyed out until the person picks one.
     @State private var heightSet = false
-    @State private var marital = "never_married"
+    @State private var marital = ""
     @State private var lookingFor = "marriage"
     @State private var nameHidden = false
     @State private var art: Int?
@@ -29,6 +29,7 @@ struct ProfileEditView: View {
     @State private var interests: [String] = []
     @State private var busy = false
     @State private var error: String?
+    @State private var mismatch: String?
 
     private static let isoDay: DateFormatter = {
         let f = DateFormatter()
@@ -40,7 +41,7 @@ struct ProfileEditView: View {
 
     private var latestBirthDate: Date { Calendar.current.date(byAdding: .year, value: -18, to: .now)! }
     // Only these are required; everything else can stay empty.
-    private var valid: Bool { !name.trimmed.isEmpty && !gender.isEmpty && hasBirthDate }
+    private var valid: Bool { !name.trimmed.isEmpty && !gender.isEmpty && hasBirthDate && !marital.isEmpty }
 
     /// Moving the slider is what sets a height; loading a profile or clearing doesn't.
     private var heightBinding: Binding<Double> {
@@ -132,7 +133,13 @@ struct ProfileEditView: View {
                     }
                     .fieldStyle()
                 }
-                field("Status", Dv.status) { Choices(options: maritalOptions, selection: $marital) }
+                field("Status", Dv.status) {
+                    Choices(options: maritalOptions, selection: $marital)
+                    // Never filled in for them, so nobody is shown as "Never married" without saying so.
+                    if marital.isEmpty {
+                        Text("Choose one. It's shown on your profile.").font(.caption2).foregroundStyle(Palette.of(scheme).accent)
+                    }
+                }
                 field("Looking for", Dv.lookingFor) { Choices(options: lookingForOptions(gender: gender), selection: $lookingFor) }
                 field("About you (optional)", Dv.about) {
                     TextField("What matters to you? What are you looking for?", text: $about, axis: .vertical)
@@ -164,7 +171,9 @@ struct ProfileEditView: View {
                 }
                 if let error { Text(error).foregroundStyle(.red) }
                 Button {
-                    Task { await save() }
+                    let changed = marital != existing?.maritalStatus || lookingFor != existing?.lookingFor
+                    mismatch = changed ? statusMismatch(gender: gender, maritalStatus: marital, lookingFor: lookingFor) : nil
+                    if mismatch == nil { Task { await save() } }
                 } label: {
                     Text(busy ? "Saving…" : "Save profile").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 8)
                 }
@@ -177,6 +186,10 @@ struct ProfileEditView: View {
         .scrollDismissesKeyboard(.interactively)
         .appBackground()
         .navigationTitle(existing == nil ? "Create your profile" : "Edit profile")
+        .alert("Check your answers", isPresented: Binding(get: { mismatch != nil }, set: { if !$0 { mismatch = nil } }), presenting: mismatch) { _ in
+            Button("Change it", role: .cancel) {}
+            Button("Save as it is") { Task { await save() } }
+        } message: { Text($0) }
         .onAppear(perform: load)
         .onChange(of: gender) { _, _ in keepLookingForValid() }
         .englishLetters($name, saved: existing?.displayName)

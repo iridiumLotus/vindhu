@@ -98,6 +98,8 @@ final class DemoRepository: VindhuRepository {
         let page: [Profile] = profiles
             .filter { !sent.contains($0.id) && !matched.contains($0.id) && (f.minAge...f.maxAge).contains($0.age) }
             .filter { f.atoll == nil || $0.atoll == f.atoll }
+            .filter { f.maritalStatus.isEmpty || f.maritalStatus.contains($0.maritalStatus) }
+            .filter { f.lookingFor.isEmpty || f.lookingFor.contains($0.lookingFor) }
             .map { var p = $0; p.favorite = favoriteIds.contains(p.id); return p }
         return DiscoverPage(profiles: page, nextCursor: nil)
     }

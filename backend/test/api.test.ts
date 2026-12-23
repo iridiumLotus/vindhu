@@ -984,6 +984,40 @@ describe("audit fixes", () => {
     expect((await call("GET", "/v1/discover?cursor=nonsense", man.token)).status).toBe(400);
   });
 
+  it("filters Discover by status and what people are looking for", async () => {
+    const man = await signUp("filterer", person("Filterer", "male"));
+    const her = await signUp("herself", person("Herself", "female"));
+    const single = await signUp("single", { ...person("Single", "female"), lookingFor: "marriage" });
+    const divorced = await signUp("divorced", { ...person("Divorced", "female"), maritalStatus: "divorced", lookingFor: "friendship" });
+    const married = await signUp("married", { ...person("Married", "male"), maritalStatus: "married", lookingFor: "second_wife" });
+    const seen = async (query: string, token = man.token) =>
+      (await call("GET", `/v1/discover?${query}`, token)).body.profiles.map((p: { id: string }) => p.id).sort();
+    const ids = (...people: { id: string }[]) => people.map((p) => p.id).sort();
+    expect(await seen("")).toEqual(ids(her, single, divorced));
+    expect(await seen("maritalStatus=divorced")).toEqual(ids(divorced));
+    expect(await seen("maritalStatus=never_married,divorced")).toEqual(ids(her, single, divorced));
+    expect(await seen("lookingFor=marriage")).toEqual(ids(her, single));
+    expect(await seen("maritalStatus=divorced&lookingFor=marriage")).toEqual([]);
+    // Leaving out married people.
+    expect(await seen("", her.token)).toEqual(ids(man, married));
+    expect(await seen("maritalStatus=never_married,divorced,widowed", her.token)).toEqual(ids(man));
+    expect((await call("GET", "/v1/discover?maritalStatus=single", man.token)).status).toBe(400);
+    expect((await call("GET", "/v1/discover?lookingFor=", man.token)).status).toBe(400);
+  });
+
+  it("takes a report that someone hides being married", async () => {
+    const him = await signUp("hider", person("Hider", "male"));
+    const her = await signUp("reporter", person("Reporter", "female"));
+    expect((await call("POST", "/v1/reports", her.token, { userId: him.id, reason: "hides_marriage" })).status).toBe(200);
+    expect(await ownDb.query("SELECT reason FROM reports WHERE reported = $1", [him.id])).toEqual([{ reason: "hides_marriage" }]);
+  });
+
+  it("won't guess a marital status that was left out", async () => {
+    const { maritalStatus: _left, ...rest } = person("Blank", "female");
+    const z = await signUp("blank", person("Blank", "female"));
+    expect((await call("PUT", "/v1/me/profile", z.token, rest)).status).toBe(400);
+  });
+
   it("hides banned people from interests and favourites, and won't match them", async () => {
     const him = await signUp("him", person("Him", "male"));
     const her = await signUp("her", person("Her", "female"));

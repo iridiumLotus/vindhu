@@ -214,7 +214,7 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
         Box(Modifier.fillMaxSize()) {
             AnimatedContent(tab, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "tab") { t ->
                 when (t) {
-                    Tab.Discover -> DiscoverScreen(openFirst = vm.demoStart == DemoStart.Detail)
+                    Tab.Discover -> DiscoverScreen(myGender = me.gender, openFirst = vm.demoStart == DemoStart.Detail)
                     Tab.Interests -> InterestsScreen(onMatched = { tab = Tab.Chats })
                     Tab.Chats -> ChatsScreen(
                         onOpen = { overlay = Overlay.Chat(it) },

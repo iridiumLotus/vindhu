@@ -88,6 +88,8 @@ class DemoRepository : VindhuRepository {
             profiles
                 .filter { it.id !in sent && it.id !in matched && it.age in filter.minAge..filter.maxAge }
                 .filter { filter.atoll == null || it.atoll == filter.atoll }
+                .filter { filter.maritalStatus.isEmpty() || it.maritalStatus in filter.maritalStatus }
+                .filter { filter.lookingFor.isEmpty() || it.lookingFor in filter.lookingFor }
                 .map { it.copy(favorite = it.id in favorites) },
             nextCursor = null,
         )

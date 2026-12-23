@@ -79,6 +79,11 @@ const DETAILS = z.object({
   schedule: z.enum(["early", "night"]),
   personality: z.enum(["introvert", "between", "extrovert"]),
 }).partial().strict();
+const MARITAL_STATUS = z.enum(["never_married", "divorced", "widowed", "married"]);
+const LOOKING_FOR = z.enum(["marriage", "second_wife", "third_wife", "fourth_wife", "not_sure", "friendship"]);
+/** A Discover filter that takes several answers, as "a,b". */
+const oneOrMore = <T extends string>(option: z.ZodType<T, string>) =>
+  z.string().max(200).transform((s) => [...new Set(s.split(","))]).pipe(z.array(option)).optional();
 const INTERESTS = [
   "fishing", "diving", "snorkelling", "surfing", "swimming", "football", "volleyball", "badminton", "gym", "running",
   "cycling", "reading", "writing", "cooking", "baking", "travel", "photography", "art", "music", "bodu_beru",
@@ -112,8 +117,8 @@ const profileInput = z.object({
   job: z.string().trim().max(60).default(""),
   education: z.string().trim().max(60).default(""),
   heightCm: z.number().int().min(120).max(230).nullable().optional(),
-  maritalStatus: z.enum(["never_married", "divorced", "widowed", "married"]),
-  lookingFor: z.enum(["marriage", "second_wife", "third_wife", "fourth_wife", "not_sure", "friendship"]).default("marriage"),
+  maritalStatus: MARITAL_STATUS,
+  lookingFor: LOOKING_FOR.default("marriage"),
   about: z.string().trim().max(500).default(""),
   /** Show "Anonymous" instead of the name until both people share names in a chat. */
   nameHidden: z.boolean().default(false),
@@ -914,6 +919,8 @@ export async function buildApp(deps: AppDeps) {
         minAge: z.coerce.number().int().min(18).default(18),
         maxAge: z.coerce.number().int().max(100).default(100),
         atoll: z.string().optional(),
+        maritalStatus: oneOrMore(MARITAL_STATUS),
+        lookingFor: oneOrMore(LOOKING_FOR),
         limit: z.coerce.number().int().min(1).max(50).default(20),
         /** nextCursor from the previous page: where to continue. */
         cursor: z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}\|[0-9a-f-]{36}$/).optional(),
@@ -934,6 +941,8 @@ export async function buildApp(deps: AppDeps) {
          AND NOT EXISTS (SELECT 1 FROM matches m WHERE (m.user_a = $1 AND m.user_b = p.user_id) OR (m.user_b = $1 AND m.user_a = p.user_id))
          AND date_part('year', age(p.birth_date)) BETWEEN $3 AND $4
          AND ($5::text IS NULL OR p.atoll = $5)
+         AND ($11::text[] IS NULL OR p.marital_status = ANY($11))
+         AND ($12::text[] IS NULL OR p.looking_for = ANY($12))
          -- The store reviewers' account never shows up for real users.
          AND ($7::text IS NULL OR u.email IS DISTINCT FROM $7)
          -- With REVIEW_CONTACTS set, the reviewers see only our own test accounts.
@@ -942,7 +951,8 @@ export async function buildApp(deps: AppDeps) {
          AND ($8::timestamp IS NULL OR (p.updated_at AT TIME ZONE 'UTC', p.user_id) < ($8::timestamp, $9::uuid))
        ORDER BY p.updated_at DESC, p.user_id DESC
        LIMIT $6`,
-      [req.uid, want, q.minAge, q.maxAge, q.atoll ?? null, q.limit, config.reviewEmail, afterTime, afterId, (await reviewerLimit(req.uid)) ?? null],
+      [req.uid, want, q.minAge, q.maxAge, q.atoll ?? null, q.limit, config.reviewEmail, afterTime, afterId, (await reviewerLimit(req.uid)) ?? null,
+        q.maritalStatus ?? null, q.lookingFor ?? null],
     );
     const last = rows.length === q.limit ? rows[rows.length - 1].cursor : null;
     return { profiles: rows.map((r) => publicProfile(r)), nextCursor: last };
@@ -1207,7 +1217,7 @@ export async function buildApp(deps: AppDeps) {
     const r = z
       .object({
         userId: uuid,
-        reason: z.enum(["fake_profile", "harassment", "inappropriate", "scam", "underage", "other"]),
+        reason: z.enum(["fake_profile", "hides_marriage", "harassment", "inappropriate", "scam", "underage", "other"]),
         details: z.string().max(2000).default(""),
         // Messages the reporter's own app decrypted and chose to include.
         evidence: z
