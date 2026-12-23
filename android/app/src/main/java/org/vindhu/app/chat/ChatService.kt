@@ -695,7 +695,10 @@ class MatrixChatService(
     private val seenLock = Mutex()
     private var seen: Map<String, Long>? = null
 
-    override suspend fun prepare(matches: List<Match>) {
+    // Off the screen's thread: opening the chat store and reading keys can take a while on a slow phone.
+    override suspend fun prepare(matches: List<Match>) = withContext(Dispatchers.IO) { prepareNow(matches) }
+
+    private suspend fun prepareNow(matches: List<Match>) {
         prepareLock.withLock {
             val ids = matches.map { it.id }.toSet()
             waitingIds.update { it intersect ids }

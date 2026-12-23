@@ -19,6 +19,8 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private val Context.dataStore by preferencesDataStore(name = "vindhu")
 
@@ -135,7 +137,8 @@ class SessionStore(private val context: Context) {
 
     private suspend fun read(key: androidx.datastore.preferences.core.Preferences.Key<String>): String? {
         val stored = context.dataStore.data.first()[key] ?: return null
-        return runCatching { decrypt(stored) }.getOrNull()
+        // Never on the screen's thread: the Keystore can be slow to answer.
+        return withContext(Dispatchers.IO) { runCatching { decrypt(stored) }.getOrNull() }
     }
 
     private suspend fun write(key: androidx.datastore.preferences.core.Preferences.Key<String>, value: String?) {
