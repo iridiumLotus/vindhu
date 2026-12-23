@@ -1,0 +1,31 @@
+package org.vindhu.app.chat
+
+import kotlinx.serialization.Serializable
+import org.vindhu.app.data.Match
+
+/** The chat account and room a match had the first time its chat was opened on this phone. */
+@Serializable
+data class ChatPin(val userId: String, val roomId: String)
+
+/**
+ * What this phone remembers about its chats. Neither ever changes for a match, so a match that
+ * suddenly points somewhere else is the server passing off another account as them. The SDK can't
+ * notice that by itself: it remembers security keys per chat account, and a new account has none.
+ */
+@Serializable
+data class ChatPins(val owner: String, val chats: Map<String, ChatPin> = emptyMap()) {
+    /** [roomId] is null while the match has no room yet. */
+    fun allow(match: Match, roomId: String?): Boolean {
+        if (!isTheirAccount(match, owner)) return false
+        val pin = chats[match.id] ?: return true
+        return pin.userId == match.matrixUserId && (roomId == null || pin.roomId == roomId)
+    }
+
+    /** The first account and room stay. */
+    fun remember(match: Match, roomId: String): ChatPins =
+        if (match.id in chats) this else copy(chats = chats + (match.id to ChatPin(match.matrixUserId, roomId)))
+}
+
+/** Chat accounts are named after the profile they belong to, on the same server as [me]. */
+fun isTheirAccount(match: Match, me: String): Boolean =
+    match.matrixUserId == "@u_" + match.profile.id.replace("-", "").lowercase() + ":" + me.substringAfter(':')

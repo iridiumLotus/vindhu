@@ -501,6 +501,57 @@ describe("moving to another phone", () => {
   });
 });
 
+describe("a chat setup that was never finished", () => {
+  const sign = (id: string, age: number) => app.jwt.sign({ sub: id, iat: Math.floor(Date.now() / 1000) - age } as { sub: string });
+  const setUp = async (token: string, reset = false) => {
+    const r = await call("POST", "/v1/me/matrix-credentials", token, { reset });
+    return `${r.status} ${r.body.error ?? "ok"}`;
+  };
+
+  it("can be tried again by the sign-in that started it, however long ago that was", async () => {
+    const p = await person("Shaira", "female");
+    const phone = sign(p.id, 86400);
+    expect(await setUp(phone)).toBe("200 ok");
+    expect(await setUp(phone)).toBe("200 ok");
+    expect((await call("POST", "/v1/me/matrix-claimed", phone)).status).toBe(200);
+    expect(await setUp(phone)).toBe("409 chat_already_set_up");
+  });
+
+  it("doesn't keep an older sign-in working after the owner moves chat to a new phone", async () => {
+    const p = await person("Raufa", "female");
+    const thief = sign(p.id, 3600);
+    const owner = sign(p.id, 5);
+    // The thief sets chat up and never says so.
+    expect(await setUp(thief)).toBe("200 ok");
+    expect(await setUp(owner)).toBe("409 chat_already_set_up");
+    expect(await setUp(owner, true)).toBe("200 ok");
+    expect((await call("GET", "/v1/me", thief)).status).toBe(401);
+    expect((await call("GET", "/v1/me", owner)).status).toBe(200);
+  });
+
+  it("needs a fresh sign-in to try a move again", async () => {
+    const p = await person("Sidqee", "male");
+    await db.query("UPDATE users SET matrix_claimed = true WHERE id = $1", [p.id]);
+    const thief = sign(p.id, 5);
+    expect(await setUp(thief, true)).toBe("200 ok");
+    expect(await setUp(thief)).toBe("200 ok");
+    // The same sign-in an hour later.
+    const later = sign(p.id, 3600);
+    await db.query("UPDATE users SET matrix_setup_iat = matrix_setup_iat - 3595, tokens_valid_after = NULL WHERE id = $1", [p.id]);
+    expect(await setUp(later)).toBe("403 fresh_sign_in_required");
+    expect(await setUp(later, true)).toBe("403 fresh_sign_in_required");
+  });
+
+  it("ends older sign-ins when a newer one sets up chat first", async () => {
+    const p = await person("Lamha", "female");
+    const old = sign(p.id, 3600);
+    const phone = sign(p.id, 5);
+    expect(await setUp(phone)).toBe("200 ok");
+    expect((await call("GET", "/v1/me", old)).status).toBe(401);
+    expect((await call("GET", "/v1/me", phone)).status).toBe(200);
+  });
+});
+
 describe("per-account limits", () => {
   it("count the account however the authorization header is written", async () => {
     const p = await person("Looth", "male");

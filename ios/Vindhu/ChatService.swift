@@ -262,6 +262,8 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
     /// How often someone else was seen in a match's chat. A check from before the last time no longer
     /// counts. Only touch it inside `clientLock`.
     private var strangersSeen: [String: Int] = [:]
+    /// See `ChatPins`. Loaded when first needed. Only touch it inside `clientLock`.
+    private var pins: ChatPins?
     private var sendQueueHandle: TaskHandle?
     private var restartTask: Task<Void, Never>?
     /// Only touch it inside `clientLock`.
@@ -380,7 +382,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
             try? await Task.sleep(for: .seconds(self.restartDelay))
             self.restartDelay = min(self.restartDelay * 2, 60)
             self.restartPending = false
-            guard !Task.isCancelled, !self.paused, let sync = self.syncService else { return }
+            guard !Task.isCancelled, let sync = self.clientLock.withLockUnchecked({ self.paused ? nil : self.syncService }) else { return }
             self.lostTouch()
             await sync.stop()
             await sync.start()
@@ -444,6 +446,26 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
     /// Messages still waiting to go out stay on this phone.
     private func stopSending(in room: Room) {
         room.enableSendQueue(enable: false)
+    }
+
+    private func chatPins(of me: String) -> ChatPins {
+        clientLock.withLockUnchecked {
+            if let pins, pins.owner == me { return pins }
+            var loaded = ChatPins(owner: me)
+            if let saved = ChatPins.saved(), saved.owner == me { loaded = saved }
+            pins = loaded
+            return loaded
+        }
+    }
+
+    private func rememberChat(_ match: Match, roomId: String, me: String) {
+        guard chatPins(of: me).chats[match.id] == nil else { return }
+        clientLock.withLockUnchecked {
+            guard var all = pins, all.owner == me else { return }
+            all.remember(match, roomId: roomId)
+            pins = all
+            ChatPins.save(all)
+        }
     }
 
     /// Starts watching an open chat's members and security key, once (see `watched`).
@@ -530,6 +552,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
     // Neither check sets chat up: without a chat account on this phone they answer from what's known.
     func isVerified(_ match: Match) async -> Bool {
         guard let c = try? await getClient(provision: false),
+              let me = try? c.userId(), chatPins(of: me).allow(match, roomId: nil),
               let identity = try? await c.encryption().userIdentity(userId: match.matrixUserId, fallbackToServer: true)
         else { return false }
         return identity.isVerified()
@@ -548,7 +571,9 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
     /// Chat accounts are all called "Vindhu member"; the match list has the real (or "Anonymous") name.
     /// Nil when the user isn't one of my matches (or the list couldn't be loaded).
     fileprivate func matchName(forMatrixUser userId: String) async -> String? {
-        (try? await api.matches())?.first { $0.matrixUserId == userId }?.profile.displayName
+        guard let me = ownUserId, let matches = try? await api.matches() else { return nil }
+        let mine = chatPins(of: me)
+        return matches.first { $0.matrixUserId == userId && mine.allow($0, roomId: nil) }?.profile.displayName
     }
 
     /// My own chat account, if chat is running.
@@ -601,6 +626,8 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
     func startVerification(with match: Match) async {
         await beginRequest(to: match.profile.displayName)
         do {
+            let me = try await getClient().userId()
+            guard chatPins(of: me).allow(match, roomId: nil) else { throw ChatRoomError.untrusted }
             try await getVerifier().requestUserVerification(userId: match.matrixUserId)
         } catch {
             verification.set(.failed(name: verifyingName))
@@ -710,16 +737,19 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
                 if chatsElsewhere && !reset { return .fail(.onAnotherPhone) }
                 if Date() < rateLimitedUntil { return .fail(.rateLimited) }
             }
+            paused = false
             let task = Task { try await self.makeClient(reset: reset) }
             clientTask = task
             return .build(task)
         }
         switch step {
         case .reuse(let client):
-            if paused, let syncService {
-                clientLock.withLockUnchecked { paused = false }
-                await syncService.start()
+            let resumed = clientLock.withLockUnchecked { () -> SyncService? in
+                guard paused, let syncService else { return nil }
+                paused = false
+                return syncService
             }
+            await resumed?.start()
             return client
         case .wait(let task):
             return try await task.value
@@ -808,9 +838,15 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         await c.enableAllSendQueues(enable: false)
         watchSync(client: c, sync: sync)
         await sync.start()
-        clientLock.withLockUnchecked {
+        let signedOut = clientLock.withLockUnchecked { () -> Bool in
             client = c
             syncService = sync
+            return paused
+        }
+        if signedOut {
+            // Signed out while chat was still starting: see `pause`.
+            lostTouch()
+            await sync.stop()
         }
         // Listen for verification requests from matches as soon as chat is running.
         Task { _ = try? await getVerifier() }
@@ -824,7 +860,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         try? await enc.waitForE2eeInitializationTasks()
         switch enc.recoveryState() {
         case .enabled:
-            backup.set(.on)
+            showBackup(.on, owner: owner)
         case .disabled:
             await createBackup(enc, owner: owner)
         case .incomplete:
@@ -836,7 +872,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
                     restored = true
                 } catch {}
             }
-            backup.set(restored ? .on : .needsKey)
+            showBackup(restored ? .on : .needsKey, owner: owner)
         case .unknown:
             guard attempt < 10 else { return }
             do { try await Task.sleep(for: .seconds(2)) } catch { return }
@@ -844,9 +880,19 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         }
     }
 
+    /// False, and nothing shown, once `owner` has signed out (the backup may still be busy then).
+    @discardableResult
+    private func showBackup(_ status: BackupStatus, owner: String) -> Bool {
+        clientLock.withLockUnchecked {
+            guard !Task.isCancelled, Self.savedSession()?.userId == owner else { return false }
+            backup.set(status)
+            return true
+        }
+    }
+
     /// `owner` is the chat account being backed up: its key must never end up with another one.
     private func createBackup(_ enc: Encryption, owner: String) async {
-        backup.set(.settingUp)
+        guard showBackup(.settingUp, owner: owner) else { return }
         do {
             let key = try await enc.enableRecovery(waitForBackupsToUpload: false, key: nil,
                                                    progressListener: IgnoreRecoveryProgress())
@@ -858,8 +904,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
                 backup.set(.on)
             }
         } catch {
-            guard !Task.isCancelled else { return }
-            backup.set(.failed("Couldn't turn on chat backup. It'll try again next time."))
+            showBackup(.failed("Couldn't turn on chat backup. It'll try again next time."), owner: owner)
         }
     }
 
@@ -897,6 +942,8 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
     /// checks it's still a private, encrypted chat between just the two of us before it's used.
     private func room(for match: Match, membersFromServer: Bool = true) async throws -> Room {
         let c = try await getClient()
+        let me = try c.userId()
+        guard chatPins(of: me).allow(match, roomId: match.roomId) else { throw ChatRoomError.untrusted }
         // The match list on screen may be older than the other person opening the chat: ask the API
         // for the match's chat before creating one (the server refuses a second room once it has one).
         let api = self.api
@@ -904,6 +951,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
             (try? await api.matches())?.first(where: { $0.id == match.id })?.roomId
         }
         var roomId = match.roomId ?? clientLock.withLockUnchecked { roomIds[match.id] }
+        if roomId == nil { roomId = chatPins(of: me).chats[match.id]?.roomId }
         if roomId == nil { roomId = await recordedRoom() }
         if roomId == nil {
             var created: String?
@@ -934,14 +982,10 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
                 if recorded != created { try? await c.getRoom(roomId: created)?.leave() }
                 roomId = recorded
             }
-            if let roomId { clientLock.withLockUnchecked { roomIds[match.id] = roomId } }
         }
         guard let roomId else { throw ChatRoomError.notReady }
-        // A match keeps its first room for good. A different one now is the server's doing, and it
-        // wouldn't be the one being watched.
-        if let known = clientLock.withLockUnchecked({ watched[match.id]?.room }), known.id() != roomId {
-            throw ChatRoomError.untrusted
-        }
+        guard chatPins(of: me).allow(match, roomId: roomId) else { throw ChatRoomError.untrusted }
+        clientLock.withLockUnchecked { roomIds[match.id] = roomId }
         // Only rooms the match invited us to are joined: never join a room by its ID alone.
         for _ in 0..<60 {
             if let room = try c.getRoom(roomId: roomId) {
@@ -969,6 +1013,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
                     if joinedNow { try? await room.leave() }
                     throw ChatRoomError.untrusted
                 }
+                rememberChat(match, roomId: roomId, me: me)
                 return room
             }
             try await Task.sleep(for: .milliseconds(500))
@@ -1279,11 +1324,14 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
     /// The API session expired. Only sync stops: the chat account, its keys and the recovery key
     /// stay on this phone, so signing in again brings everything back.
     func pause() async {
-        if client != nil && !paused {
-            clientLock.withLockUnchecked { paused = true }
-            lostTouch()
-            await syncService?.stop()
+        // Also while chat is still starting (`clientTask`): `makeClient` then stops sync itself.
+        let running = clientLock.withLockUnchecked { () -> SyncService? in
+            guard client != nil || clientTask != nil, !paused else { return nil }
+            paused = true
+            return syncService
         }
+        lostTouch()
+        await running?.stop()
         verification.set(.idle)
     }
 
@@ -1302,6 +1350,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         // Signing out comes first: a backup still being set up could otherwise save its key after this.
         let savedUser = Self.savedSession()?.userId
         if let savedUser, savedUser != matrixUserId { await signOut() }
+        if let saved = ChatPins.saved(), saved.owner != matrixUserId { ChatPins.save(nil) }
         let owner = Keychain.get(Self.recoveryKeyOwnerName)
         if let key = Keychain.get(Self.recoveryKeyName) {
             if owner == nil, savedUser == matrixUserId {

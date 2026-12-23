@@ -824,8 +824,10 @@ export async function buildApp(deps: AppDeps) {
    * Issues a random, single-use Matrix password. The app logs in with it, replaces it with a
    * password only the phone knows, then calls /matrix-claimed. After that the API refuses to
    * issue credentials again, except as an explicit reset right after a fresh sign-in
-   * (new phone). A reset signs out every device, here too (older sign-ins stop working), and the
-   * user's matches see a changed identity they must accept before any message is sent to it.
+   * (new phone). The same goes for a setup another sign-in started and never finished: only the one
+   * that started it may simply ask again. A reset signs out every chat device, and the user's
+   * matches see a changed identity they must accept before any message is sent to it. Whenever a
+   * sign-in takes over chat, first time or reset, older sign-ins stop working.
    * See docs/THREAT_MODEL.md.
    */
   app.post(
@@ -835,29 +837,29 @@ export async function buildApp(deps: AppDeps) {
       const { reset } = z.object({ reset: z.boolean().default(false) }).parse(req.body ?? {});
       const p = await myProfile(req.uid);
       if (!p) return reply.code(409).send({ error: "profile_required" });
-      const [{ matrix_claimed: claimed }] = await db.query<{ matrix_claimed: boolean }>(
-        "SELECT matrix_claimed FROM users WHERE id = $1",
+      const [chat] = await db.query<{ claimed: boolean; moved: boolean; setup_by: number | null }>(
+        `SELECT matrix_claimed AS claimed, matrix_reset_at IS NOT NULL AS moved, matrix_setup_iat AS setup_by
+         FROM users WHERE id = $1`,
         [req.uid],
       );
-      if (claimed) {
-        if (!reset) return reply.code(409).send({ error: "chat_already_set_up" });
-        const issuedAt = req.user.iat ?? 0;
-        if (Date.now() / 1000 - issuedAt > FRESH_SIGN_IN_SECONDS) {
-          return reply.code(403).send({ error: "fresh_sign_in_required" });
-        }
+      const issuedAt = req.user.iat ?? 0;
+      const first = !chat.claimed && !chat.moved && chat.setup_by === null;
+      const retry = !chat.claimed && chat.setup_by === issuedAt;
+      if (!first && !retry && !reset) return reply.code(409).send({ error: "chat_already_set_up" });
+      // Trying a first setup again is always fine; trying a move again needs the same fresh sign-in.
+      if ((retry ? chat.moved : !first) && Date.now() / 1000 - issuedAt > FRESH_SIGN_IN_SECONDS) {
+        return reply.code(403).send({ error: "fresh_sign_in_required" });
       }
       const localpart = matrixLocalpart(req.uid);
       const password = oneTimePassword();
-      const result = await matrix.setPassword(localpart, password, CHAT_DISPLAY_NAME);
-      if (result === "reset") {
-        // A move (not a retry of a first setup that failed half way) also ends every older sign-in.
-        await db.query(
-          `UPDATE users SET matrix_claimed = false, matrix_reset_at = now(),
-             tokens_valid_after = CASE WHEN $2 THEN to_timestamp($3::float8) ELSE tokens_valid_after END
-           WHERE id = $1`,
-          [req.uid, claimed, req.user.iat ?? 0],
-        );
-      }
+      await matrix.setPassword(localpart, password, CHAT_DISPLAY_NAME);
+      await db.query(
+        `UPDATE users SET matrix_claimed = false, matrix_setup_iat = $2::float8,
+           matrix_reset_at = CASE WHEN $3 THEN now() ELSE matrix_reset_at END,
+           tokens_valid_after = GREATEST(tokens_valid_after, to_timestamp($2::float8))
+         WHERE id = $1`,
+        [req.uid, issuedAt, !first && !retry],
+      );
       return {
         homeserverUrl: config.matrix.publicUrl,
         userId: matrixUserId(req.uid, config.matrix.serverName),

@@ -10,6 +10,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import org.vindhu.app.chat.ChatPins
 import java.security.KeyStore
 import java.security.SecureRandom
 import javax.crypto.Cipher
@@ -76,6 +77,14 @@ class SessionStore(private val context: Context) {
         write(recoveryKeyKey, key)
         write(recoveryKeyOwnerKey, key?.let { owner })
     }
+
+    private val chatPinsKey = stringPreferencesKey("chat_pins")
+
+    /** See [ChatPins]. Kept when signing out, like the recovery key; replaced when another account signs in. */
+    suspend fun chatPins(): ChatPins? =
+        read(chatPinsKey)?.let { runCatching { json.decodeFromString<ChatPins>(it) }.getOrNull() }
+
+    suspend fun setChatPins(pins: ChatPins?) = write(chatPinsKey, pins?.let { json.encodeToString(it) })
 
     /** Random passphrase for the Matrix SDK's encrypted SQLite store, created on first use. */
     suspend fun matrixStorePassphrase(): String {

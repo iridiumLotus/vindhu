@@ -285,6 +285,8 @@ describe("api flow", () => {
 
   it("only resets a claimed chat account right after a fresh sign-in", async () => {
     const stale = app.jwt.sign({ sub: aisha.id, iat: Math.floor(Date.now() / 1000) - 3600 } as { sub: string });
+    // As if chat was set up by this sign-in, an hour ago.
+    await db.query("UPDATE users SET tokens_valid_after = now() - interval '2 hours' WHERE id = $1", [aisha.id]);
     const refused = await call("POST", "/v1/me/matrix-credentials", stale, { reset: true });
     expect(refused.status).toBe(403);
     expect(refused.body.error).toBe("fresh_sign_in_required");

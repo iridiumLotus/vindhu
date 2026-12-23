@@ -124,8 +124,10 @@ CREATE TABLE IF NOT EXISTS name_shares (
 -- matrix_claimed: the app has replaced its one-time Matrix password with its own.
 ALTER TABLE users ADD COLUMN IF NOT EXISTS matrix_claimed boolean NOT NULL DEFAULT false;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS matrix_reset_at timestamptz;
+-- The sign-in (its token's iat) that last set up chat. Only that one may try again if it didn't finish.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS matrix_setup_iat double precision;
 
--- Sign-ins from before this moment no longer work (set when the account moves to another phone).
+-- Sign-ins from before this moment no longer work (set when a newer one sets up or moves chat).
 ALTER TABLE users ADD COLUMN IF NOT EXISTS tokens_valid_after timestamptz;
 
 -- Which version of the terms of use someone agreed to, and when (see TERMS_VERSION).

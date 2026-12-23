@@ -23,7 +23,9 @@ import uniffi.matrix_sdk_crypto.CollectStrategy
 import java.security.SecureRandom
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -298,6 +300,9 @@ class MatrixChatService(
      */
     private class WatchedChat(val match: Match, val room: Room, val info: TaskHandle, val key: Job)
     private val watched = ConcurrentHashMap<String, WatchedChat>()
+    /** See [ChatPins]. Loaded when first needed. */
+    @Volatile private var pins: ChatPins? = null
+    private val pinLock = Mutex()
     /** Messages that failed to send, by message id, so they can be retried. */
     private val failedSends = ConcurrentHashMap<String, EventOrTransactionId>()
     private val http = OkHttpClient()
@@ -460,6 +465,18 @@ class MatrixChatService(
         runCatching { room.enableSendQueue(false) }
     }
 
+    private suspend fun chatPins(me: String): ChatPins =
+        pins?.takeIf { it.owner == me } ?: (store.chatPins()?.takeIf { it.owner == me } ?: ChatPins(me)).also { pins = it }
+
+    private suspend fun rememberChat(match: Match, roomId: String, me: String) = pinLock.withLock {
+        val old = chatPins(me)
+        val new = old.remember(match, roomId)
+        if (new != old) {
+            store.setChatPins(new)
+            pins = new
+        }
+    }
+
     /** Starts watching an open chat's members and security key, once (see [WatchedChat]). */
     private fun watch(room: Room, match: Match) {
         watched.computeIfAbsent(match.id) {
@@ -548,7 +565,10 @@ class MatrixChatService(
                 // isn't acknowledged, so it never becomes the current verification.
                 // Chat accounts are all called "Vindhu member"; show the name from the match instead.
                 val name = if (ownDevice) "your other phone" else {
-                    runCatching { api.matches().firstOrNull { it.matrixUserId == sender }?.profile?.displayName }.getOrNull()
+                    runCatching {
+                        val mine = chatPins(client().userId())
+                        api.matches().firstOrNull { it.matrixUserId == sender && mine.allow(it, null) }?.profile?.displayName
+                    }.getOrNull()
                         ?: return@launch
                 }
                 synchronized(requestLimit) {
@@ -604,6 +624,7 @@ class MatrixChatService(
     // Neither check sets chat up: without a chat account on this phone they answer from what's known.
     override suspend fun isVerified(match: Match): Boolean {
         val c = existingClient() ?: return false
+        if (!chatPins(c.userId()).allow(match, null)) return false
         return runCatching { c.encryption().userIdentity(match.matrixUserId, true)?.isVerified() ?: false }.getOrDefault(false)
     }
 
@@ -630,6 +651,7 @@ class MatrixChatService(
             verificationState.value = VerificationState.Requesting(verifyingName)
         }
         try {
+            if (!chatPins(client().userId()).allow(match, null)) throw UntrustedChatException()
             verifier().requestUserVerification(match.matrixUserId)
         } catch (e: Exception) {
             failVerification()
@@ -797,13 +819,13 @@ class MatrixChatService(
     private suspend fun ensureBackup(enc: Encryption, owner: String, attempt: Int = 0) {
         runCatching { enc.waitForE2eeInitializationTasks() }
         when (enc.recoveryState()) {
-            RecoveryState.ENABLED -> backupState.value = BackupStatus.On
+            RecoveryState.ENABLED -> showBackup(BackupStatus.On, owner)
             RecoveryState.DISABLED -> createBackup(enc, owner)
             RecoveryState.INCOMPLETE -> {
                 // After moving chats, this phone still has the key it saved before.
                 val saved = store.recoveryKey()
-                backupState.value =
-                    if (saved != null && runCatching { enc.recover(saved) }.isSuccess) BackupStatus.On else BackupStatus.NeedsKey
+                val restored = saved != null && runCatching { enc.recover(saved) }.isSuccess
+                showBackup(if (restored) BackupStatus.On else BackupStatus.NeedsKey, owner)
             }
             RecoveryState.UNKNOWN -> if (attempt < 10) {
                 delay(2000)
@@ -812,9 +834,17 @@ class MatrixChatService(
         }
     }
 
+    /** False, and nothing shown, once [owner] has signed out (the backup may still be busy then). */
+    private suspend fun showBackup(status: BackupStatus, owner: String): Boolean = lock.withLock {
+        currentCoroutineContext().ensureActive()
+        val current = store.matrixSession()?.userId == owner
+        if (current) backupState.value = status
+        current
+    }
+
     /** [owner] is the chat account being backed up: its key must never end up with another one. */
     private suspend fun createBackup(enc: Encryption, owner: String) {
-        backupState.value = BackupStatus.SettingUp
+        if (!showBackup(BackupStatus.SettingUp, owner)) return
         try {
             val key = enc.enableRecovery(
                 false,
@@ -832,7 +862,7 @@ class MatrixChatService(
             }
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
-            backupState.value = BackupStatus.Failed("Couldn't turn on chat backup. It'll try again next time.")
+            showBackup(BackupStatus.Failed("Couldn't turn on chat backup. It'll try again next time."), owner)
         }
     }
 
@@ -868,10 +898,12 @@ class MatrixChatService(
      */
     private suspend fun roomFor(match: Match, membersFromServer: Boolean = true): Room {
         val c = client()
+        val me = c.userId()
+        if (!chatPins(me).allow(match, match.roomId)) throw UntrustedChatException()
         // The match list on screen may be older than the other person opening the chat: ask the API
         // for the match's chat before creating one (the server refuses a second room once it has one).
         suspend fun recordedRoom(): String? = runCatching { api.matches().firstOrNull { it.id == match.id }?.roomId }.getOrNull()
-        val roomId: String = match.roomId ?: roomIds[match.id] ?: recordedRoom() ?: run {
+        val roomId: String = match.roomId ?: roomIds[match.id] ?: chatPins(me).chats[match.id]?.roomId ?: recordedRoom() ?: run {
             val created = try {
                 c.createRoom(
                     CreateRoomParameters(
@@ -899,10 +931,8 @@ class MatrixChatService(
             if (recorded != created) runCatching { c.getRoom(created)?.leave() }
             recorded
         }
+        if (!chatPins(me).allow(match, roomId)) throw UntrustedChatException()
         roomIds[match.id] = roomId
-        // A match keeps its first room for good. A different one now is the server's doing, and it
-        // wouldn't be the one being watched.
-        if (watched[match.id]?.let { it.room.id() != roomId } == true) throw UntrustedChatException()
         // Only rooms the match invited us to are joined: never join a room by its ID alone.
         repeat(60) {
             val room = c.getRoom(roomId)
@@ -927,6 +957,7 @@ class MatrixChatService(
                     if (joinedNow) runCatching { room.leave() }
                     throw e
                 }
+                rememberChat(match, roomId, me)
                 return room
             }
             delay(500)
@@ -1221,6 +1252,7 @@ class MatrixChatService(
         // Signing out comes first: a backup still being set up could otherwise save its key after this.
         val saved = store.matrixSession()
         if (saved != null && saved.userId != matrixUserId) signOut()
+        if (store.chatPins()?.let { it.owner != matrixUserId } == true) store.setChatPins(null)
         val owner = store.recoveryKeyOwner()
         val key = store.recoveryKey()
         if (key != null && owner == null && saved?.userId == matrixUserId) {
