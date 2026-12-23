@@ -769,7 +769,7 @@ class MatrixChatService(
         checkUnread(watched, match)
         // A chat joined just now starts with my own joining, after what they already wrote: look further back.
         val newest = watched.latestEvent()
-        if (newest !is LatestEventValue.Remote && newest !is LatestEventValue.Local) {
+        if (newest !is LatestEventValue.Local && (newest as? LatestEventValue.Remote)?.content?.isShownMessage() != true) {
             scope.launch {
                 try {
                     val sent = theirNewestMessage(watched, match)
@@ -807,18 +807,13 @@ class MatrixChatService(
 
     private suspend fun checkUnread(room: Room, match: Match) {
         val latest = runCatching { room.latestEvent() }.getOrNull() ?: return
-        // My own newest message means I've read what came before it.
+        if (latest is LatestEventValue.Remote && !latest.content.isShownMessage()) return
+        // My own newest message means I've read what came before it. My joining the chat doesn't.
         if (latest is LatestEventValue.Local || latest is LatestEventValue.Remote && latest.isOwn) {
             unreadIds.update { it - match.id }
             return
         }
         if (latest !is LatestEventValue.Remote || latest.sender != match.matrixUserId) return
-        // The same messages the chat shows: not a request to check the chat's security, for example.
-        when (val kind = (latest.content as? TimelineItemContent.MsgLike)?.content?.kind) {
-            is MsgLikeKind.Message -> if (kind.content.msgType is MessageType.Other) return
-            is MsgLikeKind.UnableToDecrypt -> Unit
-            else -> return
-        }
         noteTheirMessage(match, latest.timestamp.toLong())
     }
 
@@ -1648,6 +1643,14 @@ private fun MutableList<TimelineItem>.apply(diff: TimelineDiff) {
  */
 private fun isEncryptedMedia(sourceJson: String): Boolean =
     runCatching { Json.parseToJsonElement(sourceJson).jsonObject.containsKey("file") }.getOrDefault(false)
+
+/** A message the chat shows: not someone joining, or a request to check the chat's security. */
+private fun TimelineItemContent.isShownMessage(): Boolean =
+    when (val kind = (this as? TimelineItemContent.MsgLike)?.content?.kind) {
+        is MsgLikeKind.Message -> kind.content.msgType !is MessageType.Other
+        is MsgLikeKind.UnableToDecrypt -> true
+        else -> false
+    }
 
 private fun TimelineItem.toMessage(allowedSenders: Set<String>): ChatMessage? {
     val event = asEvent() ?: return null

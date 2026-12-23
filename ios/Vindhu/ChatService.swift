@@ -764,7 +764,9 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         await checkUnread(chat, match: match)
         // A chat joined just now starts with my own joining, after what they already wrote: look further back.
         switch await chat.latestEvent() {
-        case .remote, .local:
+        case .local:
+            return
+        case .remote(_, _, _, _, let content) where Self.isShownMessage(content):
             return
         default:
             Task { [weak self] in
@@ -803,23 +805,32 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
 
     private func checkUnread(_ room: Room, match: Match) async {
         switch await room.latestEvent() {
-        case .local, .remote(_, _, true, _, _):
-            // My own newest message means I've read what came before it.
+        case .local:
             updateActivity { unreadIds.remove(match.id) }
-        case .remote(let timestamp, let sender, false, _, let content):
-            guard sender == match.matrixUserId, case .msgLike(let message) = content else { return }
-            // The same messages the chat shows: not a request to check the chat's security, for example.
-            switch message.kind {
-            case .message(let text):
-                if case .other = text.msgType { return }
-            case .unableToDecrypt:
-                break
-            default:
-                return
+        case .remote(let timestamp, let sender, let isOwn, _, let content):
+            guard Self.isShownMessage(content) else { return }
+            if isOwn {
+                // My own newest message means I've read what came before it. My joining the chat doesn't.
+                updateActivity { unreadIds.remove(match.id) }
+            } else if sender == match.matrixUserId {
+                updateActivity { noteTheirMessage(match, sent: Double(timestamp)) }
             }
-            updateActivity { noteTheirMessage(match, sent: Double(timestamp)) }
         default:
             return
+        }
+    }
+
+    /// A message the chat shows: not someone joining, or a request to check the chat's security.
+    private static func isShownMessage(_ content: TimelineItemContent) -> Bool {
+        guard case .msgLike(let message) = content else { return false }
+        switch message.kind {
+        case .message(let text):
+            if case .other = text.msgType { return false }
+            return true
+        case .unableToDecrypt:
+            return true
+        default:
+            return false
         }
     }
 
