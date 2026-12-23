@@ -242,9 +242,9 @@ extension Profile {
     var place: String { islandAddress.trimmingCharacters(in: .whitespacesAndNewlines) }
 }
 
-/// The "Married" status and second/third/fourth-wife options are built (the API accepts them,
-/// wife options for men only) but hidden in the app for now. Flip this to offer them.
-let showMultipleWivesOptions = false
+/// Offers the "Married" status and, to men, second/third/fourth wife, so nobody has to hide a
+/// marriage to use the app. Turn it off where that isn't wanted.
+let showMultipleWivesOptions = true
 
 let maritalOptions: [(String, String)] = [
     ("never_married", "Never married"),

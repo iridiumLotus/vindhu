@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { parseEmailProviders } from "./emailProviders.js";
 
 export interface Config {
   port: number;
@@ -58,6 +59,8 @@ export interface Config {
    * wordFilter.ts), for example in the local language.
    */
   blockedWords?: string[];
+  /** Mail domains new accounts may use; existing accounts always keep working. Null or unset = any. */
+  emailProviders?: string[] | null;
   /** Who may sign in to the moderation dashboard (/admin) with an emailed code. Empty = dashboard off. */
   adminEmails: string[];
   /**
@@ -131,6 +134,7 @@ export function loadConfig(): Config {
     testEmails: (process.env.TEST_EMAILS ?? "").split(",").map((e) => e.trim().toLowerCase()).filter(Boolean),
     adminEmails: (process.env.ADMIN_EMAILS ?? "").split(",").map((e) => e.trim().toLowerCase()).filter(Boolean),
     blockedWords: (process.env.BLOCKED_WORDS ?? "").split(",").map((w) => w.trim()).filter(Boolean),
+    emailProviders: parseEmailProviders(process.env.EMAIL_PROVIDERS),
     adminPublic: process.env.ADMIN_PUBLIC === "true",
     adminUrl: process.env.ADMIN_URL || null,
     dockerGateway: readDefaultGateway(),

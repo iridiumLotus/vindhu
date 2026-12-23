@@ -1,4 +1,5 @@
 import pg from "pg";
+import { inboxKey } from "./emailProviders.js";
 
 /** Minimal database surface so tests can run on PGlite and production on node-postgres. */
 export interface Db {
@@ -88,6 +89,10 @@ CREATE TABLE IF NOT EXISTS blocks (
 ALTER TABLE users ADD COLUMN IF NOT EXISTS email text UNIQUE;
 ALTER TABLE users DROP COLUMN IF EXISTS phone;
 DROP TABLE IF EXISTS otp_codes;
+-- The inbox behind the address (see inboxKey), so "a.b+c@gmail.com" can't be a second account. Not
+-- unique: accounts made before this may share one.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS email_key text;
+CREATE INDEX IF NOT EXISTS users_email_key ON users (email_key);
 
 CREATE TABLE IF NOT EXISTS email_codes (
   email       text PRIMARY KEY,
@@ -235,4 +240,7 @@ CREATE TABLE IF NOT EXISTS pair_cleanups (
 
 export async function migrate(db: Db): Promise<void> {
   await db.exec(SCHEMA);
+  for (const u of await db.query<{ id: string; email: string }>("SELECT id, email FROM users WHERE email IS NOT NULL AND email_key IS NULL")) {
+    await db.query("UPDATE users SET email_key = $2 WHERE id = $1", [u.id, inboxKey(u.email)]);
+  }
 }

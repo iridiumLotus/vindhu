@@ -10,6 +10,7 @@ import { matrixLocalpart, matrixUserId, oneTimePassword, roomProblem, userIdFrom
 import { LogMailer, normalizeEmail, type Mailer } from "./mail.js";
 import { deleteAccountPage, privacyPage, TERMS_VERSION, termsPage } from "./pages.js";
 import { signInEmail } from "./emails.js";
+import { acceptsProvider, inboxKey } from "./emailProviders.js";
 import { deleteExpiredSignUps, registerWaitlist } from "./waitlist.js";
 import { isPrivateAddress, notifyModerators, registerAdmin } from "./admin.js";
 import { cleanAbout, createWordFilter, englishLetters, STAND_INS } from "./wordFilter.js";
@@ -589,9 +590,11 @@ export async function buildApp(deps: AppDeps) {
       const { email: raw } = z.object({ email: z.string().max(320) }).parse(req.body);
       const email = normalizeEmail(raw);
       if (!email) return reply.code(400).send({ error: "invalid_email" });
+      // Codes and limits belong to the inbox, so other spellings of an address don't get their own.
+      const inbox = inboxKey(email);
       const isReview = config.reviewEmail !== null && config.reviewCode !== null && email === config.reviewEmail;
       const isTest = config.devOtp || config.testEmails.includes(email);
-      const ipAndEmail = `${rateLimitKey(req.ip)}|${email}`;
+      const ipAndEmail = `${rateLimitKey(req.ip)}|${inbox}`;
       let overCap = false;
       let deliver = true;
       // Housekeeping: expired codes and old counters aren't kept.
@@ -611,7 +614,7 @@ export async function buildApp(deps: AppDeps) {
              extract(epoch FROM now() - min(at) FILTER (WHERE email = $1 AND kind IN ('sent', 'suppressed', 'sent_over_cap')))::float AS oldest_sent_age,
              extract(epoch FROM now() - min(at) FILTER (WHERE email = $1 AND kind = 'failed'))::float AS oldest_fail_age
            FROM email_code_events WHERE at > now() - interval '1 hour'`,
-          [email, clockHour * 3600],
+          [inbox, clockHour * 3600],
         );
         // Our own mail limit for new sign-ups. Past it, every address gets the same answer (so the
         // answer never tells anyone whether an address has an account), but only people who
@@ -619,19 +622,19 @@ export async function buildApp(deps: AppDeps) {
         if (c.global >= OTP_SENDS_PER_HOUR_GLOBAL) {
           overCap = true;
           deliver =
-            (await db.query("SELECT 1 FROM users WHERE email = $1", [email])).length > 0 &&
+            (await db.query("SELECT 1 FROM users WHERE email = $1 OR email_key = $2", [email, inbox])).length > 0 &&
             // Not an exact number: with one, someone holding many accounts could fill it to the last
             // place and tell from their own inbox whether another address used that place.
             c.over_cap < memberSendCeiling(clockHour);
         }
-        if (c.fails >= OTP_FAILS_PER_HOUR) return refuse(reply, email, "too_many_attempts", 3600 - (c.oldest_fail_age ?? 0));
-        if (c.hour >= OTP_SENDS_PER_HOUR) return refuse(reply, email, "too_many_requests", 3600 - (c.oldest_sent_age ?? 0));
+        if (c.fails >= OTP_FAILS_PER_HOUR) return refuse(reply, inbox, "too_many_attempts", 3600 - (c.oldest_fail_age ?? 0));
+        if (c.hour >= OTP_SENDS_PER_HOUR) return refuse(reply, inbox, "too_many_requests", 3600 - (c.oldest_sent_age ?? 0));
         const ipWait = sendsByIp.wait(ipAndEmail);
         if (ipWait > 0) return refuseIp(reply, "too_many_requests", ipWait);
-        if (c.last_sent_age !== null && c.last_sent_age < 30) return refuse(reply, email, "too_many_requests", 30 - c.last_sent_age);
+        if (c.last_sent_age !== null && c.last_sent_age < 30) return refuse(reply, inbox, "too_many_requests", 30 - c.last_sent_age);
       }
       const code = isReview ? config.reviewCode! : String(randomInt(0, 1_000_000)).padStart(6, "0");
-      const codeHash = hashOtp(config.otpPepper, `email:${email}`, code);
+      const codeHash = hashOtp(config.otpPepper, `email:${inbox}`, code);
       // The 30-second wait, made atomic: two requests at once can't both get through the checks
       // above and send two codes.
       const issued = await db.query(
@@ -640,9 +643,9 @@ export async function buildApp(deps: AppDeps) {
          ON CONFLICT (email) DO UPDATE SET code_hash = EXCLUDED.code_hash, expires_at = EXCLUDED.expires_at, attempts = 0
          ${isTest ? "" : `WHERE email_codes.expires_at < now() + interval '${OTP_TTL_MINUTES * 60 - 30} seconds'`}
          RETURNING 1`,
-        [email, codeHash],
+        [inbox, codeHash],
       );
-      if (issued.length === 0) return refuse(reply, email, "too_many_requests", 30);
+      if (issued.length === 0) return refuse(reply, inbox, "too_many_requests", 30);
       // Recorded only once this request has won the upsert, so a request that lost the race (and
       // sent nothing) doesn't count against the address's hourly limit or the global mail limit.
       // Past the mail limit every request counts against its own address's limits (so the limits
@@ -654,7 +657,7 @@ export async function buildApp(deps: AppDeps) {
       if (!isTest) {
         [event] = await db.query<{ kind: string; at: string }>(
           "INSERT INTO email_code_events (email, kind) VALUES ($1, $2) RETURNING kind, at::text AS at",
-          [email, !overCap ? "sent" : deliver ? "sent_over_cap" : "suppressed"],
+          [inbox, !overCap ? "sent" : deliver ? "sent_over_cap" : "suppressed"],
         );
         sendsByIp.take(ipAndEmail);
       }
@@ -681,9 +684,9 @@ export async function buildApp(deps: AppDeps) {
         // newer code that a retry meanwhile sent.
         if (event) {
           sendsByIp.refund(ipAndEmail);
-          await db.query("DELETE FROM email_code_events WHERE email = $1 AND kind = $2 AND at = $3::timestamptz", [email, event.kind, event.at]);
+          await db.query("DELETE FROM email_code_events WHERE email = $1 AND kind = $2 AND at = $3::timestamptz", [inbox, event.kind, event.at]);
         }
-        await db.query("UPDATE email_codes SET expires_at = now() - interval '1 second' WHERE email = $1 AND code_hash = $2", [email, codeHash]);
+        await db.query("UPDATE email_codes SET expires_at = now() - interval '1 second' WHERE email = $1 AND code_hash = $2", [inbox, codeHash]);
         return reply.code(502).send({ error: "email_failed" });
       }
       return { sent: true };
@@ -697,15 +700,17 @@ export async function buildApp(deps: AppDeps) {
       const body = z.object({ email: z.string().max(320), code: z.string().regex(/^\d{6}$/) }).parse(req.body);
       const email = normalizeEmail(body.email);
       if (!email) return reply.code(400).send({ error: "invalid_email" });
+      // Codes and limits belong to the inbox, so other spellings of an address don't get their own.
+      const inbox = inboxKey(email);
       const isTest = config.devOtp || config.testEmails.includes(email);
-      const ipAndEmail = `${rateLimitKey(req.ip)}|${email}`;
+      const ipAndEmail = `${rateLimitKey(req.ip)}|${inbox}`;
       if (!isTest) {
         const [f] = await db.query<{ fails: number; oldest_fail_age: number | null }>(
           `SELECT count(*)::int AS fails, extract(epoch FROM now() - min(at))::float AS oldest_fail_age
            FROM email_code_events WHERE email = $1 AND kind = 'failed' AND at > now() - interval '1 hour'`,
-          [email],
+          [inbox],
         );
-        if (f.fails >= OTP_FAILS_PER_HOUR) return refuse(reply, email, "too_many_attempts", 3600 - (f.oldest_fail_age ?? 0));
+        if (f.fails >= OTP_FAILS_PER_HOUR) return refuse(reply, inbox, "too_many_attempts", 3600 - (f.oldest_fail_age ?? 0));
         // Counted before anything is awaited, so parallel guesses can't all slip in under the limit.
         // Given back below if it wasn't a wrong code.
         if (!failsByIp.take(ipAndEmail)) return refuseIp(reply, "too_many_attempts", failsByIp.wait(ipAndEmail));
@@ -715,34 +720,45 @@ export async function buildApp(deps: AppDeps) {
       const rows = await db.query<{ code_hash: string }>(
         `UPDATE email_codes SET attempts = attempts + 1
          WHERE email = $1 AND attempts < $2 AND expires_at > now() RETURNING code_hash`,
-        [email, OTP_MAX_ATTEMPTS],
+        [inbox, OTP_MAX_ATTEMPTS],
       );
-      const expected = hashOtp(config.otpPepper, `email:${email}`, body.code);
+      const expected = hashOtp(config.otpPepper, `email:${inbox}`, body.code);
       if (rows.length === 0) {
         // No usable code. Why is only said to someone who has the code that was sent, so the app can
         // offer a new one. For anyone else it's a wrong guess like any other: otherwise asking again
         // and again would show when somebody is signing in.
         const [state] = await db.query<{ code_hash: string; used_up: boolean; expired: boolean }>(
           "SELECT code_hash, attempts >= $2 AS used_up, expires_at <= now() AS expired FROM email_codes WHERE email = $1",
-          [email, OTP_MAX_ATTEMPTS],
+          [inbox, OTP_MAX_ATTEMPTS],
         );
         if (!state || !safeEqual(state.code_hash, expected)) return reply.code(401).send({ error: "invalid_code" });
         if (!isTest) failsByIp.refund(ipAndEmail);
         return reply.code(401).send({ error: state.expired ? "code_expired" : state.used_up ? "code_used_up" : "invalid_code" });
       }
       if (!safeEqual(rows[0].code_hash, expected)) {
-        if (!isTest) await db.query("INSERT INTO email_code_events (email, kind) VALUES ($1, 'failed')", [email]);
+        if (!isTest) await db.query("INSERT INTO email_code_events (email, kind) VALUES ($1, 'failed')", [inbox]);
         return reply.code(401).send({ error: "invalid_code" });
       }
       if (!isTest) failsByIp.refund(ipAndEmail);
       // Single use, even if two correct requests race.
-      const used = await db.query("DELETE FROM email_codes WHERE email = $1 AND code_hash = $2 RETURNING 1", [email, expected]);
+      const used = await db.query("DELETE FROM email_codes WHERE email = $1 AND code_hash = $2 RETURNING 1", [inbox, expected]);
       if (used.length === 0) return reply.code(401).send({ error: "invalid_code" });
-      const users = await db.query<{ id: string; banned: boolean }>(
-        `INSERT INTO users (email) VALUES ($1)
-         ON CONFLICT (email) DO UPDATE SET email = EXCLUDED.email RETURNING id, banned`,
-        [email],
+      let users = await db.query<{ id: string; banned: boolean }>(
+        "SELECT id, banned FROM users WHERE email = $1 OR email_key = $2 ORDER BY (email = $1) DESC, banned DESC, created_at LIMIT 1",
+        [email, inbox],
       );
+      if (users.length === 0) {
+        // Only now, to someone who has shown the inbox is theirs: saying it any earlier would tell
+        // anyone whether an address from another provider has an account.
+        if (!isTest && email !== config.reviewEmail && !acceptsProvider(email, config.emailProviders)) {
+          return reply.code(403).send({ error: "email_provider_not_accepted" });
+        }
+        users = await db.query<{ id: string; banned: boolean }>(
+          `INSERT INTO users (email, email_key) VALUES ($1, $2)
+           ON CONFLICT (email) DO UPDATE SET email = EXCLUDED.email RETURNING id, banned`,
+          [email, inbox],
+        );
+      }
       const user = users[0];
       if (user.banned) return reply.code(403).send({ error: "banned" });
       const token = app.jwt.sign({ sub: user.id });

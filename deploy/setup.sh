@@ -23,6 +23,8 @@ MAIL_FROM=
 # SITE_URL=https://$DOMAIN
 # Cloudflare Turnstile secret key: protects the website's waitlist form from bots.
 # TURNSTILE_SECRET=
+# Mail domains new accounts may use, comma-separated (empty = the big providers, any = every address).
+# EMAIL_PROVIDERS=
 # Comma-separated moderator emails for the dashboard at https://api.$DOMAIN/admin (empty = no dashboard).
 # ADMIN_EMAILS=
 # true opens the dashboard to the internet (by default it only answers the server's own network).

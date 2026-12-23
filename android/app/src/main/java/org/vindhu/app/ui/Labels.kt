@@ -52,10 +52,10 @@ fun islandAddress(atoll: String, island: String): String = when {
 }
 
 /**
- * The "Married" status and second/third/fourth-wife options are built (the API accepts them,
- * wife options for men only) but hidden in the app for now. Flip this to offer them.
+ * Offers the "Married" status and, to men, second/third/fourth wife, so nobody has to hide a
+ * marriage to use the app. Turn it off where that isn't wanted.
  */
-const val SHOW_MULTIPLE_WIVES_OPTIONS = false
+const val SHOW_MULTIPLE_WIVES_OPTIONS = true
 
 val MaritalOptions = listOf(
     "never_married" to "Never married",
