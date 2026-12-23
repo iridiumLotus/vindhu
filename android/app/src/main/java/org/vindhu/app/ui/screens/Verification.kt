@@ -96,7 +96,7 @@ fun VerificationOverlay(chat: ChatService) {
                     when (s) {
                         is Requesting -> Waiting(
                             "Waiting for ${s.name}",
-                            "Ask ${s.name} to open Vindhu and accept. Do this on a call or in person, so you can compare what you both see. $NOT_WHO",
+                            "Ask ${s.name} to open Vindhu and accept. If nothing shows there, cancel and ask again. Do this on a call or in person, so you can compare what you both see. $NOT_WHO",
                             note = SKIP_LINE,
                         ) { scope.launch { chat.cancelVerification() } }
                         is Incoming -> {
@@ -115,7 +115,7 @@ fun VerificationOverlay(chat: ChatService) {
                             Spacer(Modifier.height(10.dp))
                             ActionButton("Not now", { scope.launch { chat.cancelVerification() } }, Modifier.fillMaxWidth())
                         }
-                        is Starting -> Waiting("Connecting securely…", "Setting up the comparison with ${s.name}.") {
+                        is Starting -> Waiting("Connecting securely…", "Setting up the comparison with ${s.name}. This can take a minute: keep Vindhu open on both phones.") {
                             scope.launch { chat.cancelVerification() }
                         }
                         is Compare -> {

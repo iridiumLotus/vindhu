@@ -40,7 +40,7 @@ struct VerificationOverlay: View {
                 EmptyView()
             case .requesting(let name):
                 waiting("Waiting for \(name)",
-                        "Ask \(name) to open Vindhu and accept. Do this on a call or in person, so you can compare what you both see. \(notWho)",
+                        "Ask \(name) to open Vindhu and accept. If nothing shows there, cancel and ask again. Do this on a call or in person, so you can compare what you both see. \(notWho)",
                         note: Self.skipLine, chat: chat)
             case .incoming(_, let name, _, let ownDevice):
                 if ownDevice {
@@ -56,7 +56,7 @@ struct VerificationOverlay: View {
                 prominent("Start") { await chat.acceptVerification() }
                 plain("Not now") { await chat.cancelVerification() }
             case .starting(let name):
-                waiting("Connecting securely…", "Setting up the comparison with \(name).", chat: chat)
+                waiting("Connecting securely…", "Setting up the comparison with \(name). This can take a minute: keep Vindhu open on both phones.", chat: chat)
             case .compare(let name, let emoji):
                 header("checkmark.shield", "Compare with \(name)")
                 bodyText("Does \(name)'s phone show exactly these emoji, in this order?")
