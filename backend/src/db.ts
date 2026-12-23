@@ -236,6 +236,14 @@ CREATE TABLE IF NOT EXISTS pair_cleanups (
   next_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (user_a, user_b)
 );
+
+-- People someone doesn't want to see in Discover for a while ("Not for me", or an interest they declined).
+CREATE TABLE IF NOT EXISTS hides (
+  user_id     uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  target_id   uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (user_id, target_id)
+);
 `;
 
 export async function migrate(db: Db): Promise<void> {

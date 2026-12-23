@@ -83,7 +83,7 @@ export function privacyPage(contactEmail: string, siteUrl?: string): string {
 <tr><td>Your email address</td><td>To sign you in with a one-time code. We also keep it in a simple form (without dots or +tags where the provider ignores them), so one inbox has one account. It is never shown to other users.</td></tr>
 <tr><td>Which version of our <a href="/terms">terms of use</a> you agreed to, and when</td><td>To know that you agreed, and to ask again if they change.</td></tr>
 <tr><td>Your profile: name, gender, date of birth (shown as age), marital status, what you are looking for, and, if you add them, atoll and island, job, education, height, the "about you" text, lifestyle answers (such as smoking or wanting children) and interests</td><td>To show your profile to possible matches and to filter who you see. Your exact birth date is never shown to others. You can hide your name: others then see "Anonymous" until you both choose to share names in a chat.</td></tr>
-<tr><td>Interests, favourites, matches and blocks, with timestamps</td><td>To run matching, and so blocked people can't contact you.</td></tr>
+<tr><td>Interests, favourites, matches, blocks and people you chose not to see, with timestamps</td><td>To run matching, and so blocked people can't contact you.</td></tr>
 <tr><td>Chat metadata: that a chat exists between two matches, when encrypted messages are sent, and the size of encrypted photo files</td><td>Needed to deliver messages and photos. We can't see what they say or show.</td></tr>
 <tr><td>Your email address, if you ask on our website to hear when the app opens</td><td>To send one email to confirm it is yours and one email when the app opens on the platform you picked. It is deleted after that email, when you remove yourself (every email has a link), or after 7 days if you never confirm.</td></tr>
 <tr><td>Reports you send, including any messages you choose to attach</td><td>To keep people safe. Messages are only included if you pick them. Photos are never attached: we only see that a photo was sent.</td></tr>
@@ -168,7 +168,7 @@ export function termsPage(contactEmail: string, siteUrl?: string): string {
 </ul>
 
 <h2>Reporting and blocking</h2>
-<p>You can report or block anyone from their profile or from a chat. Someone you block can't contact you again. Chats are end-to-end encrypted, so we can't read them: we only see the messages you choose to attach to a report.</p>
+<p>You can report or block anyone from their profile or from a chat. Someone you've blocked can't contact you. Chats are end-to-end encrypted, so we can't read them: we only see the messages you choose to attach to a report.</p>
 
 <h2>If someone breaks these rules</h2>
 <p>We look at reports and can remove content or accounts, without warning if it's serious. We may tell the police or other authorities when someone is in danger or the law requires it. If you think we got it wrong, email us.</p>

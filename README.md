@@ -22,10 +22,10 @@ A free, open-source marriage app with end-to-end encrypted chat, for Android and
 2. **Create a profile.** Required: name, gender, birth date and marital status. Optional: atoll and island, job, education, height, what you're looking for (marriage, not sure yet, friendship) and an "about you". After sign-up, Edit profile offers more optional answers (smoking, children, moving islands, who you live with, exercise, early bird or night owl, personality) and up to five interests. There is no completion meter.
 3. **Discover** people of the opposite gender, **send an interest**, or save them as a favourite.
 4. When an interest is accepted, or both people send one, it's a **match**.
-5. The first person to open the chat creates an **encrypted Matrix room** and invites the other. A Synapse module ([`synapse/modules/vindhu_match_gate.py`](synapse/modules/vindhu_match_gate.py)) only allows invites between matched, unblocked people, one room per match, and refuses joins without an invite or any change that would open a room up. Unmatching or blocking deletes the room.
+5. Once there's a match, each phone sets up its chat keys by itself while the app is open. The first person to open the chat creates an **encrypted Matrix room** and invites the other. A Synapse module ([`synapse/modules/vindhu_match_gate.py`](synapse/modules/vindhu_match_gate.py)) only allows invites between matched, unblocked people, one room per match, and refuses joins without an invite or any change that would open a room up. Unmatching or blocking deletes the room.
 6. **Hidden names:** someone who hides their name shows as "Anonymous". In a chat, either person can tap *Share my name*. A hidden name appears once the other person has shared theirs too, or never hid it.
 7. **Photos** go in the chat like messages: resized and re-encoded on the phone first (so no location or camera data is left), then encrypted by the Matrix SDK before upload. The server stores only the encrypted file. Photos are decrypted on the phone for viewing, and the app has no save or share button.
-8. **Verify** a match by comparing 7 emoji on a call or in person, and **back up** your chats with a recovery key so a new phone gets your history.
+8. **Check a chat's security** by comparing 7 emoji on a call or in person (it shows nobody is listening in, not who someone is), and **back up** your chats with a recovery key so a new phone gets your history.
 
 What the server can and can't see is in [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md).
 

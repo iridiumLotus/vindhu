@@ -792,3 +792,64 @@ describe("the old chat admin account", () => {
     }
   });
 });
+
+describe("not for me, declined and unblocked", () => {
+  const discover = async (t: string) => ((await call("GET", "/v1/discover?limit=50", t)).body.profiles as { id: string }[]).map((p) => p.id);
+
+  it("leaves hidden and declined people out of Discover for 90 days", async () => {
+    const a = await person("Zeena", "female");
+    const b = await person("Yoosuf", "male");
+    const c = await person("Waheed", "male");
+    expect(await discover(a.token)).toEqual(expect.arrayContaining([b.id, c.id]));
+    expect((await call("POST", `/v1/hides/${b.id}`, a.token)).body).toEqual({ hidden: true });
+    await call("POST", `/v1/interests/${a.id}`, c.token);
+    expect((await call("POST", `/v1/interests/${c.id}/decline`, a.token)).status).toBe(200);
+    const now = await discover(a.token);
+    expect(now).not.toContain(b.id);
+    expect(now).not.toContain(c.id);
+    // They aren't told, and still see her.
+    expect(await discover(b.token)).toContain(a.id);
+    expect((await call("DELETE", `/v1/hides/${b.id}`, a.token)).body).toEqual({ hidden: false });
+    expect(await discover(a.token)).toContain(b.id);
+    await db.query("UPDATE hides SET created_at = now() - interval '91 days' WHERE user_id = $1", [a.id]);
+    expect(await discover(a.token)).toContain(c.id);
+  });
+
+  it("answers the same for an account that doesn't exist, and refuses hiding yourself", async () => {
+    const a = await person("Vaheeda", "female");
+    expect((await call("POST", "/v1/hides/00000000-0000-4000-8000-000000000000", a.token)).body).toEqual({ hidden: true });
+    expect((await call("POST", `/v1/hides/${a.id}`, a.token)).status).toBe(400);
+    expect((await call("POST", `/v1/hides/${a.id}`)).status).toBe(401);
+  });
+
+  it("lists only my own blocks and lets me take them back", async () => {
+    const a = await person("Ulfa", "female");
+    const b = await person("Thoha", "male", true);
+    await match(a, b);
+    await call("POST", `/v1/blocks/${b.id}`, a.token);
+    const mine = (await call("GET", "/v1/blocks", a.token)).body.profiles;
+    expect(mine.map((p: { id: string }) => p.id)).toEqual([b.id]);
+    expect(mine[0].displayName).toBe("Anonymous");
+    expect(mine[0].birthDate).toBeUndefined();
+    // The blocked person can't see the block or lift it.
+    expect((await call("GET", "/v1/blocks", b.token)).body.profiles).toEqual([]);
+    await call("DELETE", `/v1/blocks/${a.id}`, b.token);
+    expect(await discover(b.token)).not.toContain(a.id);
+    expect((await call("DELETE", `/v1/blocks/${b.id}`, a.token)).body).toEqual({ blocked: false });
+    expect(await discover(a.token)).toContain(b.id);
+    expect(await discover(b.token)).toContain(a.id);
+    // The match is gone for good.
+    expect((await call("GET", "/v1/matches", a.token)).body.matches).toEqual([]);
+  });
+
+  it("doesn't let someone who was declined ask again by blocking and unblocking", async () => {
+    const a = await person("Saeeda", "female");
+    const b = await person("Rasheed", "male");
+    await call("POST", `/v1/interests/${a.id}`, b.token);
+    await call("POST", `/v1/interests/${b.id}/decline`, a.token);
+    await call("POST", `/v1/blocks/${a.id}`, b.token);
+    await call("DELETE", `/v1/blocks/${a.id}`, b.token);
+    expect((await call("POST", `/v1/interests/${a.id}`, b.token)).status).toBe(200);
+    expect((await call("GET", "/v1/interests?box=received", a.token)).body.interests).toEqual([]);
+  });
+});

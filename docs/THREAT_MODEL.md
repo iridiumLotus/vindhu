@@ -14,7 +14,7 @@ Every room is created encrypted, and Synapse also enforces `encryption_enabled_b
 |---|---|
 | Email address | Sign-in. Also kept in a simple form (without the dots or +tags its provider ignores), so one inbox has one account. New accounts need an address from a big mail provider, which keeps throwaway addresses out but not someone with several real ones. Never shown to other users. |
 | Profile (name, age, atoll, island, job, education, height, marital status, about, optional lifestyle answers and interests) | The server shows it to possible matches and filters on it. |
-| Interests, favourites, matches, blocks, with timestamps | It has to, to run matching. |
+| Interests, favourites, matches, blocks and people someone chose not to see, with timestamps | It has to, to run matching. |
 | That two people have a chat room, and when messages are sent and how big they are | Matrix metadata. |
 | Report evidence | Only the messages a reporter chooses to share. Their own app decrypts them. |
 
@@ -29,6 +29,8 @@ Every room is created encrypted, and Synapse also enforces `encryption_enabled_b
 1. When chat is first set up, the API creates the Matrix account with a **random, single-use password** and hands it to the app once. The API keeps no copy; Synapse stores only its hash.
 2. The app logs in, then immediately **replaces that password with a new random one that only the phone knows**, and tells the API the account is claimed. From then on the API refuses to issue chat credentials (`409 chat_already_set_up`). If a setup never finishes, only the sign-in that started it can try again.
 3. **Moving to a new phone** is the one way back in. It needs a fresh sign-in (an emailed code) from the last 10 minutes, and it resets the password and **signs out every existing chat device**. Whenever a sign-in sets up or moves chat, sign-ins from before it stop working, so a lost phone can no longer open the account. The new phone then claims the account again.
+
+Chat is set up the first time the app is open and the user has a match, not only when they open a chat, so the other person can already write to them. This never moves chat from another phone: only *Move here* does that. While the app is open it also joins chats a match has started, after the same checks as opening them, and notes which have something new. Which messages have been seen is kept only on the phone, encrypted; the server gets no read receipts.
 
 ## Chat backup
 
@@ -54,7 +56,7 @@ So a forced reset either gets nothing, or makes the victim's matches see a secur
 
 ## Known weaknesses (MVP)
 
-1. **Trust on first use, unless you verify.** The first time two people chat, their apps accept each other's identity without a check. An attacker who controls the server *before* the first message could slip in their own identity. **Emoji verification closes this:** from the chat menu, *Verify [name]* shows both people the same 7 emoji (Matrix SAS, the same idea as Telegram's key emoji). If they compare them on a call or in person and they match, nobody is in the middle, and the chat shows **Verified**. If someone taps *They don't match*, the app warns them not to share anything sensitive and to report it. Verification is optional; the app encourages it before people meet. QR-code verification for in-person meetings is a possible later addition.
+1. **Trust on first use, unless you verify.** The first time two people chat, their apps accept each other's identity without a check. An attacker who controls the server *before* the first message could slip in their own identity. **Emoji verification closes this:** from the chat menu, *Check chat security* shows both people the same 7 emoji (Matrix SAS, the same idea as Telegram's key emoji). If they compare them on a call or in person and they match, nobody is in the middle, and the chat shows **Chat checked**. That says nothing about who the person is, and the app says so. If someone taps *They don't match*, the app warns them not to share anything sensitive and to report it. Verification is optional; the app encourages it before people meet. QR-code verification for in-person meetings is a possible later addition.
 2. **The recovery key is only as safe as where it's kept.** If someone gets a user's recovery key (for example through their Google or Apple account) and the server's copy of their backup, they can read that user's backed-up chats.
 3. **Metadata.** The server knows who matched with whom and when chats are active. Hiding that would need a very different design. Two more things any signed-in account can do through the chat server, because Synapse has no hook to restrict them:
    - **Look up another account's chat devices.** This shows whether someone has set up chat and when they reinstall or move phones. Device names say only "Vindhu".
@@ -66,7 +68,7 @@ So a forced reset either gets nothing, or makes the victim's matches see a secur
 ## Server-side guarantees
 
 - People who haven't matched can't invite each other into a room. The Synapse match gate asks the API and **fails closed** if the API is down.
-- Blocking removes the match and stops new invites in either direction.
+- Blocking removes the match and stops new invites in either direction. Unblocking doesn't bring the match or its chat back, and an interest that was declined stays declined.
 - Federation is off. The homeserver only talks to its own users.
 - Deleting an account erases the profile, interests, matches and blocks, and deactivates the Matrix account with `erase: true`.
 

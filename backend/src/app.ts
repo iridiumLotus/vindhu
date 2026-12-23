@@ -960,6 +960,8 @@ export async function buildApp(deps: AppDeps) {
          AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.blocker = $1 AND b.blocked = p.user_id) OR (b.blocker = p.user_id AND b.blocked = $1))
          AND NOT EXISTS (SELECT 1 FROM interests i WHERE (i.from_user = $1 AND i.to_user = p.user_id) OR (i.from_user = p.user_id AND i.to_user = $1 AND i.status = 'pending'))
          AND NOT EXISTS (SELECT 1 FROM matches m WHERE (m.user_a = $1 AND m.user_b = p.user_id) OR (m.user_b = $1 AND m.user_a = p.user_id))
+         -- "Not for me" and declined people stay away for a while, not forever.
+         AND NOT EXISTS (SELECT 1 FROM hides h WHERE h.user_id = $1 AND h.target_id = p.user_id AND h.created_at > now() - interval '90 days')
          AND date_part('year', age(p.birth_date)) BETWEEN $3 AND $4
          AND ($5::text IS NULL OR p.atoll = $5)
          AND ($11::text[] IS NULL OR p.marital_status = ANY($11))
@@ -1006,6 +1008,8 @@ export async function buildApp(deps: AppDeps) {
     }
     // The store review account only reaches our own test accounts once REVIEW_CONTACTS is set.
     if (!(await reviewerMayReach(req.uid, target)) || !(await reviewerMayReach(target, req.uid))) return { status: "sent" };
+    // Changed their mind about someone they hid or declined.
+    await db.query("DELETE FROM hides WHERE user_id = $1 AND target_id = $2", [req.uid, target]);
     const reverse = await db.query(
       "SELECT 1 FROM interests WHERE from_user = $1 AND to_user = $2 AND status = 'pending'",
       [target, req.uid],
@@ -1073,7 +1077,33 @@ export async function buildApp(deps: AppDeps) {
       [from, req.uid],
     );
     if (rows.length === 0) return reply.code(404).send({ error: "not_found" });
+    await hide(req.uid, from);
     return { status: "declined" };
+  });
+
+  // ---- Not for me -------------------------------------------------------------
+
+  /** Leaves [target] out of [uid]'s Discover for a while. Hiding again starts the time over. */
+  async function hide(uid: string, target: string) {
+    await db.query(
+      `INSERT INTO hides (user_id, target_id) SELECT $1, $2 WHERE EXISTS (SELECT 1 FROM users WHERE id = $2)
+       ON CONFLICT (user_id, target_id) DO UPDATE SET created_at = now()`,
+      [uid, target],
+    );
+  }
+
+  // The answer is the same whether or not the account exists.
+  app.post("/v1/hides/:id", { preHandler: authenticate, config: { rateLimit: { max: 300, timeWindow: "1 hour", keyGenerator: perAccount } } }, async (req, reply) => {
+    const target = uuid.parse((req.params as { id: string }).id);
+    if (target === req.uid) return reply.code(400).send({ error: "self" });
+    await hide(req.uid, target);
+    return { hidden: true };
+  });
+
+  app.delete("/v1/hides/:id", { preHandler: authenticate }, async (req) => {
+    const target = uuid.parse((req.params as { id: string }).id);
+    await db.query("DELETE FROM hides WHERE user_id = $1 AND target_id = $2", [req.uid, target]);
+    return { hidden: false };
   });
 
   // ---- Favorites ------------------------------------------------------------
@@ -1221,8 +1251,10 @@ export async function buildApp(deps: AppDeps) {
       "DELETE FROM matches WHERE (user_a = $1 AND user_b = $2) OR (user_a = $2 AND user_b = $1) RETURNING room_id",
       [req.uid, target],
     );
+    // A declined interest stays on record: otherwise blocking and unblocking someone who said no
+    // would let the blocker ask them again.
     await db.query(
-      "DELETE FROM interests WHERE (from_user = $1 AND to_user = $2) OR (from_user = $2 AND to_user = $1)",
+      "DELETE FROM interests WHERE ((from_user = $1 AND to_user = $2) OR (from_user = $2 AND to_user = $1)) AND status <> 'declined'",
       [req.uid, target],
     );
     await db.query(
@@ -1232,6 +1264,26 @@ export async function buildApp(deps: AppDeps) {
     // The blocked person must not be able to keep messaging from the old chat (or any other room).
     await endSharedRooms(req.uid, target, ended[0]?.room_id ?? null);
     return { blocked: true };
+  });
+
+  /** People I've blocked, so I can change my mind. Nobody can see who blocked them. */
+  app.get("/v1/blocks", { preHandler: authenticate }, async (req) => {
+    const rows = await db.query<ProfileRow>(
+      `SELECT ${PROFILE_COLS} FROM blocks b JOIN profiles p ON p.user_id = b.blocked
+         JOIN users u ON u.id = p.user_id
+       WHERE b.blocker = $1 AND NOT u.banned
+         AND ($2::text[] IS NULL OR u.email = ANY($2::text[]))
+       ORDER BY b.created_at DESC`,
+      [req.uid, await reviewerLimit(req.uid)],
+    );
+    return { profiles: rows.map((r) => publicProfile(r)) };
+  });
+
+  /** Takes back my own block. The match and its chat don't come back. */
+  app.delete("/v1/blocks/:id", { preHandler: authenticate }, async (req) => {
+    const target = uuid.parse((req.params as { id: string }).id);
+    await db.query("DELETE FROM blocks WHERE blocker = $1 AND blocked = $2", [req.uid, target]);
+    return { blocked: false };
   });
 
   app.post("/v1/reports", { preHandler: authenticate, config: { rateLimit: { max: 10, timeWindow: "1 hour", keyGenerator: perAccount } } }, async (req, reply) => {
