@@ -1006,7 +1006,7 @@ class MatrixChatService(
         return (present + gone - setOf(room.ownUserId(), match.matrixUserId)).isNotEmpty()
     }
 
-    /** Who is in the room (or invited), and who left it. */
+    /** Who is in the room (or invited), and everyone else it lists: who left, was banned or only knocked. */
     private suspend fun membersOf(room: Room, fromServer: Boolean): Pair<Set<String>, Set<String>> {
         val present = mutableSetOf<String>()
         val gone = mutableSetOf<String>()
@@ -1017,8 +1017,7 @@ class MatrixChatService(
                 chunk.forEach {
                     when (it.membership) {
                         is MembershipState.Join, is MembershipState.Invite -> present += it.userId
-                        is MembershipState.Leave, is MembershipState.Ban -> gone += it.userId
-                        else -> Unit
+                        else -> gone += it.userId
                     }
                 }
             }
@@ -1248,6 +1247,8 @@ class MatrixChatService(
     suspend fun forgetOtherAccount(matrixUserId: String) {
         // "Chats are on another phone" was learned for one account only.
         if (signedInMatrixUser != matrixUserId) {
+            // A chat setup the last account started may still be running: once it's done, what it saved shows below.
+            lock.withLock { }
             chatsElsewhere = false
             rateLimitedUntil = 0L
             signedInMatrixUser = matrixUserId

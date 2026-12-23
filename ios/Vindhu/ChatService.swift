@@ -1082,7 +1082,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         return !present.union(gone).isSubset(of: [room.ownUserId(), match.matrixUserId])
     }
 
-    /// Who is in the room (or invited), and who left it.
+    /// Who is in the room (or invited), and everyone else it lists: who left, was banned or only knocked.
     private func membersOf(_ room: Room, fromServer: Bool) async throws -> (present: Set<String>, gone: Set<String>) {
         var present: Set<String> = []
         var gone: Set<String> = []
@@ -1097,10 +1097,8 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
                 switch member.membership {
                 case .join, .invite:
                     present.insert(member.userId)
-                case .leave, .ban:
-                    gone.insert(member.userId)
                 default:
-                    break
+                    gone.insert(member.userId)
                 }
             }
         }
@@ -1371,6 +1369,8 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
     func forgetOtherAccount(matrixUserId: String) async {
         // "Chats are on another phone" was learned for one account only.
         if signedInMatrixUser != matrixUserId {
+            // A chat setup the last account started may still be running: once it's done, what it saved shows below.
+            if let pending = clientLock.withLockUnchecked({ clientTask }) { _ = try? await pending.value }
             chatsElsewhere = false
             rateLimitedUntil = .distantPast
             signedInMatrixUser = matrixUserId
