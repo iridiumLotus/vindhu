@@ -4,7 +4,7 @@ import { buildApp } from "../src/app.js";
 import type { Config } from "../src/config.js";
 import { migrate, type Db } from "../src/db.js";
 import type { MatrixAdmin } from "../src/matrix.js";
-import { CONFIRMS_PER_HOUR_GLOBAL, notifyWaitlist, waitlistCounts, waitlistToken, waitlistUrl } from "../src/waitlist.js";
+import { CONFIRMS_PER_HOUR_GLOBAL, deleteExpiredSignUps, notifyWaitlist, waitlistCounts, waitlistToken, waitlistUrl } from "../src/waitlist.js";
 import { waitlistConfirmEmail, waitlistLaunchEmail } from "../src/waitlistEmails.js";
 
 const config: Config = {
@@ -71,6 +71,7 @@ beforeEach(async () => {
   sent.length = 0;
   failNext = false;
   await db.query("DELETE FROM waitlist");
+  await db.query("DELETE FROM waitlist_uses");
 });
 
 /** What a browser sends when the website's form posts. */
@@ -313,13 +314,42 @@ describe("waitlist sign-up", () => {
   });
 
   it("caps confirmation emails per hour for everyone together", async () => {
-    await db.query(
-      `INSERT INTO waitlist (email, android, confirm_sent_at)
-       SELECT 'bulk' || g || '@example.com', true, now() FROM generate_series(1, ${CONFIRMS_PER_HOUR_GLOBAL}) g`,
-    );
+    await db.query(`INSERT INTO waitlist_uses (at) SELECT now() FROM generate_series(1, ${CONFIRMS_PER_HOUR_GLOBAL}) g`);
     const res = await signUpForm("email=late%40example.com&android=on", true);
     expect(res.json()).toEqual({ ok: true });
     expect(sent).toHaveLength(0);
+    await db.query("UPDATE waitlist_uses SET at = now() - interval '61 minutes'");
+    await signUpForm("email=later%40example.com&android=on", true);
+    expect(sent.map((m) => m.to)).toEqual(["later@example.com"]);
+  });
+
+  it("doesn't show through the hourly limit whether someone else is on the list", async () => {
+    // With one place left, an address already on the list must use it up just like a new one.
+    for (const listed of [true, false]) {
+      await db.query("DELETE FROM waitlist");
+      await db.query("DELETE FROM waitlist_uses");
+      sent.length = 0;
+      if (listed) await db.query("INSERT INTO waitlist (email, android, confirmed_at) VALUES ('private@example.com', true, now())");
+      await signUpForm("email=mine%40example.com&android=on", true);
+      const [own] = await db.query<{ id: string }>("SELECT id FROM waitlist WHERE email = 'mine@example.com'");
+      await db.query(`INSERT INTO waitlist_uses (at) SELECT now() FROM generate_series(1, ${CONFIRMS_PER_HOUR_GLOBAL - 2}) g`);
+      await signUpForm("email=private%40example.com&android=on", true);
+      // Removing one's own sign-up doesn't give a place back either.
+      const url = waitlistUrl(config, "unsubscribe", own.id).replace(config.siteUrl, "");
+      expect((await app.inject({ method: "POST", url })).statusCode).toBe(200);
+      await signUpForm("email=probe%40example.com&android=on", true);
+      expect(sent.map((m) => m.to), `listed: ${listed}`).not.toContain("probe@example.com");
+    }
+  });
+
+  it("deletes sign-ups nobody confirmed after 7 days without waiting for another one", async () => {
+    await db.query(`INSERT INTO waitlist (email, android, created_at, confirmed_at) VALUES
+      ('old@example.com', true, now() - interval '8 days', NULL),
+      ('new@example.com', true, now() - interval '6 days', NULL),
+      ('kept@example.com', true, now() - interval '8 days', now())`);
+    await deleteExpiredSignUps(db);
+    const left = await db.query<{ email: string }>("SELECT email FROM waitlist ORDER BY email");
+    expect(left.map((r) => r.email)).toEqual(["kept@example.com", "new@example.com"]);
   });
 
   it("answers the same for new, already emailed and confirmed addresses", async () => {

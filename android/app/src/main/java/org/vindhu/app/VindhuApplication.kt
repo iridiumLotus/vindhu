@@ -61,6 +61,10 @@ class AppContainer(context: Context) {
     suspend fun wipe() {
         PhotoMemory.clear()
         if (!demo) {
+            // The keys go first: without them the chat files can't be opened, even if the app is
+            // closed while the rest waits for a connection. Again at the end for anything a chat
+            // setup under way saved in between.
+            store.clear()
             matrixChat.signOut()
             store.clear()
         }

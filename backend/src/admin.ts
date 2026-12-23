@@ -3,7 +3,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import type { Config } from "./config.js";
 import type { Db } from "./db.js";
-import { rateLimitKey } from "./app.js";
+import { rateLimitKey, windowLimiter } from "./app.js";
 import { normalizeEmail, type Mailer } from "./mail.js";
 import { matrixUserId, userIdFromMxid, type MatrixAdmin } from "./matrix.js";
 import { escapeHtml as esc } from "./pages.js";
@@ -22,6 +22,8 @@ const COOKIE = "vindhu_admin";
 const SESSION_HOURS = 12;
 const CODE_TTL_MINUTES = 5;
 const ADMIN_CODES_PER_HOUR = 5;
+/** Of those, how many one outside address can use up, so it can't keep a moderator out by itself. */
+const ADMIN_CODES_PER_HOUR_PER_IP = 2;
 
 function sameText(a: string, b: string): boolean {
   const ab = Buffer.from(a);
@@ -204,8 +206,19 @@ const REPORT_SELECT = `
   LEFT JOIN users ru ON ru.id = r.reporter LEFT JOIN profiles rp ON rp.user_id = r.reporter
   LEFT JOIN users tu ON tu.id = r.reported LEFT JOIN profiles tp ON tp.user_id = r.reported`;
 
-export function registerAdmin(app: FastifyInstance, deps: { db: Db; config: Config; mailer: Mailer; matrix: MatrixAdmin }) {
-  const { db, config, mailer, matrix } = deps;
+export function registerAdmin(
+  app: FastifyInstance,
+  deps: {
+    db: Db;
+    config: Config;
+    mailer: Mailer;
+    matrix: MatrixAdmin;
+    /** Runs one account's chat account changes one after another. */
+    inTurn: <T>(uid: string, work: () => Promise<T>) => Promise<T>;
+  },
+) {
+  const { db, config, mailer, matrix, inTurn } = deps;
+  const codesByIp = windowLimiter(ADMIN_CODES_PER_HOUR_PER_IP, 60 * 60_000);
   const admins = config.adminEmails;
   const secret = config.jwtSecret;
 
@@ -357,11 +370,15 @@ export function registerAdmin(app: FastifyInstance, deps: { db: Db; config: Conf
       const code = randomBytes(16).toString("hex"); // must match ADMIN_CODE
       // At most one new code per address per minute (an upsert that skips rows issued less than a
       // minute ago) and ADMIN_CODES_PER_HOUR an hour, so the form can't flood a moderator's inbox.
+      // The server's own network has its own count, so nobody outside can use it up.
+      const counted = local(req) ? `admin:local:${email}` : `admin:${email}`;
+      const ipAndEmail = `${rateLimitKey(req.ip)} ${email}`;
       const [h] = await db.query<{ n: number }>(
         "SELECT count(*)::int AS n FROM email_code_events WHERE email = $1 AND kind = 'sent' AND at > now() - interval '1 hour'",
-        [`admin:${email}`],
+        [counted],
       );
-      const issued = h.n >= ADMIN_CODES_PER_HOUR ? [] : await db.query(
+      const allowed = h.n < ADMIN_CODES_PER_HOUR && (local(req) || codesByIp.wait(ipAndEmail) === 0);
+      const issued = !allowed ? [] : await db.query(
         `INSERT INTO email_codes (email, code_hash, expires_at, attempts)
          VALUES ($1, $2, now() + interval '${CODE_TTL_MINUTES} minutes', 0)
          ON CONFLICT (email) DO UPDATE SET code_hash = EXCLUDED.code_hash, expires_at = EXCLUDED.expires_at, attempts = 0
@@ -370,7 +387,8 @@ export function registerAdmin(app: FastifyInstance, deps: { db: Db; config: Conf
         [`admin:${email}`, hashCode(config.otpPepper, email, code)],
       );
       if (issued.length === 1) {
-        await db.query("INSERT INTO email_code_events (email, kind) VALUES ($1, 'sent')", [`admin:${email}`]);
+        if (!local(req)) codesByIp.take(ipAndEmail);
+        await db.query("INSERT INTO email_code_events (email, kind) VALUES ($1, 'sent')", [counted]);
         const m = adminCodeEmail(code);
         // Sent in the background: waiting for the mail server only for moderator addresses would let
         // anyone tell from the response time which addresses are moderators.
@@ -518,7 +536,9 @@ ${evidenceHtml(r)}${closed}${actions}
 
   // ---- People ---------------------------------------------------------------
 
-  async function setBanned(id: string, banned: boolean): Promise<string | null> {
+  // In turn with chat setup: one under way would otherwise make an unlocked chat account after this.
+  const setBanned = (id: string, banned: boolean) => inTurn(id, () => changeBan(id, banned));
+  async function changeBan(id: string, banned: boolean): Promise<string | null> {
     const rows = await db.query(
       `UPDATE users SET banned = $2, banned_at = CASE WHEN $2 THEN now() ELSE NULL END WHERE id = $1 RETURNING 1`,
       [id, banned],

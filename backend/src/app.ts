@@ -10,7 +10,7 @@ import { matrixLocalpart, matrixUserId, oneTimePassword, roomProblem, userIdFrom
 import { LogMailer, normalizeEmail, type Mailer } from "./mail.js";
 import { deleteAccountPage, privacyPage, TERMS_VERSION, termsPage } from "./pages.js";
 import { signInEmail } from "./emails.js";
-import { registerWaitlist } from "./waitlist.js";
+import { deleteExpiredSignUps, registerWaitlist } from "./waitlist.js";
 import { notifyModerators, registerAdmin } from "./admin.js";
 import { cleanAbout, createWordFilter, englishLetters, STAND_INS } from "./wordFilter.js";
 
@@ -506,6 +506,8 @@ export async function buildApp(deps: AppDeps) {
     sweeping = true;
     sweepRoomDeletions()
       .catch((e) => app.log.warn({ err: e }, "room deletion sweep failed"))
+      .then(() => deleteExpiredSignUps(db))
+      .catch((e) => app.log.warn({ err: e }, "waitlist sweep failed"))
       .finally(() => (sweeping = false));
   }, 60_000);
   sweepTimer.unref();
@@ -534,7 +536,7 @@ export async function buildApp(deps: AppDeps) {
   app.get("/health", async () => ({ ok: true }));
 
   registerWaitlist(app, { db, config, mailer });
-  registerAdmin(app, { db, config, mailer, matrix });
+  registerAdmin(app, { db, config, mailer, matrix, inTurn });
 
   // ---- Auth ---------------------------------------------------------------
 
@@ -823,7 +825,10 @@ export async function buildApp(deps: AppDeps) {
     return { ...publicProfile(row, true), birthDate: isoDate(row.birth_date) };
   });
 
-  app.delete("/v1/me", { preHandler: authenticate }, async (req, reply) => {
+  // In turn with chat setup: a setup under way would otherwise make a chat account after this
+  // looked for one to erase, and nothing would ever remove it.
+  app.delete("/v1/me", { preHandler: authenticate }, (req, reply) => inTurn(req.uid, async () => {
+    if (!(await tokenWorks(req.user))) return reply.code(401).send({ error: "unauthorized" });
     // The chat account and its uploads are erased first. If that fails, nothing is deleted and the
     // person can try again: deleting only our side would leave the chat account behind for good.
     try {
@@ -834,7 +839,7 @@ export async function buildApp(deps: AppDeps) {
     }
     await db.query("DELETE FROM users WHERE id = $1", [req.uid]);
     return { deleted: true };
-  });
+  }));
 
   /**
    * Issues a random, single-use Matrix password. The app logs in with it, replaces it with a

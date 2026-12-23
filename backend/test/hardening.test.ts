@@ -577,6 +577,36 @@ describe("a chat setup that was never finished", () => {
     }
   });
 
+  it("doesn't leave a chat account behind when the account is deleted meanwhile", async () => {
+    const p = await person("Zeyna", "female");
+    const real = { set: matrix.setPassword, off: matrix.deactivateUser };
+    const accounts = new Set<string>();
+    let started = () => {};
+    let letGo = () => {};
+    const setupStarted = new Promise<void>((r) => (started = r));
+    const hold = new Promise<void>((r) => (letGo = r));
+    matrix.setPassword = async (localpart: string) => {
+      started();
+      await hold;
+      accounts.add(`@${localpart}:${config.matrix.serverName}`);
+      return "created" as const;
+    };
+    matrix.deactivateUser = async (mxid: string) => void accounts.delete(mxid);
+    try {
+      const setup = call("POST", "/v1/me/matrix-credentials", p.token);
+      await setupStarted;
+      const removal = call("DELETE", "/v1/me", p.token);
+      await new Promise((r) => setTimeout(r, 100));
+      letGo();
+      expect((await setup).status).toBe(200);
+      expect((await removal).status).toBe(200);
+      expect([...accounts]).toEqual([]);
+    } finally {
+      matrix.setPassword = real.set;
+      matrix.deactivateUser = real.off;
+    }
+  });
+
   it("can only be finished by the sign-in that started it", async () => {
     const p = await person("Ihusana", "female");
     const phone = sign(p.id, 60);

@@ -13,7 +13,11 @@ import { PLATFORMS, platformList, waitlistConfirmEmail, waitlistLaunchEmail, typ
  * its beta opens. Links carry an HMAC of the row id, so no tokens are stored.
  */
 
-/** Confirmation emails sent across everyone per hour, so a flood can't get our mail account suspended. */
+/**
+ * Sign-ups that may send a confirmation email per hour, across everyone, so a flood can't get our
+ * mail account suspended. One that turns out to need no email counts too: otherwise someone could
+ * fill the rest and tell from their own inbox whether another address is on the list.
+ */
 export const CONFIRMS_PER_HOUR_GLOBAL = 30;
 /** A second sign-up with the same address within this time doesn't send another email. */
 const RESEND_AFTER_MINUTES = 2;
@@ -91,6 +95,11 @@ function htmlPage(reply: FastifyReply, status: number, title: string, body: stri
 
 const back = (siteUrl: string) => `<p><a href="/">Back to ${escapeHtml(new URL(siteUrl).host)}</a></p>`;
 
+/** Sign-ups nobody confirmed are deleted after 7 days. Also run on a timer, so it doesn't wait for the next one. */
+export async function deleteExpiredSignUps(db: Db): Promise<void> {
+  await db.query("DELETE FROM waitlist WHERE confirmed_at IS NULL AND created_at < now() - interval '7 days'");
+}
+
 export function registerWaitlist(app: FastifyInstance, deps: { db: Db; config: Config; mailer: Mailer }) {
   const { db, config, mailer } = deps;
   const html = (reply: FastifyReply, status: number, title: string, body: string) => htmlPage(reply, status, title, body, config.siteUrl);
@@ -104,7 +113,7 @@ export function registerWaitlist(app: FastifyInstance, deps: { db: Db; config: C
     return given.length === want.length && timingSafeEqual(given, want) ? parsed.data.id : null;
   }
 
-  /** Unconfirmed sign-ups expire after 7 days even before the next sign-up deletes them. */
+  /** Unconfirmed sign-ups expire after 7 days even before they're deleted. */
   const STILL_VALID = "(confirmed_at IS NOT NULL OR created_at >= now() - interval '7 days')";
 
   const invalidLink = (reply: FastifyReply) =>
@@ -155,7 +164,11 @@ export function registerWaitlist(app: FastifyInstance, deps: { db: Db; config: C
     if (!email) return fail(400, "invalid_email", "That doesn't look like an email address.");
     if (!body.android && !body.ios) return fail(400, "no_platform", "Pick Android, iPhone or both.");
 
-    await db.query("DELETE FROM waitlist WHERE confirmed_at IS NULL AND created_at < now() - interval '7 days'");
+    await deleteExpiredSignUps(db);
+    await db.query("DELETE FROM waitlist_uses WHERE at <= now() - interval '1 hour'");
+    const [place] = await db.query(
+      `INSERT INTO waitlist_uses (at) SELECT now() WHERE (SELECT count(*) FROM waitlist_uses) < ${CONFIRMS_PER_HOUR_GLOBAL} RETURNING 1`,
+    );
     const [row] = await db.query<{ id: string; android: boolean; ios: boolean; confirmed: boolean; recent: boolean }>(
       `INSERT INTO waitlist (email, android, ios) VALUES ($1, $2, $3)
        ON CONFLICT (email) DO UPDATE SET
@@ -171,10 +184,7 @@ export function registerWaitlist(app: FastifyInstance, deps: { db: Db; config: C
     // who is on the list: already confirmed, just emailed, or
     // over our hourly mail limit means nothing is sent, and the email goes out in the background.
     if (row.confirmed || row.recent) return done();
-    const [g] = await db.query<{ n: number }>(
-      "SELECT count(*)::int AS n FROM waitlist WHERE confirm_sent_at > now() - interval '1 hour'",
-    );
-    if (g.n >= CONFIRMS_PER_HOUR_GLOBAL) {
+    if (!place) {
       app.log.warn("waitlist confirmation skipped: hourly mail limit reached");
       return done();
     }

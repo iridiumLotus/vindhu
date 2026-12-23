@@ -175,6 +175,10 @@ final class AppModel {
         PhotoMemory.clear()
         if !isDemo {
             RecoveryKeyVault.delete(userId: matrixChat.signedInMatrixUser ?? MatrixChatService.savedSession()?.userId)
+            // The keys go first: without them the chat files can't be opened, even if the app is
+            // closed while the rest waits for a connection. Again at the end for anything a chat
+            // setup under way saved in between.
+            Keychain.clearAll()
             await matrixChat.signOut()
             Keychain.clearAll()
         }

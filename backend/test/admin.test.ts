@@ -218,6 +218,27 @@ describe("moderation sign-in", () => {
     expect((await app.inject({ method: "GET", url: "/privacy", remoteAddress: "203.0.113.9" })).statusCode).toBe(200);
   });
 
+  it("doesn't let one outside address keep a moderator out (ADMIN_PUBLIC)", async () => {
+    const pub = await buildApp({ db, config: { ...config, adminPublic: true }, matrix, mailer });
+    const ask = async (remoteAddress: string) => {
+      await pub.inject({ method: "POST", url: "/admin/login", remoteAddress, headers: { host: "api.vindhu.test", ...form }, payload: "email=mod%40example.com" });
+      await db.query("UPDATE email_codes SET expires_at = now() WHERE email LIKE 'admin:%'");
+    };
+    try {
+      for (let i = 0; i < 5; i++) await ask("198.51.100.20");
+      expect(sent).toHaveLength(2);
+      await ask("198.51.100.21"); // the moderator, from elsewhere
+      expect(sent).toHaveLength(3);
+      // Even when several addresses use up the hour, the server's own network still can.
+      for (const last of [22, 23, 24, 25]) await ask(`198.51.100.${last}`);
+      expect(sent).toHaveLength(5);
+      await ask("10.9.9.8");
+      expect(sent).toHaveLength(6);
+    } finally {
+      await pub.close();
+    }
+  });
+
   it("bans an address after 5 wrong codes, like fail2ban (ADMIN_PUBLIC)", async () => {
     const pub = await buildApp({ db, config: { ...config, adminPublic: true }, matrix, mailer });
     const from = (remoteAddress: string, method: "GET" | "POST", url: string, payload?: string) =>
@@ -272,6 +293,39 @@ describe("waiting list on the dashboard", () => {
 });
 
 describe("moderating reports", () => {
+  it("locks the chat account even when it is being made during the ban", async () => {
+    const cookie = await signIn();
+    const p = await person("Racer", "male");
+    const real = { set: matrix.setPassword, lock: matrix.setLocked };
+    const locked = new Map<string, boolean>();
+    let started = () => {};
+    let letGo = () => {};
+    const setupStarted = new Promise<void>((r) => (started = r));
+    const hold = new Promise<void>((r) => (letGo = r));
+    matrix.setPassword = async (localpart: string) => {
+      started();
+      await hold;
+      locked.set(`@${localpart}:${config.matrix.serverName}`, false);
+      return "created" as const;
+    };
+    // Like the homeserver: locking an account that doesn't exist yet does nothing.
+    matrix.setLocked = async (mxid, on) => void (locked.has(mxid) && locked.set(mxid, on));
+    try {
+      const setup = app.inject({ method: "POST", url: "/v1/me/matrix-credentials", headers: { authorization: `Bearer ${p.token}` } });
+      const done = setup.then((r) => r.statusCode);
+      await setupStarted;
+      const ban = inject("POST", `/admin/users/${p.id}/ban`, { cookie, payload: "" }).then((r) => r.statusCode);
+      await new Promise((r) => setTimeout(r, 100));
+      letGo();
+      expect(await done).toBe(200);
+      expect(await ban).toBe(303);
+      expect([...locked.values()]).toEqual([true]);
+    } finally {
+      matrix.setPassword = real.set;
+      matrix.setLocked = real.lock;
+    }
+  });
+
   it("lists reports with evidence safely, resolves them, and bans and unbans", async () => {
     const aisha = await person("Aisha", "female");
     const mal = await person("Mal", "male");

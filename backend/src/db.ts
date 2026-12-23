@@ -194,6 +194,10 @@ CREATE TABLE IF NOT EXISTS notices (
 );
 -- Confirmation emails sent for an unconfirmed waitlist sign-up (capped).
 ALTER TABLE waitlist ADD COLUMN IF NOT EXISTS confirm_count int NOT NULL DEFAULT 0;
+-- When waitlist sign-ups came in, without the address, for the hourly limit. Kept for an hour.
+CREATE TABLE IF NOT EXISTS waitlist_uses (
+  at  timestamptz NOT NULL DEFAULT now()
+);
 CREATE TABLE IF NOT EXISTS admin_bans (
   ip     text PRIMARY KEY,
   until  timestamptz NOT NULL
