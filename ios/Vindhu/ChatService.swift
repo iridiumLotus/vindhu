@@ -757,6 +757,22 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         }
         guard kept else { return handle.cancel() }
         await checkUnread(chat, match: match)
+        // A chat joined just now starts with my own joining, after what they already wrote: look further back.
+        if await noNewestMessage(chat) {
+            _ = try await chat.timeline().paginateBackwards(numEvents: 20)
+            for _ in 0..<3 {
+                await checkUnread(chat, match: match)
+                guard await noNewestMessage(chat) else { return }
+                try await Task.sleep(for: .seconds(1))
+            }
+        }
+    }
+
+    private func noNewestMessage(_ room: Room) async -> Bool {
+        switch await room.latestEvent() {
+        case .remote, .local: false
+        default: true
+        }
     }
 
     private func checkUnread(_ room: Room, match: Match) async {

@@ -759,7 +759,19 @@ class MatrixChatService(
             return
         }
         checkUnread(watched, match)
+        // A chat joined just now starts with my own joining, after what they already wrote: look further back.
+        if (noNewestMessage(watched)) {
+            watched.timeline().use { it.paginateBackwards(20u) }
+            repeat(3) {
+                checkUnread(watched, match)
+                if (!noNewestMessage(watched)) return
+                delay(1000)
+            }
+        }
     }
+
+    private suspend fun noNewestMessage(room: Room): Boolean =
+        room.latestEvent().let { it !is LatestEventValue.Remote && it !is LatestEventValue.Local }
 
     private suspend fun checkUnread(room: Room, match: Match) {
         val latest = runCatching { room.latestEvent() }.getOrNull() ?: return
