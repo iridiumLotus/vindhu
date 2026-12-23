@@ -842,7 +842,8 @@ describe("not for me, declined and unblocked", () => {
   it("keeps a shared name in the list of blocked people", async () => {
     const a = await person("Shaira", "female");
     const b = await person("Naseem", "male", true);
-    const m = await match(a, b);
+    await match(a, b);
+    const m = (await call("GET", "/v1/matches", b.token)).body.matches[0];
     await call("POST", `/v1/matches/${m.id}/share-name`, b.token);
     await call("POST", `/v1/blocks/${b.id}`, a.token);
     expect((await call("GET", "/v1/blocks", a.token)).body.blocked).toMatchObject([{ id: b.id, displayName: "Naseem" }]);
