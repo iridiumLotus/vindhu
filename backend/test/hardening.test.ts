@@ -856,7 +856,19 @@ describe("not for me, declined and unblocked", () => {
     // Blocking back must not become a way to keep looking at someone who doesn't want to be seen.
     await call("POST", `/v1/blocks/${a.id}`, b.token);
     await db.query("UPDATE profiles SET display_name = 'Newname', about = 'private' WHERE user_id = $1", [a.id]);
-    expect((await call("GET", "/v1/blocks", b.token)).body).toEqual({ blocked: [{ id: a.id, displayName: "Zeena", art: null, artHue: null }] });
+    expect((await call("GET", "/v1/blocks", b.token)).body).toEqual({ blocked: [] });
+    expect((await call("GET", "/v1/blocks", a.token)).body).toEqual({ blocked: [{ id: b.id, displayName: "Waheed", art: null, artHue: null }] });
+    // Nor blocking again, once the first block is known.
+    await call("DELETE", `/v1/blocks/${a.id}`, b.token);
+    await call("POST", `/v1/blocks/${a.id}`, b.token);
+    expect((await call("GET", "/v1/blocks", b.token)).body).toEqual({ blocked: [] });
+  });
+
+  it("doesn't list someone whose profile was never in reach", async () => {
+    const a = await person("Rauha", "female");
+    const same = await person("Mizna", "female");
+    await call("POST", `/v1/blocks/${same.id}`, a.token);
+    expect((await call("GET", "/v1/blocks", a.token)).body).toEqual({ blocked: [] });
   });
 
   it("doesn't let someone who was declined ask again by blocking and unblocking", async () => {

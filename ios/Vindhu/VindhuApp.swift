@@ -182,6 +182,7 @@ final class AppModel {
             Keychain.clearAll()
             await matrixChat.signOut()
             Keychain.clearAll()
+            DiscoverFilter.forget()
         }
         isDemo = false
         demoStart = nil

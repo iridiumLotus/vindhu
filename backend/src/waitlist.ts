@@ -3,6 +3,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import type { Config } from "./config.js";
 import type { Db } from "./db.js";
+import { inboxKey } from "./emailProviders.js";
 import { normalizeEmail, type Mailer } from "./mail.js";
 import { escapeHtml, page } from "./pages.js";
 import { PLATFORMS, platformList, waitlistConfirmEmail, waitlistLaunchEmail, type Platform } from "./waitlistEmails.js";
@@ -170,7 +171,7 @@ export function registerWaitlist(app: FastifyInstance, deps: { db: Db; config: C
       `INSERT INTO waitlist_uses (at) SELECT now() WHERE (SELECT count(*) FROM waitlist_uses) < ${CONFIRMS_PER_HOUR_GLOBAL} RETURNING 1`,
     );
     const [row] = await db.query<{ id: string; android: boolean; ios: boolean; confirmed: boolean; recent: boolean }>(
-      `INSERT INTO waitlist (email, android, ios) VALUES ($1, $2, $3)
+      `INSERT INTO waitlist (email, android, ios, email_key) VALUES ($1, $2, $3, $4)
        ON CONFLICT (email) DO UPDATE SET
          -- A confirmed sign-up keeps what was confirmed: anyone can type an address, so the form
          -- can't add a platform to it (that would send launch emails nobody confirmed).
@@ -178,7 +179,7 @@ export function registerWaitlist(app: FastifyInstance, deps: { db: Db; config: C
          ios = CASE WHEN waitlist.confirmed_at IS NULL THEN waitlist.ios OR EXCLUDED.ios ELSE waitlist.ios END
        RETURNING id, android, ios, confirmed_at IS NOT NULL AS confirmed,
          COALESCE(confirm_sent_at > now() - interval '${RESEND_AFTER_MINUTES} minutes', false) AS recent`,
-      [email, body.android, body.ios],
+      [email, body.android, body.ios, inboxKey(email)],
     );
     // Every address gets the same answer at the same speed, so the form can't be used to find out
     // who is on the list: already confirmed, just emailed, or
@@ -194,6 +195,10 @@ export function registerWaitlist(app: FastifyInstance, deps: { db: Db; config: C
       `UPDATE waitlist SET confirm_sent_at = now(), confirm_count = confirm_count + 1
        WHERE id = $1 AND confirmed_at IS NULL AND confirm_count < ${CONFIRMS_PER_SIGNUP}
          AND (confirm_sent_at IS NULL OR confirm_sent_at <= now() - interval '${RESEND_AFTER_MINUTES} minutes')
+         -- Other spellings of the same address (name+1@...) reach the same person.
+         AND NOT EXISTS (SELECT 1 FROM waitlist o WHERE o.email_key = waitlist.email_key AND o.id <> waitlist.id
+           AND (o.confirmed_at IS NOT NULL OR o.confirm_sent_at > now() - interval '${RESEND_AFTER_MINUTES} minutes'))
+         AND (SELECT COALESCE(sum(o.confirm_count), 0) FROM waitlist o WHERE o.email_key = waitlist.email_key) < ${CONFIRMS_PER_SIGNUP}
        RETURNING confirm_sent_at::text AS at`,
       [row.id],
     );

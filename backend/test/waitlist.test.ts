@@ -250,6 +250,20 @@ describe("waitlist sign-up", () => {
     await racingApp.close();
   });
 
+  it("counts every spelling of an address as one inbox", async () => {
+    await signUpForm("email=some.one%40gmail.com&android=on");
+    for (const e of ["someone%2B1%40gmail.com", "s.omeone%40googlemail.com"]) {
+      expect((await signUpForm(`email=${e}&android=on`, true)).json()).toEqual({ ok: true });
+    }
+    await new Promise((r) => setTimeout(r, 20));
+    expect(sent.map((m) => m.to)).toEqual(["some.one@gmail.com"]);
+    // Also after the wait, once the emails for this inbox are used up.
+    await db.query("UPDATE waitlist SET confirm_sent_at = now() - interval '1 hour', confirm_count = 3 WHERE email = 'some.one@gmail.com'");
+    await signUpForm("email=someone%2B2%40gmail.com&android=on");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(sent).toHaveLength(1);
+  });
+
   it("rejects forged and swapped links", async () => {
     await signUpForm("email=c%40example.com&android=on");
     const link = lastLink();

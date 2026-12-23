@@ -250,11 +250,20 @@ CREATE TABLE IF NOT EXISTS hides (
 ALTER TABLE blocks ADD COLUMN IF NOT EXISTS shown_name text;
 ALTER TABLE blocks ADD COLUMN IF NOT EXISTS shown_art smallint;
 ALTER TABLE blocks ADD COLUMN IF NOT EXISTS shown_art_hue smallint;
+-- False when the blocker couldn't see the person's profile any more: listing them would tell why.
+ALTER TABLE blocks ADD COLUMN IF NOT EXISTS listed boolean NOT NULL DEFAULT true;
+
+-- The inbox behind a waitlist address (see inboxKey), so other spellings of it share its email limit.
+ALTER TABLE waitlist ADD COLUMN IF NOT EXISTS email_key text;
+CREATE INDEX IF NOT EXISTS waitlist_email_key ON waitlist (email_key);
 `;
 
 export async function migrate(db: Db): Promise<void> {
   await db.exec(SCHEMA);
   for (const u of await db.query<{ id: string; email: string }>("SELECT id, email FROM users WHERE email IS NOT NULL AND email_key IS NULL")) {
     await db.query("UPDATE users SET email_key = $2 WHERE id = $1", [u.id, inboxKey(u.email)]);
+  }
+  for (const w of await db.query<{ id: string; email: string }>("SELECT id, email FROM waitlist WHERE email_key IS NULL")) {
+    await db.query("UPDATE waitlist SET email_key = $2 WHERE id = $1", [w.id, inboxKey(w.email)]);
   }
 }

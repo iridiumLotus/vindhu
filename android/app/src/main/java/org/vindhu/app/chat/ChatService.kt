@@ -748,6 +748,7 @@ class MatrixChatService(
         if (messageWatches.containsKey(match.id)) return
         // Never creates a chat: only one that's known already.
         val roomId = match.roomId ?: roomIds[match.id] ?: chatPins(c.userId()).chats[match.id]?.roomId ?: return
+        if (!chatPins(c.userId()).allow(match, roomId)) return
         var room = c.getRoom(roomId) ?: return
         if (room.membership() == Membership.INVITED) {
             room = roomFor(match.copy(roomId = roomId))

@@ -135,6 +135,13 @@ extension DiscoverFilter {
         saved.set(true, forKey: "discover.noMaxAge")
         if [60, sliderEnd].contains(saved.integer(forKey: "discover.maxAge")) { saved.set(noMaxAge, forKey: "discover.maxAge") }
     }
+
+    /// What someone looked for is theirs too: it goes with their account.
+    static func forget() {
+        for name in ["minAge", "maxAge", "atoll", "maritalStatus", "lookingFor"] {
+            UserDefaults.standard.removeObject(forKey: "discover.\(name)")
+        }
+    }
 }
 
 /// One page of Discover. `nextCursor` is nil on the last page.

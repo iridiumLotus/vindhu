@@ -36,6 +36,8 @@ class AppContainer(context: Context) {
     private val remote = RemoteRepository(api)
     private val matrixChat = MatrixChatService(context, api, store, connectivity.online)
 
+    private val discoverPrefs = context.applicationContext.getSharedPreferences("discover", Context.MODE_PRIVATE)
+
     private var demoRepo = DemoRepository()
     private var demoChat = DemoChatService()
 
@@ -57,6 +59,9 @@ class AppContainer(context: Context) {
      */
     suspend fun signOut() = sessionExpired()
 
+    /** What someone looked for in Discover is theirs too. */
+    private fun forgetFilters() = discoverPrefs.edit().clear().apply()
+
     /** Account deletion: everything on this phone goes, chats included. */
     suspend fun wipe() {
         PhotoMemory.clear()
@@ -67,6 +72,7 @@ class AppContainer(context: Context) {
             store.clear()
             matrixChat.signOut()
             store.clear()
+            forgetFilters()
         }
         demo = false
     }
@@ -88,6 +94,8 @@ class AppContainer(context: Context) {
     /** Signed in as [matrixUserId]: chats kept from a different account are removed. */
     suspend fun signedInAs(matrixUserId: String) {
         PhotoMemory.clear()
-        if (!demo) matrixChat.forgetOtherAccount(matrixUserId)
+        if (demo) return
+        if (store.matrixSession()?.let { it.userId != matrixUserId } == true) forgetFilters()
+        matrixChat.forgetOtherAccount(matrixUserId)
     }
 }

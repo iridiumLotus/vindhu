@@ -742,7 +742,8 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         guard !isWatched else { return }
         // Never creates a chat: only one that's known already.
         let pinned = chatPins(of: try c.userId()).chats[match.id]?.roomId
-        guard let roomId = match.roomId ?? known ?? pinned, var room = try c.getRoom(roomId: roomId) else { return }
+        guard let roomId = match.roomId ?? known ?? pinned, chatPins(of: try c.userId()).allow(match, roomId: roomId),
+              var room = try c.getRoom(roomId: roomId) else { return }
         if room.membership() == .invited {
             var invited = match
             invited.roomId = roomId
@@ -1733,7 +1734,10 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         // account's session is still here; with no session (a move that didn't finish) it stays.
         // Signing out comes first: a backup still being set up could otherwise save its key after this.
         let savedUser = Self.savedSession()?.userId
-        if let savedUser, savedUser != matrixUserId { await signOut() }
+        if let savedUser, savedUser != matrixUserId {
+            DiscoverFilter.forget()
+            await signOut()
+        }
         // Without a session nothing says whose chats these times are for (a move that didn't finish).
         if savedUser == nil {
             clientLock.withLockUnchecked {

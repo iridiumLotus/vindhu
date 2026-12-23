@@ -749,7 +749,7 @@ export async function buildApp(deps: AppDeps) {
       if (used.length === 0) return reply.code(401).send({ error: "invalid_code" });
       let users = await db.query<{ id: string; banned: boolean }>(
         `SELECT id, banned FROM users WHERE email = $1 OR (email_key = $2 AND email <> ALL($3::text[]))
-         ORDER BY (email = $1) DESC, banned DESC, created_at LIMIT 1`,
+         ORDER BY banned DESC, (email = $1) DESC, created_at LIMIT 1`,
         [email, inbox, exactOnly],
       );
       if (users.length === 0) {
@@ -1243,12 +1243,20 @@ export async function buildApp(deps: AppDeps) {
     if (target === req.uid) return reply.code(400).send({ error: "self" });
     // The same answer whether or not the account exists (or the review account may reach it).
     if (!(await reviewerMayReach(req.uid, target))) return { blocked: true };
+    // Listed only if I could open their profile at this moment. Otherwise blocking someone back would
+    // show their name and card now, and that they're still here: so that it was they who blocked me.
     await db.query(
-      `INSERT INTO blocks (blocker, blocked, shown_name, shown_art, shown_art_hue)
-       SELECT $1, u.id, CASE WHEN $4 THEN p.display_name ELSE $3 END, p.art, p.art_hue
-       FROM users u LEFT JOIN profiles p ON p.user_id = u.id WHERE u.id = $2 ON CONFLICT DO NOTHING`,
+      `INSERT INTO blocks (blocker, blocked, listed, shown_name, shown_art, shown_art_hue)
+       SELECT $1, u.id, v.visible,
+         CASE WHEN v.visible THEN CASE WHEN $4 THEN p.display_name ELSE $3 END END,
+         CASE WHEN v.visible THEN p.art END, CASE WHEN v.visible THEN p.art_hue END
+       FROM users u LEFT JOIN profiles p ON p.user_id = u.id
+       CROSS JOIN LATERAL (SELECT p.user_id IS NOT NULL AND NOT u.banned AND u.email IS DISTINCT FROM $5
+         AND EXISTS (SELECT 1 FROM profiles me WHERE me.user_id = $1 AND me.gender <> p.gender)
+         AND NOT EXISTS (SELECT 1 FROM blocks r WHERE r.blocker = u.id AND r.blocked = $1) AS visible) v
+       WHERE u.id = $2 ON CONFLICT DO NOTHING`,
       // The name as I saw it: a hidden one only if we had shared names.
-      [req.uid, target, ANONYMOUS, await nameVisibleTo(target, req.uid)],
+      [req.uid, target, ANONYMOUS, await nameVisibleTo(target, req.uid), config.reviewEmail],
     );
     const ended = await db.query<{ room_id: string | null }>(
       "DELETE FROM matches WHERE (user_a = $1 AND user_b = $2) OR (user_a = $2 AND user_b = $1) RETURNING room_id",
@@ -1277,7 +1285,7 @@ export async function buildApp(deps: AppDeps) {
     const rows = await db.query<{ id: string; name: string | null; art: number | null; hue: number | null }>(
       `SELECT b.blocked AS id, b.shown_name AS name, b.shown_art AS art, b.shown_art_hue AS hue
        FROM blocks b JOIN users u ON u.id = b.blocked
-       WHERE b.blocker = $1 AND NOT u.banned
+       WHERE b.blocker = $1 AND b.listed AND NOT u.banned
          AND ($2::text[] IS NULL OR u.email = ANY($2::text[]))
        ORDER BY b.created_at DESC`,
       [req.uid, await reviewerLimit(req.uid)],
