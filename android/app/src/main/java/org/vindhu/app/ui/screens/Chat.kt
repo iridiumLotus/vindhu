@@ -431,7 +431,7 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
                                 runCatching { withContext(NonCancellable) { container.chat.send(match, text) } }.onFailure {
                                     if (it is ChatEndedException) {
                                         ended = true
-                                    } else {
+                                    } else if (container.demo || container.store.apiToken() != null) { // Not after signing out.
                                         // Nothing was queued: give the text back so it isn't lost.
                                         // Before anything typed since, and also when the chat was closed meanwhile.
                                         val typed = container.chat.drafts[match.id].orEmpty()

@@ -423,6 +423,7 @@ export async function buildApp(deps: AppDeps) {
        ON CONFLICT (user_a, user_b) DO UPDATE SET next_at = EXCLUDED.next_at`,
       [lo, hi],
     );
+    // Stays queued for one more look: a join that was under way just now may only show up after this.
     try {
       await endPairRooms(lo, hi);
     } catch (e) {
@@ -433,7 +434,7 @@ export async function buildApp(deps: AppDeps) {
   /**
    * Ends the rooms both people are still in. Two lookups however many rooms either has: someone
    * who left can't be reached there, and someone only invited can't join any more (the match gate
-   * asks again at the join). Taken off the queue once done, or if they've matched again since.
+   * asks again at the join). Does nothing if they've matched again since.
    */
   async function endPairRooms(lo: string, hi: string) {
     if ((await db.query("SELECT 1 FROM matches WHERE user_a = $1 AND user_b = $2", [lo, hi])).length === 0) {
@@ -441,7 +442,6 @@ export async function buildApp(deps: AppDeps) {
       const shared = (await matrix.joinedRooms(matrixUserId(hi, config.matrix.serverName))).filter((r) => mine.has(r));
       for (const room of shared) await endRoom(room);
     }
-    await db.query("DELETE FROM pair_cleanups WHERE user_a = $1 AND user_b = $2", [lo, hi]);
   }
 
   async function sweepPairCleanups() {
@@ -451,6 +451,7 @@ export async function buildApp(deps: AppDeps) {
     for (const { user_a, user_b, tries } of due) {
       try {
         await endPairRooms(user_a, user_b);
+        await db.query("DELETE FROM pair_cleanups WHERE user_a = $1 AND user_b = $2 AND next_at <= now()", [user_a, user_b]);
       } catch (e) {
         app.log.warn({ err: e }, "ending shared chat rooms failed; will retry");
         await db.query(
@@ -632,10 +633,11 @@ export async function buildApp(deps: AppDeps) {
             // place and tell from their own inbox whether another address used that place.
             c.over_cap < memberSendCeiling(clockHour);
         }
-        if (c.fails >= OTP_FAILS_PER_HOUR) return refuse(reply, inbox, "too_many_attempts", 3600 - (c.oldest_fail_age ?? 0));
-        if (c.hour >= OTP_SENDS_PER_HOUR) return refuse(reply, inbox, "too_many_requests", 3600 - (c.oldest_sent_age ?? 0));
+        // This visitor's own limit first: past it, nothing here depends on what others did with the address.
         const ipWait = sendsByIp.wait(ipAndEmail);
         if (ipWait > 0) return refuseIp(reply, "too_many_requests", ipWait);
+        if (c.fails >= OTP_FAILS_PER_HOUR) return refuse(reply, inbox, "too_many_attempts", 3600 - (c.oldest_fail_age ?? 0));
+        if (c.hour >= OTP_SENDS_PER_HOUR) return refuse(reply, inbox, "too_many_requests", 3600 - (c.oldest_sent_age ?? 0));
         if (c.last_sent_age !== null && c.last_sent_age < 30) return refuse(reply, inbox, "too_many_requests", 30 - c.last_sent_age);
       }
       const code = isReview ? config.reviewCode! : String(randomInt(0, 1_000_000)).padStart(6, "0");
@@ -714,6 +716,8 @@ export async function buildApp(deps: AppDeps) {
            FROM email_code_events WHERE email = $1 AND kind = 'failed' AND at > now() - interval '1 hour'`,
           [inbox],
         );
+        const ipWait = failsByIp.wait(ipAndEmail);
+        if (ipWait > 0) return refuseIp(reply, "too_many_attempts", ipWait);
         if (f.fails >= OTP_FAILS_PER_HOUR) return refuse(reply, inbox, "too_many_attempts", 3600 - (f.oldest_fail_age ?? 0));
         // Counted before anything is awaited, so parallel guesses can't all slip in under the limit.
         // Given back below if it wasn't a wrong code.
@@ -1033,6 +1037,8 @@ export async function buildApp(deps: AppDeps) {
   /** Withdraws an interest I sent that hasn't been answered yet. */
   app.delete("/v1/interests/:id", { preHandler: authenticate }, async (req, reply) => {
     const target = uuid.parse((req.params as { id: string }).id);
+    // Someone banned looks the same as someone who left, here and below.
+    if (await isBanned(target)) return reply.code(404).send({ error: "not_found" });
     const rows = await db.query(
       "DELETE FROM interests WHERE from_user = $1 AND to_user = $2 AND status = 'pending' RETURNING 1",
       [req.uid, target],
@@ -1072,6 +1078,7 @@ export async function buildApp(deps: AppDeps) {
 
   app.post("/v1/interests/:id/decline", { preHandler: authenticate }, async (req, reply) => {
     const from = uuid.parse((req.params as { id: string }).id);
+    if (await isBanned(from)) return reply.code(404).send({ error: "not_found" });
     const rows = await db.query(
       "UPDATE interests SET status = 'declined' WHERE from_user = $1 AND to_user = $2 AND status = 'pending' RETURNING 1",
       [from, req.uid],
@@ -1182,7 +1189,7 @@ export async function buildApp(deps: AppDeps) {
       "SELECT CASE WHEN user_a = $2 THEN user_b ELSE user_a END AS other, room_id FROM matches WHERE id = $1 AND (user_a = $2 OR user_b = $2)",
       [id, req.uid],
     );
-    if (match.length === 0) return reply.code(404).send({ error: "not_found" });
+    if (match.length === 0 || (await isBanned(match[0].other))) return reply.code(404).send({ error: "not_found" });
     if (match[0].room_id) return { roomId: match[0].room_id };
     if ((await db.query("SELECT 1 FROM room_deletions WHERE room_id = $1", [roomId])).length > 0) {
       return reply.code(409).send({ error: "bad_room" });
@@ -1211,7 +1218,7 @@ export async function buildApp(deps: AppDeps) {
       "SELECT CASE WHEN user_a = $2 THEN user_b ELSE user_a END AS other FROM matches WHERE id = $1 AND (user_a = $2 OR user_b = $2)",
       [id, req.uid],
     );
-    if (rows.length === 0) return reply.code(404).send({ error: "not_found" });
+    if (rows.length === 0 || (await isBanned(rows[0].other))) return reply.code(404).send({ error: "not_found" });
     await db.query("INSERT INTO name_shares (user_id, to_user) VALUES ($1, $2) ON CONFLICT DO NOTHING", [req.uid, rows[0].other]);
     return { shared: true };
   });
@@ -1219,7 +1226,9 @@ export async function buildApp(deps: AppDeps) {
   app.delete("/v1/matches/:id", { preHandler: authenticate }, async (req, reply) => {
     const id = uuid.parse((req.params as { id: string }).id);
     const rows = await db.query<{ user_a: string; user_b: string; room_id: string | null }>(
-      "DELETE FROM matches WHERE id = $1 AND (user_a = $2 OR user_b = $2) RETURNING user_a, user_b, room_id",
+      `DELETE FROM matches m WHERE id = $1 AND (user_a = $2 OR user_b = $2)
+         AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id IN (m.user_a, m.user_b) AND u.banned)
+       RETURNING user_a, user_b, room_id`,
       [id, req.uid],
     );
     if (rows.length === 0) return reply.code(404).send({ error: "not_found" });

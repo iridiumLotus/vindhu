@@ -11,7 +11,8 @@ enum RecoveryKeyVault {
 
     /// One item per chat account, so two Vindhu accounts on one Apple ID don't overwrite each other.
     private static var account: String {
-        guard let userId = MatrixChatService.savedSession()?.userId else { return legacyAccount }
+        // The key's owner while chat is being moved here: the session is gone then.
+        guard let userId = MatrixChatService.savedSession()?.userId ?? Keychain.get(MatrixChatService.recoveryKeyOwnerName) else { return legacyAccount }
         return "\(legacyAccount) (\(userId))"
     }
 

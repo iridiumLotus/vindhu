@@ -219,18 +219,12 @@ describe("waitlist sign-up", () => {
   });
 
   it("emails once when the same address is submitted twice at the same time", async () => {
-    // Both requests read the sign-up (not emailed yet) before either marks it as emailed.
-    let waiting = 0;
-    let release!: () => void;
-    const bothRead = new Promise<void>((resolve) => (release = resolve));
+    // The database takes a moment after the sign-up is read (not emailed yet), so the second one arrives meanwhile.
     const racingDb: Db = {
       ...db,
       async query(sql, params) {
         const rows = await db.query(sql, params);
-        if (sql.includes("INSERT INTO waitlist")) {
-          if (++waiting === 2) release();
-          await bothRead;
-        }
+        if (sql.includes("INSERT INTO waitlist")) await new Promise((r) => setTimeout(r, 50));
         return rows as never;
       },
     };
@@ -260,6 +254,12 @@ describe("waitlist sign-up", () => {
     // Also after the wait, once the emails for this inbox are used up.
     await db.query("UPDATE waitlist SET confirm_sent_at = now() - interval '1 hour', confirm_count = 3 WHERE email = 'some.one@gmail.com'");
     await signUpForm("email=someone%2B2%40gmail.com&android=on");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(sent).toHaveLength(1);
+  });
+
+  it("sends one email when many spellings of an address arrive at once", async () => {
+    await Promise.all([1, 2, 3, 4, 5].map((n) => signUpForm(`email=many%2B${n}%40gmail.com&android=on`, true)));
     await new Promise((r) => setTimeout(r, 20));
     expect(sent).toHaveLength(1);
   });

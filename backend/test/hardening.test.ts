@@ -291,6 +291,15 @@ describe("chat rooms", () => {
     expect(deleted).toEqual(expect.arrayContaining(["!recorded:x", "!early:x"]));
     expect(deleted).not.toContain("!theirs:x");
     expect(deleted).not.toContain("!aleft:x");
+    // Looked at once more later, for a join that was under way just then.
+    joined.set(mx(a), ["!late:x"]);
+    joined.set(mx(b), ["!late:x", "!theirs:x"]);
+    const sweep = async () => {
+      await db.query("UPDATE pair_cleanups SET next_at = now() - interval '1 second'");
+      await (app as unknown as { sweepRoomDeletions: () => Promise<void> }).sweepRoomDeletions();
+    };
+    await sweep();
+    expect(deleted).toContain("!late:x");
     expect(await db.query("SELECT 1 FROM pair_cleanups")).toHaveLength(0);
 
     // The homeserver is down during a block: the pair stays queued and the sweep finishes it.
@@ -300,10 +309,33 @@ describe("chat rooms", () => {
     expect(deleted).not.toContain("!theirs:x");
     expect(await db.query("SELECT 1 FROM pair_cleanups")).toHaveLength(1);
     matrix.joinedRooms = real;
-    await db.query("UPDATE pair_cleanups SET next_at = now() - interval '1 second'");
-    await (app as unknown as { sweepRoomDeletions: () => Promise<void> }).sweepRoomDeletions();
+    await sweep();
     expect(deleted).toContain("!theirs:x");
     expect(await db.query("SELECT 1 FROM pair_cleanups")).toHaveLength(0);
+  });
+
+  it("answers for someone banned as for someone who left", async () => {
+    const a = await person("Hawwa", "female");
+    const b = await person("Yoosuf", "male");
+    const c = await person("Nihad", "male");
+    const id = await match(a, b);
+    await call("POST", `/v1/interests/${a.id}`, c.token);
+    const d = await person("Adam", "male");
+    await call("POST", `/v1/interests/${d.id}`, a.token);
+    await db.query("UPDATE users SET banned = true WHERE id = ANY($1::uuid[])", [[b.id, c.id, d.id]]);
+    for (const [method, url, body] of [
+      ["POST", `/v1/matches/${id}/share-name`],
+      ["PUT", `/v1/matches/${id}/room`, { roomId: "!a:b" }],
+      ["DELETE", `/v1/matches/${id}`],
+      ["POST", `/v1/interests/${c.id}/decline`],
+      ["DELETE", `/v1/interests/${d.id}`],
+    ] as const) {
+      expect((await call(method, url, a.token, body)).status, url).toBe(404);
+    }
+    // Everything is still there if the ban is lifted.
+    await db.query("UPDATE users SET banned = false WHERE id = ANY($1::uuid[])", [[b.id, c.id, d.id]]);
+    expect((await call("POST", `/v1/interests/${c.id}/decline`, a.token)).status).toBe(200);
+    expect((await call("DELETE", `/v1/matches/${id}`, a.token)).status).toBe(200);
   });
 
   it("doesn't end the new chat of a pair that matched again before a retry", async () => {

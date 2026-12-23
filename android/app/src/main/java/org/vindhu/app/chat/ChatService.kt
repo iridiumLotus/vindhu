@@ -590,7 +590,8 @@ class MatrixChatService(
     // Without a running backup, only a key known to be this account's (see forgetOtherAccount).
     override suspend fun recoveryKey(): String? =
         store.recoveryKey()?.takeIf { backupState.value == BackupStatus.On || store.recoveryKeyOwner() != null }
-    override suspend fun myUserId(): String? = store.matrixSession()?.userId
+    // The key's owner while chat is being moved here: the session is gone then.
+    override suspend fun myUserId(): String? = store.matrixSession()?.userId ?: store.recoveryKeyOwner()
 
     private val verificationDelegate = object : SessionVerificationControllerDelegate {
         override fun didReceiveVerificationRequest(details: SessionVerificationRequestDetails) {

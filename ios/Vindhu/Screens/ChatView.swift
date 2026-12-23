@@ -598,6 +598,7 @@ struct ChatView: View {
             } catch ChatRoomError.ended {
                 chatEnded()
             } catch {
+                guard model.isDemo || Keychain.get("api_token") != nil else { return } // Not after signing out.
                 // Nothing was queued: give the text back so it isn't lost.
                 // Before anything typed since, and also when the chat was closed meanwhile.
                 let typed = model.chat.activity.drafts[match.id] ?? ""

@@ -343,7 +343,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
     let backup = BackupCenter()
     static let recoveryKeyName = "matrix_recovery_key"
     /// The chat account the recovery key belongs to (missing for keys saved before this was recorded).
-    private static let recoveryKeyOwnerName = "matrix_recovery_key_owner"
+    static let recoveryKeyOwnerName = "matrix_recovery_key_owner"
 
     /// Set while the user still has to be asked to save the key, also after the app was closed in between.
     private static let recoveryKeyUnsavedName = "matrix_recovery_key_unsaved"
@@ -1745,10 +1745,8 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         // account's session is still here; with no session (a move that didn't finish) it stays.
         // Signing out comes first: a backup still being set up could otherwise save its key after this.
         let savedUser = Self.savedSession()?.userId
-        if let savedUser, savedUser != matrixUserId {
-            DiscoverFilter.forget()
-            await signOut()
-        }
+        DiscoverFilter.signedIn(as: matrixUserId, last: savedUser)
+        if let savedUser, savedUser != matrixUserId { await signOut() }
         // Without a session nothing says whose chats these times are for (a move that didn't finish).
         if savedUser == nil {
             clientLock.withLockUnchecked {

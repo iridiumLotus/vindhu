@@ -138,9 +138,16 @@ extension DiscoverFilter {
 
     /// What someone looked for is theirs too: it goes with their account.
     static func forget() {
-        for name in ["minAge", "maxAge", "atoll", "maritalStatus", "lookingFor"] {
+        for name in ["minAge", "maxAge", "atoll", "maritalStatus", "lookingFor", "owner"] {
             UserDefaults.standard.removeObject(forKey: "discover.\(name)")
         }
+    }
+
+    /// Signed in as `user`: what someone else looked for on this phone goes. `last`: whose chats are still here.
+    static func signedIn(as user: String, last: String?) {
+        let owner = UserDefaults.standard.string(forKey: "discover.owner") ?? last
+        if let owner, owner != user { forget() }
+        UserDefaults.standard.set(user, forKey: "discover.owner")
     }
 }
 

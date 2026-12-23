@@ -95,7 +95,9 @@ class AppContainer(context: Context) {
     suspend fun signedInAs(matrixUserId: String) {
         PhotoMemory.clear()
         if (demo) return
-        if (store.matrixSession()?.let { it.userId != matrixUserId } == true) forgetFilters()
+        val filtersOf = discoverPrefs.getString("owner", null) ?: store.matrixSession()?.userId
+        if (filtersOf != null && filtersOf != matrixUserId) forgetFilters()
+        discoverPrefs.edit().putString("owner", matrixUserId).apply()
         matrixChat.forgetOtherAccount(matrixUserId)
     }
 }

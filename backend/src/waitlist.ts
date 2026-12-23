@@ -165,6 +165,22 @@ export function registerWaitlist(app: FastifyInstance, deps: { db: Db; config: C
     if (!email) return fail(400, "invalid_email", "That doesn't look like an email address.");
     if (!body.android && !body.ios) return fail(400, "no_platform", "Pick Android, iOS or both.");
 
+    // One at a time from here (the API is a single process): several spellings of one address sent at
+    // once would each miss what the others had counted.
+    const before = signUps;
+    let next!: () => void;
+    signUps = new Promise((resolve) => (next = resolve));
+    await before;
+    try {
+      return await signUp(body.android, body.ios, email, done);
+    } finally {
+      next();
+    }
+  });
+
+  let signUps: Promise<void> = Promise.resolve();
+
+  async function signUp(android: boolean, ios: boolean, email: string, done: () => unknown) {
     await deleteExpiredSignUps(db);
     await db.query("DELETE FROM waitlist_uses WHERE at <= now() - interval '1 hour'");
     const [place] = await db.query(
@@ -179,7 +195,7 @@ export function registerWaitlist(app: FastifyInstance, deps: { db: Db; config: C
          ios = CASE WHEN waitlist.confirmed_at IS NULL THEN waitlist.ios OR EXCLUDED.ios ELSE waitlist.ios END
        RETURNING id, android, ios, confirmed_at IS NOT NULL AS confirmed,
          COALESCE(confirm_sent_at > now() - interval '${RESEND_AFTER_MINUTES} minutes', false) AS recent`,
-      [email, body.android, body.ios, inboxKey(email)],
+      [email, android, ios, inboxKey(email)],
     );
     // Every address gets the same answer at the same speed, so the form can't be used to find out
     // who is on the list: already confirmed, just emailed, or
@@ -216,7 +232,7 @@ export function registerWaitlist(app: FastifyInstance, deps: { db: Db; config: C
         .catch(() => {});
     });
     return done();
-  });
+  }
 
   // Links in emails open a page with a button: mail scanners that open links don't confirm or
   // remove anyone, only a person tapping the button does.
