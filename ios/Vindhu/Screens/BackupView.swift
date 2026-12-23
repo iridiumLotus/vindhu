@@ -62,17 +62,17 @@ enum RecoveryKeyVault {
     }
 }
 
-/// Copies the key for this phone only, and clears it from the clipboard after 2 minutes.
+/// Copies the key for this phone only, and clears it from the clipboard after a minute.
 private func copyKey(_ key: String) {
     UIPasteboard.general.setItems(
         [[UTType.plainText.identifier: key]],
-        options: [.localOnly: true, .expirationDate: Date.now.addingTimeInterval(120)]
+        options: [.localOnly: true, .expirationDate: Date.now.addingTimeInterval(60)]
     )
 }
 
 /// Blurs the recovery key whenever the app isn't in front, so the app switcher snapshot
 /// doesn't show it. Text selection is off on purpose: the system Copy would put the key on
-/// the clipboard (and Universal Clipboard) without the local-only, 2-minute copy above.
+/// the clipboard (and Universal Clipboard) without the local-only, one-minute copy above.
 private struct RecoveryKeyText: View {
     var key: String
     @Environment(\.scenePhase) private var scenePhase
@@ -85,17 +85,22 @@ private struct RecoveryKeyText: View {
     }
 }
 
-/// Shown over every screen: offer to save a new recovery key, or ask for it on a new phone.
+/// Shown over a chat: offer to save a new recovery key, or ask for it on a new phone.
 struct BackupPrompts: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
         let chat = model.chat
         let backup = chat.backup
-        if let key = backup.keyToSave {
-            PromptCard { SaveKeyCard(key: key, onDone: { chat.recoveryKeySaveHandled() }) }
-        } else if backup.status == .needsKey && !backup.restoreDismissed {
-            PromptCard { RestoreCard(chat: chat, onDismiss: { backup.restoreDismissed = true }) }
+        if let key = backup.keyToSave, backup.chatOpen {
+            PromptCard { SaveKeyCard(key: key, onDone: { chat.recoveryKeySaveHandled() }, onLater: { chat.recoveryKeyLater() }) }
+        } else if backup.status == .needsKey, backup.askRestore || (backup.chatOpen && !backup.restoreDismissed) {
+            PromptCard {
+                RestoreCard(chat: chat, onDismiss: {
+                    backup.askRestore = false
+                    backup.restoreDismissed = true
+                })
+            }
         }
     }
 }
@@ -140,10 +145,15 @@ private struct PromptButton: View {
     }
 }
 
+private let copiedNote = "Copied. Paste it somewhere safe within a minute, then it's cleared."
+
 private struct SaveKeyCard: View {
     var key: String
     var onDone: () -> Void
+    var onLater: () -> Void
     @State private var note: String?
+    // Copying alone doesn't save it: the question stays until they say they've put it somewhere.
+    @State private var copied = false
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
@@ -151,20 +161,30 @@ private struct SaveKeyCard: View {
             Image(systemName: "icloud.and.arrow.up")
                 .font(.system(size: 42, weight: .semibold))
                 .foregroundStyle(Palette.of(scheme).accent)
-            Text("Your chats are backed up").font(.title2.weight(.semibold))
-            Text("Vindhu keeps an encrypted backup of your chats so a new phone can read them. Only your recovery key unlocks it. Save it to iCloud Keychain and Vindhu will find it for you on a new phone.")
+            Text("Save your recovery key").font(.title2.weight(.semibold))
+            Text("Without this key you can't read your old chats on a new phone. We can't recover it for you.")
                 .font(.subheadline).foregroundStyle(Palette.muted)
             RecoveryKeyText(key: key)
             if let note { Text(note).font(.footnote.weight(.medium)) }
-            PromptButton(title: "Save to iCloud Keychain", prominent: true) {
-                if RecoveryKeyVault.save(key) {
-                    onDone()
-                } else {
-                    note = "Couldn't save it to iCloud Keychain. Tap Copy key and keep it somewhere safe."
+            if copied {
+                PromptButton(title: "I've saved it", prominent: true, action: onDone).padding(.top, 8)
+            } else {
+                PromptButton(title: "Save to iCloud Keychain", prominent: true) {
+                    if RecoveryKeyVault.save(key) {
+                        onDone()
+                    } else {
+                        note = "Couldn't save it to iCloud Keychain. Tap Copy key and keep it somewhere safe."
+                    }
                 }
+                .padding(.top, 8)
             }
-            .padding(.top, 8)
-            PromptButton(title: "Copy key") { copyKey(key); onDone() }
+            PromptButton(title: copied ? "Copy again" : "Copy key") {
+                copyKey(key)
+                copied = true
+                note = copiedNote
+            }
+            PromptButton(title: "Later", action: onLater)
+            Text("You can find it any time in Me > Privacy & security.").font(.footnote).foregroundStyle(Palette.muted)
         }
         .multilineTextAlignment(.center)
     }
@@ -190,6 +210,7 @@ struct RestoreCard: View {
                 .font(.subheadline).foregroundStyle(Palette.muted)
             if typing {
                 TextField("Recovery key", text: $typed, axis: .vertical)
+                    .accessibilityLabel("Recovery key")
                     .lineLimit(2...4)
                     .font(.body.monospaced())
                     .textInputAutocapitalization(.never)
@@ -281,7 +302,7 @@ struct BackupSection: View {
                             shown = key
                         } else if let key {
                             copyKey(key)
-                            note = "Copied."
+                            note = copiedNote
                         }
                     }
                 } label: {
@@ -309,8 +330,8 @@ struct BackupSection: View {
                 .buttonStyle(.bordered)
                 .buttonBorderShape(.capsule)
             case .needsKey:
-                // Opens the same restore card that's shown over every screen.
-                Button { chat.backup.restoreDismissed = false } label: { sectionLabel("Restore chats") }
+                // Opens the same restore card that's shown over a chat.
+                Button { chat.backup.askRestore = true } label: { sectionLabel("Restore chats") }
                     .buttonStyle(.primary)
             default:
                 EmptyView()
@@ -326,7 +347,7 @@ struct BackupSection: View {
         case .on: "On. Your chats are backed up, encrypted with a recovery key only you have, so a new phone can read them."
         case .settingUp: "Setting up…"
         case .needsKey: "This phone needs your recovery key to read your earlier chats."
-        case .off: "Turns on the first time you open a chat."
+        case .off: "Turns on once you have a match."
         case .failed(let message): message
         }
     }

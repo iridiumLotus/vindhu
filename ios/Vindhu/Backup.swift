@@ -28,6 +28,11 @@ final class BackupCenter {
     var keyToSave: String?
     /// The user closed the "Restore your chats" prompt; Privacy & security can open it again.
     var restoreDismissed = false
+    /// A chat is on screen. The prompts only show over a chat: chat may have been set up in the
+    /// background, and over other screens the question would come from nowhere.
+    var chatOpen = false
+    /// "Restore chats" was tapped on Privacy & security.
+    var askRestore = false
 
     init(status: BackupStatus = .off) { self.status = status }
 
@@ -41,6 +46,7 @@ final class BackupCenter {
             self.status = .off
             self.keyToSave = nil
             self.restoreDismissed = false
+            self.askRestore = false
         }
     }
 

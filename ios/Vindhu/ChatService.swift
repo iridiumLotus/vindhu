@@ -28,6 +28,16 @@ protocol ChatService: AnyObject {
     /// Nil while it can't be told yet (chat is still being set up on this phone, or no connection).
     func matchHasChat(_ match: Match) async -> Bool?
 
+    // MARK: Between opening chats
+    /// Gets this phone ready for the user's matches without opening a chat: sets chat up the first
+    /// time (never moving it from another phone), so the other person can already write, and keeps
+    /// `activity` current. Fails quietly; opening a chat shows what's wrong.
+    func prepare(_ matches: [Match]) async
+    /// Who hasn't opened their chats yet, and which chats have something new.
+    var activity: ChatActivity { get }
+    /// The open chat's newest message from the match was on screen. Only this phone keeps track.
+    func markSeen(_ match: Match, at date: Date) async
+
     // MARK: Emoji verification (see Verification.swift)
     var verification: VerificationCenter { get }
     func isVerified(_ match: Match) async -> Bool
@@ -40,6 +50,10 @@ protocol ChatService: AnyObject {
     // MARK: Chat backup (see Backup.swift)
     var backup: BackupCenter { get }
     func recoveryKey() async -> String?
+    /// The offer to save a new recovery key was answered.
+    func recoveryKeySaveHandled()
+    /// Not now: asks again the next time the app is opened.
+    func recoveryKeyLater()
     /// Unlocks the backup on this phone: old chats become readable and this phone is trusted again.
     func restoreBackup(_ recoveryKey: String) async throws
     /// No recovery key: start over with a new security key and a new backup. Old chats stay unreadable.
@@ -50,8 +64,31 @@ extension ChatService {
     /// Close a finished, cancelled or failed verification card.
     func dismissVerification() { verification.set(.idle) }
 
-    /// The offer to save a new recovery key was answered.
     func recoveryKeySaveHandled() { backup.offerToSave(nil) }
+    func recoveryKeyLater() { backup.offerToSave(nil) }
+    func prepare(_ matches: [Match]) async {}
+    func markSeen(_ match: Match, at date: Date) async {}
+}
+
+/// Observable holder for what's going on in chats that aren't open. All by match id.
+@Observable
+final class ChatActivity {
+    /// Their phone has no chat yet: nothing can be sent to them (see `ChatService.matchHasChat`).
+    private(set) var waiting: Set<String> = []
+    /// A message that hasn't been seen on this phone.
+    private(set) var unread: Set<String> = []
+    /// Text typed but not sent. Only in memory, until signing out. Only use it on the main thread.
+    @ObservationIgnored var drafts: [String: String] = [:]
+
+    /// From any thread, in the order they were called.
+    func set(waiting: Set<String>, unread: Set<String>) {
+        DispatchQueue.main.async {
+            if self.waiting != waiting { self.waiting = waiting }
+            if self.unread != unread { self.unread = unread }
+        }
+    }
+
+    func forgetDrafts() { DispatchQueue.main.async { self.drafts = [:] } }
 }
 
 enum ChatSetupError: FriendlyError {
@@ -64,7 +101,7 @@ enum ChatSetupError: FriendlyError {
     case couldNotSecureAccount(Int)
     /// The chat server the API pointed at isn't Vindhu's own.
     case wrongServer
-    /// Chat isn't set up on this phone yet, and the caller doesn't set it up (only opening a chat does).
+    /// Chat isn't set up on this phone yet, and the caller doesn't set it up (opening a chat does, and `prepare`).
     case notSetUp
 
     var errorDescription: String? {
@@ -273,6 +310,20 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
     private var restartPending = false
     private var restartDelay: Double = 2
 
+    // MARK: Between opening chats (see `prepare`). Only touch these inside `clientLock`.
+    let activity = ChatActivity()
+    private var preparing = false
+    private var waitingIds: Set<String> = []
+    private var unreadIds: Set<String> = []
+    /// Matches known to have chat: that doesn't change back, so it's asked once.
+    private var haveChat: Set<String> = []
+    private var messageWatches: [String: TaskHandle] = [:]
+    /// When the newest message seen in each chat was sent. Loaded when first needed.
+    private var seen: [String: Double]?
+    private static let seenName = "chat_seen"
+    /// No new setup in the background before this: the user's own tap must still get through the hourly limit.
+    private var nextSetupAt = Date.distantPast
+
     // MARK: Emoji verification state
     let verification = VerificationCenter()
     private var verifier: SessionVerificationController?
@@ -289,9 +340,26 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
     /// The chat account the recovery key belongs to (missing for keys saved before this was recorded).
     private static let recoveryKeyOwnerName = "matrix_recovery_key_owner"
 
-    private static func saveRecoveryKey(_ key: String?, owner: String?) {
+    /// Set while the user still has to be asked to save the key, also after the app was closed in between.
+    private static let recoveryKeyUnsavedName = "matrix_recovery_key_unsaved"
+
+    private static func saveRecoveryKey(_ key: String?, owner: String?, unsaved: Bool = false) {
         Keychain.set(recoveryKeyName, key)
         Keychain.set(recoveryKeyOwnerName, key == nil ? nil : owner)
+        Keychain.set(recoveryKeyUnsavedName, key != nil && unsaved ? "yes" : nil)
+    }
+
+    /// "Later" holds until the app is opened again. Only touch it inside `clientLock`.
+    private var keyLater = false
+
+    func recoveryKeySaveHandled() {
+        Keychain.set(Self.recoveryKeyUnsavedName, nil)
+        backup.offerToSave(nil)
+    }
+
+    func recoveryKeyLater() {
+        clientLock.withLockUnchecked { keyLater = true }
+        backup.offerToSave(nil)
     }
 
     func recoveryKey() async -> String? { Keychain.get(Self.recoveryKeyName) }
@@ -580,6 +648,152 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         } catch {
             return nil
         }
+    }
+
+    // MARK: Between opening chats
+
+    /// Changes what's known about the chats, and shows it.
+    private func updateActivity(_ change: () -> Void) {
+        clientLock.withLockUnchecked {
+            change()
+            activity.set(waiting: waitingIds, unread: unreadIds)
+        }
+    }
+
+    func prepare(_ matches: [Match]) async {
+        let mayStart = clientLock.withLockUnchecked { () -> Bool in
+            guard !preparing else { return false }
+            preparing = true
+            return true
+        }
+        guard mayStart else { return }
+        defer { clientLock.withLockUnchecked { preparing = false } }
+
+        let ids = Set(matches.map(\.id))
+        var ended: [TaskHandle] = []
+        updateActivity {
+            waitingIds.formIntersection(ids)
+            unreadIds.formIntersection(ids)
+            for id in messageWatches.keys where !ids.contains(id) {
+                if let handle = messageWatches[id] { ended.append(handle) }
+            }
+            messageWatches = messageWatches.filter { ids.contains($0.key) }
+        }
+        ended.forEach { $0.cancel() }
+        guard !matches.isEmpty, let c = await clientInBackground() else { return }
+        for match in matches {
+            guard !Task.isCancelled else { return }
+            if !clientLock.withLockUnchecked({ haveChat.contains(match.id) }), let has = await matchHasChat(match) {
+                updateActivity {
+                    if has {
+                        haveChat.insert(match.id)
+                        waitingIds.remove(match.id)
+                    } else {
+                        waitingIds.insert(match.id)
+                    }
+                }
+            }
+            // A failure is tried again in a minute; opening the chat shows what's wrong.
+            try? await watchForMessages(c, match: match)
+        }
+    }
+
+    /// The chat client, set up first if this account has never used chat. Nil if that's not possible now.
+    private func clientInBackground() async -> Client? {
+        if let c = try? await getClient(provision: false) { return c }
+        let mayTry = clientLock.withLockUnchecked {
+            // With a saved session chat is set up already, it just couldn't be opened now.
+            Self.savedSession() == nil && !chatsElsewhere && Date() >= nextSetupAt
+        }
+        guard mayTry, NetworkMonitor.shared.isOnline else { return nil }
+        do {
+            return try await getClient()
+        } catch {
+            clientLock.withLockUnchecked { nextSetupAt = Date().addingTimeInterval(15 * 60) }
+            return nil
+        }
+    }
+
+    /// Joins the match's chat if they started one (after the same checks as opening it) and looks out for new messages.
+    private func watchForMessages(_ c: Client, match: Match) async throws {
+        let (known, isWatched) = clientLock.withLockUnchecked { (roomIds[match.id], messageWatches[match.id] != nil) }
+        guard !isWatched else { return }
+        // Never creates a chat: only one that's known already.
+        let pinned = chatPins(of: try c.userId()).chats[match.id]?.roomId
+        guard let roomId = match.roomId ?? known ?? pinned, var room = try c.getRoom(roomId: roomId) else { return }
+        if room.membership() == .invited {
+            var invited = match
+            invited.roomId = roomId
+            room = try await self.room(for: invited)
+        }
+        guard room.membership() == .joined else { return }
+        let chat = room
+        let handle = chat.subscribeToRoomInfoUpdates(listener: RoomInfoWatcher { [weak self] _ in
+            Task { [weak self] in await self?.checkUnread(chat, match: match) }
+        })
+        let kept = clientLock.withLockUnchecked { () -> Bool in
+            // Not if this chat account was removed from the phone just now.
+            guard client === c, messageWatches[match.id] == nil else { return false }
+            messageWatches[match.id] = handle
+            return true
+        }
+        guard kept else { return handle.cancel() }
+        await checkUnread(chat, match: match)
+    }
+
+    private func checkUnread(_ room: Room, match: Match) async {
+        switch await room.latestEvent() {
+        case .local, .remote(_, _, true, _, _):
+            // My own newest message means I've read what came before it.
+            updateActivity { unreadIds.remove(match.id) }
+        case .remote(let timestamp, let sender, false, _, let content):
+            guard sender == match.matrixUserId, case .msgLike(let message) = content else { return }
+            // The same messages the chat shows: not a request to check the chat's security, for example.
+            switch message.kind {
+            case .message(let text):
+                if case .other = text.msgType { return }
+            case .unableToDecrypt:
+                break
+            default:
+                return
+            }
+            updateActivity {
+                if Double(timestamp) > (seenTimes()[match.id] ?? 0) {
+                    unreadIds.insert(match.id)
+                } else {
+                    unreadIds.remove(match.id)
+                }
+            }
+        default:
+            return
+        }
+    }
+
+    func markSeen(_ match: Match, at date: Date) async {
+        // Also what the chat doesn't show (a message the server could have written), so the dot can't get stuck.
+        var newest = date.timeIntervalSince1970 * 1000
+        let roomId = clientLock.withLockUnchecked { roomIds[match.id] } ?? match.roomId
+        if let roomId, let c = try? await getClient(provision: false), let room = try? c.getRoom(roomId: roomId),
+           case .remote(let timestamp, _, _, _, _) = await room.latestEvent() {
+            newest = max(newest, Double(timestamp))
+        }
+        updateActivity {
+            var times = seenTimes()
+            if newest > times[match.id] ?? 0 {
+                times[match.id] = newest
+                seen = times
+                Keychain.set(Self.seenName, (try? JSONEncoder().encode(times)).flatMap { String(data: $0, encoding: .utf8) })
+            }
+            unreadIds.remove(match.id)
+        }
+    }
+
+    /// Call inside `clientLock`.
+    private func seenTimes() -> [String: Double] {
+        if let seen { return seen }
+        let saved = Keychain.get(Self.seenName).flatMap { try? JSONDecoder().decode([String: Double].self, from: Data($0.utf8)) } ?? [:]
+        seen = saved
+        return saved
     }
 
     /// Chat accounts are all called "Vindhu member"; the match list has the real (or "Anonymous") name.
@@ -889,7 +1103,11 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         try? await enc.waitForE2eeInitializationTasks()
         switch enc.recoveryState() {
         case .enabled:
-            showBackup(.on, owner: owner)
+            // The app was closed before the user saved the key: ask again.
+            if showBackup(.on, owner: owner), !clientLock.withLockUnchecked({ keyLater }),
+               Keychain.get(Self.recoveryKeyUnsavedName) != nil {
+                backup.offerToSave(Keychain.get(Self.recoveryKeyName))
+            }
         case .disabled:
             await createBackup(enc, owner: owner)
         case .incomplete:
@@ -928,7 +1146,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
             // Not once signing out has removed the session: what's set here would outlive it.
             clientLock.withLockUnchecked {
                 guard !Task.isCancelled, Self.savedSession()?.userId == owner else { return }
-                Self.saveRecoveryKey(key, owner: owner)
+                Self.saveRecoveryKey(key, owner: owner, unsaved: true)
                 backup.offerToSave(key)
                 backup.set(.on)
             }
@@ -1322,6 +1540,20 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
             watched.removeAll()
             return old
         }
+        var chats: [TaskHandle] = []
+        updateActivity {
+            chats = Array(messageWatches.values)
+            messageWatches = [:]
+            haveChat = []
+            waitingIds = []
+            unreadIds = []
+            seen = nil
+            Keychain.set(Self.seenName, nil)
+            nextSetupAt = .distantPast
+            keyLater = false
+        }
+        chats.forEach { $0.cancel() }
+        activity.forgetDrafts()
         keys.forEach { $0.cancel() }
         handles.forEach { $0.cancel() }
         syncStateHandle?.cancel()
@@ -1367,6 +1599,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
     /// The API session expired. Only sync stops: the chat account, its keys and the recovery key
     /// stay on this phone, so signing in again brings everything back.
     func pause() async {
+        activity.forgetDrafts()
         // Also while chat is still starting (`clientTask`): `makeClient` then stops sync itself.
         let running = clientLock.withLockUnchecked { () -> SyncService? in
             guard client != nil || clientTask != nil, !paused else { return nil }
@@ -1386,6 +1619,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
             if let pending = clientLock.withLockUnchecked({ clientTask }) { _ = try? await pending.value }
             chatsElsewhere = false
             rateLimitedUntil = .distantPast
+            clientLock.withLockUnchecked { nextSetupAt = .distantPast }
             signedInMatrixUser = matrixUserId
         }
         // The recovery key outlives the session (moving chats keeps it), so it's checked on its own:
@@ -1399,7 +1633,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         let owner = Keychain.get(Self.recoveryKeyOwnerName)
         if let key = Keychain.get(Self.recoveryKeyName) {
             if owner == nil, savedUser == matrixUserId {
-                Self.saveRecoveryKey(key, owner: matrixUserId)
+                Self.saveRecoveryKey(key, owner: matrixUserId, unsaved: Keychain.get(Self.recoveryKeyUnsavedName) != nil)
             } else if let owner, owner != matrixUserId {
                 Self.saveRecoveryKey(nil, owner: nil)
             } else if owner == nil, let savedUser, savedUser != matrixUserId {

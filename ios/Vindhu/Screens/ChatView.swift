@@ -79,8 +79,24 @@ struct ChatView: View {
 
     // Split into parts: one long modifier chain was too much for the Swift type checker.
     var body: some View {
-        resultDialogs(actionDialogs(backgroundWork(scaffold)))
+        resultDialogs(actionDialogs(backgroundWork(remembering(scaffold))))
             .hiddenWhenInactive()
+    }
+
+    /// Keeps the text typed so far while the app runs, and notes what has been read.
+    private func remembering<V: View>(_ content: V) -> some View {
+        content
+            .onAppear {
+                if draft.isEmpty { draft = model.chat.activity.drafts[match.id] ?? "" }
+                model.chat.backup.chatOpen = true
+            }
+            .onDisappear { model.chat.backup.chatOpen = false }
+            .onChange(of: draft) { _, text in
+                model.chat.activity.drafts[match.id] = text.isBlank ? nil : text
+            }
+            .onChange(of: messages.last(where: { !$0.isOwn })?.timestamp) { _, newest in
+                if let newest { Task { await model.chat.markSeen(match, at: newest) } }
+            }
     }
 
     private var scaffold: some View {

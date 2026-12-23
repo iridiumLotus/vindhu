@@ -28,10 +28,12 @@ struct ChatsView: View {
                                     Avatar(seed: m.profile.id, art: m.profile.art, hue: m.profile.artHue)
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(m.profile.displayName).font(.headline)
-                                        Text(m.roomId == nil ? "New match · say salaam" : subtitle(m.profile))
-                                            .font(.caption).foregroundStyle(Palette.muted)
+                                        secondLine(m)
                                     }
                                     Spacer()
+                                    if isUnread(m) {
+                                        Circle().fill(Palette.tint).frame(width: 10, height: 10).accessibilityHidden(true)
+                                    }
                                     Image(systemName: "chevron.right").foregroundStyle(.tertiary)
                                 }
                             }
@@ -58,6 +60,26 @@ struct ChatsView: View {
         .onChange(of: NetworkMonitor.shared.isOnline) { _, online in
             if online && loadError != nil { Task { await load() } }
         }
+    }
+
+    private func isUnread(_ m: Match) -> Bool {
+        model.chat.activity.unread.contains(m.id) && !model.chat.activity.waiting.contains(m.id)
+    }
+
+    private func secondLine(_ m: Match) -> some View {
+        let unread = isUnread(m)
+        let text = if model.chat.activity.waiting.contains(m.id) {
+            "Waiting for \(m.profile.displayName) to open their chats"
+        } else if unread {
+            "New message"
+        } else if m.roomId == nil {
+            "New match · say salaam"
+        } else {
+            subtitle(m.profile)
+        }
+        return Text(text)
+            .font(unread ? .caption.weight(.semibold) : .caption)
+            .foregroundStyle(unread ? Palette.tint : Palette.muted)
     }
 
     private func load() async {

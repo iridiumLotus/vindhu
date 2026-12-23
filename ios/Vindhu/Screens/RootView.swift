@@ -71,20 +71,25 @@ struct MainTabs: View {
     /// People answered or blocked outside Discover, and how often someone was unblocked: Discover keeps up with both.
     @State private var answered: [String] = []
     @State private var unblocks = 0
+    /// Goes up on a new match, so chat is made ready for it at once.
+    @State private var matchedNow = 0
+    @Environment(\.scenePhase) private var scenePhase
 
     init(me: Profile) { _me = State(initialValue: me) }
 
     var body: some View {
         TabView(selection: $tab) {
             Tab("Discover", systemImage: "sparkles", value: MainTab.discover) {
-                NavigationStack { DiscoverView(myGender: me.gender, openFirst: model.demoStart == .detail, answered: answered, reload: unblocks) }
+                NavigationStack { DiscoverView(myGender: me.gender, openFirst: model.demoStart == .detail, answered: answered, reload: unblocks,
+                                               onMatch: { matchedNow += 1 }) }
             }
             Tab("Interests", systemImage: "heart.fill", value: MainTab.interests) {
-                NavigationStack { InterestsView(onMatched: { tab = .chats }, onAnswered: { answered.append($0) }) }
+                NavigationStack { InterestsView(onMatched: { matchedNow += 1; tab = .chats }, onAnswered: { answered.append($0) }, onMatch: { matchedNow += 1 }) }
             }
             Tab("Chats", systemImage: "bubble.left.and.bubble.right.fill", value: MainTab.chats) {
                 NavigationStack { ChatsView(autoOpenFirst: model.demoStart == .chat || model.demoStart == .verify) }
             }
+            .badge(model.chat.activity.unread.count)
             Tab("Me", systemImage: "person.crop.circle", value: MainTab.me) {
                 NavigationStack { MeView(me: $me, onUnblocked: { unblocks += 1 }) }
             }
@@ -95,6 +100,13 @@ struct MainTabs: View {
         // Offer to save a new recovery key, or ask for it on a new phone.
         .overlay { BackupPrompts() }
         .tint(Palette.tint)
+        // Chat gets ready on its own while the app is open, so the other person can write before a chat is opened here.
+        .task(id: "\(scenePhase == .active)-\(matchedNow)") {
+            while scenePhase == .active, !Task.isCancelled {
+                if let matches = try? await model.repository.matches() { await model.chat.prepare(matches) }
+                try? await Task.sleep(for: .seconds(60))
+            }
+        }
         .onAppear {
             switch model.demoStart {
             case .interests: tab = .interests
