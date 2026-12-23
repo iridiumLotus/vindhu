@@ -795,6 +795,8 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
     }
 
     private func makeClient(reset: Bool) async throws -> Client {
+        // One sign-in from start to end: if someone else signs in meanwhile, this setup must not speak for them.
+        let token = Keychain.get("api_token")
         let c: Client
         if let saved = Self.savedSession() {
             try checkHomeserver(saved.homeserverUrl)
@@ -811,7 +813,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         } else {
             let creds: MatrixCredentials
             do {
-                creds = try await api.matrixCredentials(reset: reset)
+                creds = try await api.matrixCredentials(reset: reset, token: token)
             } catch let e as APIError where e.code == "chat_already_set_up" {
                 chatsElsewhere = true
                 throw ChatSetupError.onAnotherPhone
@@ -838,7 +840,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
                 try await changePassword(homeserver: s.homeserverUrl, accessToken: s.accessToken, userId: s.userId,
                                          current: creds.password, new: devicePassword)
                 Keychain.set("matrix_device_password", devicePassword)
-                try await api.matrixClaimed()
+                try await api.matrixClaimed(token: token)
             } catch {
                 try? await c.logout()
                 try? FileManager.default.removeItem(at: Self.dataDir)
@@ -1664,7 +1666,8 @@ private final class TimelineCollector: TimelineListener, @unchecked Sendable {
             if code == .sentInClear || code == .mismatchedSender { return nil }
             // Any other red shield: from a device the sender never confirmed (or that changed). That
             // can be innocent (a new phone still settling in) but could also be a device someone else added.
-            unconfirmedSender = !event.isOwn
+            // That goes for my own account too: what this phone sent itself never gets one.
+            unconfirmedSender = true
         case .grey:
             // The key came from the chat backup, which doesn't prove who made it. Normal after moving
             // phones, but the server could also put a key of its own in there.

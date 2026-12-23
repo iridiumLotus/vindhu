@@ -164,8 +164,8 @@ struct ChatMessage: Identifiable, Equatable {
     var identityChanged = false
     /// Set for a photo message (then `body` is just "Photo").
     var photo: ChatPhoto? = nil
-    /// Encrypted, but the app couldn't confirm it came from the other person's own phone (a device
-    /// they never set up, or one that changed). Shown with a warning; see docs/THREAT_MODEL.md.
+    /// Encrypted, but the app couldn't confirm it came from the sender's own phone (a device they
+    /// never set up, or one that changed). Also set on my own messages: another device wrote as me. Shown with a warning; see docs/THREAT_MODEL.md.
     var unconfirmedSender = false
     /// Read with a key from the chat backup, which can't prove who sent the message.
     var fromBackup = false

@@ -1362,8 +1362,9 @@ private fun TimelineItem.toMessage(allowedSenders: Set<String>): ChatMessage? {
     // Encrypted by someone other than the account it claims to be from: not shown either.
     if (shield?.code == TimelineEventShieldStateCode.SENT_IN_CLEAR || shield?.code == TimelineEventShieldStateCode.MISMATCHED_SENDER) return null
     // Any other red shield: from a device the sender never confirmed (or that changed). That can be
-    // innocent (a new phone still settling in) but could also be a device someone else added.
-    val unconfirmed = shield != null && !event.isOwn
+    // innocent (a new phone still settling in) but could also be a device someone else added. That
+    // goes for my own account too: what this phone sent itself never gets one.
+    val unconfirmed = shield != null
     // Grey: the key came from the chat backup, which doesn't prove who made it. Normal after moving
     // phones, but the server could also put a key of its own in there.
     val fromBackup = anyShield is ShieldState.Grey

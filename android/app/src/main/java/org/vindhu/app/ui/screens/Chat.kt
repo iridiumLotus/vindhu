@@ -642,14 +642,16 @@ private fun IdentityChangedBanner(name: String, onTrust: () -> Unit) {
 @Composable
 private fun Bubble(m: ChatMessage, backupNote: Boolean, onOpenPhoto: (ChatPhoto) -> Unit, onRetry: () -> Unit) {
     if (!m.unconfirmedSender && !backupNote) return BubbleBody(m, onOpenPhoto, onRetry)
-    Column {
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = if (m.isOwn) Alignment.End else Alignment.Start) {
         BubbleBody(m, onOpenPhoto, onRetry)
         Text(
-            if (m.unconfirmedSender) "⚠ Couldn't confirm this came from their phone. Check with them before you trust it."
+            if (m.unconfirmedSender && m.isOwn) "⚠ Couldn't confirm this came from your phone. If you didn't write it, tell them."
+            else if (m.unconfirmedSender) "⚠ Couldn't confirm this came from their phone. Check with them before you trust it."
             else "Restored from your chat backup, so the sender can't be confirmed.",
             style = MaterialTheme.typography.labelSmall,
             color = LocalPalette.current.textMuted,
-            modifier = Modifier.widthIn(max = 290.dp).padding(start = 6.dp, top = 4.dp),
+            textAlign = if (m.isOwn) TextAlign.End else TextAlign.Start,
+            modifier = Modifier.widthIn(max = 290.dp).padding(start = 6.dp, end = 6.dp, top = 4.dp),
         )
     }
 }

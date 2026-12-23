@@ -44,7 +44,8 @@ class ApiClient(
         http.newCall(builder.build()).execute().use { res ->
             val text = res.body.string()
             if (!res.isSuccessful) {
-                if (res.code == 401 && token != null) onUnauthorized()
+                // Only the sign-in that was refused ends, not a newer one that took its place meanwhile.
+                if (res.code == 401 && token != null && token == tokenProvider()) onUnauthorized()
                 val obj = runCatching { json.decodeFromString<JsonObject>(text) }.getOrNull()
                 val code = runCatching { obj?.get("error")?.jsonPrimitive?.content }.getOrNull()
                 val retryAfter = runCatching { obj?.get("retryAfter")?.jsonPrimitive?.content?.toIntOrNull() }.getOrNull()

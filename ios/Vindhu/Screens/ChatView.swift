@@ -433,15 +433,18 @@ struct ChatView: View {
     @ViewBuilder
     private func bubble(_ m: ChatMessage, backupNote: Bool) -> some View {
         if m.unconfirmedSender || backupNote {
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: m.isOwn ? .trailing : .leading, spacing: 4) {
                 bubbleBody(m)
                 Text(m.unconfirmedSender
-                    ? "⚠ Couldn't confirm this came from their phone. Check with them before you trust it."
+                    ? (m.isOwn
+                        ? "⚠ Couldn't confirm this came from your phone. If you didn't write it, tell them."
+                        : "⚠ Couldn't confirm this came from their phone. Check with them before you trust it.")
                     : "Restored from your chat backup, so the sender can't be confirmed.")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
-                    .padding(.leading, 6)
-                    .padding(.trailing, 60)
+                    .multilineTextAlignment(m.isOwn ? .trailing : .leading)
+                    .padding(m.isOwn ? .trailing : .leading, 6)
+                    .padding(m.isOwn ? .leading : .trailing, 60)
             }
         } else {
             bubbleBody(m)

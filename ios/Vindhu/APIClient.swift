@@ -29,10 +29,10 @@ final class APIClient: @unchecked Sendable {
     private struct ErrorBody: Decodable { var error: String?; var retryAfter: Int? }
 
     @discardableResult
-    private func raw(_ method: String, _ path: String, body: Data? = nil) async throws -> Data {
+    private func raw(_ method: String, _ path: String, body: Data? = nil, token given: String?? = nil) async throws -> Data {
         var req = URLRequest(url: URL(string: path, relativeTo: baseURL)!)
         req.httpMethod = method
-        let t = token()
+        let t = given ?? token()
         if let t { req.setValue("Bearer \(t)", forHTTPHeaderField: "Authorization") }
         if let body {
             req.httpBody = body
@@ -44,7 +44,8 @@ final class APIClient: @unchecked Sendable {
         let (data, response) = try await session.data(for: req)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {
-            if status == 401 && t != nil { onUnauthorized?() }
+            // Only the sign-in that was refused ends, not a newer one that took its place meanwhile.
+            if status == 401 && t != nil && t == token() { onUnauthorized?() }
             let body = try? decoder.decode(ErrorBody.self, from: data)
             throw APIError(status: status, code: body?.error ?? "http_\(status)", retryAfter: body?.retryAfter)
         }
@@ -88,12 +89,14 @@ final class APIClient: @unchecked Sendable {
     func acceptTerms() async throws { try await raw("POST", "/v1/me/terms") }
     func deleteAccount() async throws { try await raw("DELETE", "/v1/me") }
     /// One-time chat credentials. `reset` moves chats to this phone and needs a fresh sign-in.
-    func matrixCredentials(reset: Bool = false) async throws -> MatrixCredentials {
-        try await send("POST", "/v1/me/matrix-credentials", ["reset": reset])
+    /// `token` is the sign-in that started the setup, which may no longer be the current one.
+    func matrixCredentials(reset: Bool = false, token: String?) async throws -> MatrixCredentials {
+        let body = try encoder.encode(["reset": reset])
+        return try decoder.decode(MatrixCredentials.self, from: try await raw("POST", "/v1/me/matrix-credentials", body: body, token: .some(token)))
     }
 
     /// Tells the API this phone has replaced the one-time password, so it stops issuing credentials.
-    func matrixClaimed() async throws { try await raw("POST", "/v1/me/matrix-claimed") }
+    func matrixClaimed(token: String?) async throws { try await raw("POST", "/v1/me/matrix-claimed", token: .some(token)) }
 
     /// One page of people. Pass the previous page's `nextCursor` to get the next one.
     func discover(_ f: DiscoverFilter, cursor: String? = nil) async throws -> DiscoverPage {

@@ -104,10 +104,15 @@ class SessionStore(private val context: Context) {
     /** Goes with the chat store it opens: the next one gets its own. */
     suspend fun forgetMatrixStorePassphrase() = write(storePassKey, null)
 
+    /** Removes everything, and the key too: an old copy of the file can't be opened later. */
     suspend fun clear() {
         tokenLock.withLock {
             cachedToken = null
             context.dataStore.edit { it.clear() }
+            // The next value saved makes a new one.
+            synchronized(keyLock) {
+                runCatching { KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(KEY_ALIAS) }
+            }
         }
     }
 
@@ -124,9 +129,14 @@ class SessionStore(private val context: Context) {
 
     // ---- Keystore AES-GCM ----
 
-    private fun key(): SecretKey {
+    private val keyLock = Any()
+
+    private fun key(): SecretKey = synchronized(keyLock) {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (ks.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
+        ks.getKey(KEY_ALIAS, null) as? SecretKey ?: newKey()
+    }
+
+    private fun newKey(): SecretKey {
         val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
         gen.init(
             KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
