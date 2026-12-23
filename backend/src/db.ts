@@ -244,6 +244,12 @@ CREATE TABLE IF NOT EXISTS hides (
   created_at  timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (user_id, target_id)
 );
+
+-- How the person looked in the app when they were blocked, for the list of blocked people: their
+-- profile itself stays out of reach, since they may have blocked the blocker too.
+ALTER TABLE blocks ADD COLUMN IF NOT EXISTS shown_name text;
+ALTER TABLE blocks ADD COLUMN IF NOT EXISTS shown_art smallint;
+ALTER TABLE blocks ADD COLUMN IF NOT EXISTS shown_art_hue smallint;
 `;
 
 export async function migrate(db: Db): Promise<void> {

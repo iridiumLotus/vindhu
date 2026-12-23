@@ -827,12 +827,9 @@ describe("not for me, declined and unblocked", () => {
     const b = await person("Thoha", "male", true);
     await match(a, b);
     await call("POST", `/v1/blocks/${b.id}`, a.token);
-    const mine = (await call("GET", "/v1/blocks", a.token)).body.profiles;
-    expect(mine.map((p: { id: string }) => p.id)).toEqual([b.id]);
-    expect(mine[0].displayName).toBe("Anonymous");
-    expect(mine[0].birthDate).toBeUndefined();
+    expect((await call("GET", "/v1/blocks", a.token)).body.blocked).toEqual([{ id: b.id, displayName: "Anonymous", art: null, artHue: null }]);
     // The blocked person can't see the block or lift it.
-    expect((await call("GET", "/v1/blocks", b.token)).body.profiles).toEqual([]);
+    expect((await call("GET", "/v1/blocks", b.token)).body.blocked).toEqual([]);
     await call("DELETE", `/v1/blocks/${a.id}`, b.token);
     expect(await discover(b.token)).not.toContain(a.id);
     expect((await call("DELETE", `/v1/blocks/${b.id}`, a.token)).body).toEqual({ blocked: false });
@@ -840,6 +837,16 @@ describe("not for me, declined and unblocked", () => {
     expect(await discover(b.token)).toContain(a.id);
     // The match is gone for good.
     expect((await call("GET", "/v1/matches", a.token)).body.matches).toEqual([]);
+  });
+
+  it("shows a blocked person as they were then, not their profile now", async () => {
+    const a = await person("Zeena", "female");
+    const b = await person("Waheed", "male");
+    await call("POST", `/v1/blocks/${b.id}`, a.token);
+    // Blocking back must not become a way to keep looking at someone who doesn't want to be seen.
+    await call("POST", `/v1/blocks/${a.id}`, b.token);
+    await db.query("UPDATE profiles SET display_name = 'Newname', about = 'private' WHERE user_id = $1", [a.id]);
+    expect((await call("GET", "/v1/blocks", b.token)).body).toEqual({ blocked: [{ id: a.id, displayName: "Zeena", art: null, artHue: null }] });
   });
 
   it("doesn't let someone who was declined ask again by blocking and unblocking", async () => {

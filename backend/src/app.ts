@@ -1244,8 +1244,10 @@ export async function buildApp(deps: AppDeps) {
     // The same answer whether or not the account exists (or the review account may reach it).
     if (!(await reviewerMayReach(req.uid, target))) return { blocked: true };
     await db.query(
-      "INSERT INTO blocks (blocker, blocked) SELECT $1, $2 WHERE EXISTS (SELECT 1 FROM users WHERE id = $2) ON CONFLICT DO NOTHING",
-      [req.uid, target],
+      `INSERT INTO blocks (blocker, blocked, shown_name, shown_art, shown_art_hue)
+       SELECT $1, u.id, CASE WHEN p.name_hidden THEN $3 ELSE p.display_name END, p.art, p.art_hue
+       FROM users u LEFT JOIN profiles p ON p.user_id = u.id WHERE u.id = $2 ON CONFLICT DO NOTHING`,
+      [req.uid, target, ANONYMOUS],
     );
     const ended = await db.query<{ room_id: string | null }>(
       "DELETE FROM matches WHERE (user_a = $1 AND user_b = $2) OR (user_a = $2 AND user_b = $1) RETURNING room_id",
@@ -1266,17 +1268,20 @@ export async function buildApp(deps: AppDeps) {
     return { blocked: true };
   });
 
-  /** People I've blocked, so I can change my mind. Nobody can see who blocked them. */
+  /**
+   * People I've blocked, so I can change my mind. Nobody can see who blocked them, and nothing of
+   * their profile is read here: only what was noted at the time (see `blocks` in db.ts).
+   */
   app.get("/v1/blocks", { preHandler: authenticate }, async (req) => {
-    const rows = await db.query<ProfileRow>(
-      `SELECT ${PROFILE_COLS} FROM blocks b JOIN profiles p ON p.user_id = b.blocked
-         JOIN users u ON u.id = p.user_id
+    const rows = await db.query<{ id: string; name: string | null; art: number | null; hue: number | null }>(
+      `SELECT b.blocked AS id, b.shown_name AS name, b.shown_art AS art, b.shown_art_hue AS hue
+       FROM blocks b JOIN users u ON u.id = b.blocked
        WHERE b.blocker = $1 AND NOT u.banned
          AND ($2::text[] IS NULL OR u.email = ANY($2::text[]))
        ORDER BY b.created_at DESC`,
       [req.uid, await reviewerLimit(req.uid)],
     );
-    return { profiles: rows.map((r) => publicProfile(r)) };
+    return { blocked: rows.map((r) => ({ id: r.id, displayName: r.name ?? ANONYMOUS, art: r.art, artHue: r.hue })) };
   });
 
   /** Takes back my own block. The match and its chat don't come back. */
