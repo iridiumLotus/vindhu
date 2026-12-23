@@ -12,7 +12,7 @@ Every room is created encrypted, and Synapse also enforces `encryption_enabled_b
 
 | Data | Why |
 |---|---|
-| Email address | Sign-in. Never shown to other users. |
+| Email address | Sign-in. Also kept in a simple form (without the dots or +tags its provider ignores), so one inbox has one account. New accounts need an address from a big mail provider, which keeps throwaway addresses out but not someone with several real ones. Never shown to other users. |
 | Profile (name, age, atoll, island, job, education, height, marital status, about, optional lifestyle answers and interests) | The server shows it to possible matches and filters on it. |
 | Interests, favourites, matches, blocks, with timestamps | It has to, to run matching. |
 | That two people have a chat room, and when messages are sent and how big they are | Matrix metadata. |

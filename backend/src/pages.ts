@@ -80,7 +80,7 @@ export function privacyPage(contactEmail: string, siteUrl?: string): string {
 <h2>What we collect</h2>
 <table>
 <tr><th>Data</th><th>Why</th></tr>
-<tr><td>Your email address</td><td>To sign you in with a one-time code. It is never shown to other users.</td></tr>
+<tr><td>Your email address</td><td>To sign you in with a one-time code. We also keep it in a simple form (without dots or +tags where the provider ignores them), so one inbox has one account. It is never shown to other users.</td></tr>
 <tr><td>Which version of our <a href="/terms">terms of use</a> you agreed to, and when</td><td>To know that you agreed, and to ask again if they change.</td></tr>
 <tr><td>Your profile: name, gender, date of birth (shown as age), marital status, what you are looking for, and, if you add them, atoll and island, job, education, height, the "about you" text, lifestyle answers (such as smoking or wanting children) and interests</td><td>To show your profile to possible matches and to filter who you see. Your exact birth date is never shown to others. You can hide your name: others then see "Anonymous" until you both choose to share names in a chat.</td></tr>
 <tr><td>Interests, favourites, matches and blocks, with timestamps</td><td>To run matching, and so blocked people can't contact you.</td></tr>

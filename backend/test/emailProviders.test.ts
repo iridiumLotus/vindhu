@@ -51,7 +51,7 @@ describe("sign-in", () => {
       port: 0, databaseUrl: "", jwtSecret: "test-secret", devOtp: false, otpPepper: "p",
       matrix: { internalUrl: "http://matrix", publicUrl: "http://matrix", serverName: "vindhu.test", registrationSharedSecret: "x", passwordPepper: "p" },
       internalToken: "t", contactEmail: "c@vindhu.test", siteUrl: "https://vindhu.test", smtpUrl: null, mailFrom: "x <x@vindhu.test>",
-      reviewEmail: "review@vindhu.test", reviewCode: "123456", testEmails: ["tester@vindhu.test"], adminEmails: [],
+      reviewEmail: "review@vindhu.test", reviewCode: "123456", testEmails: ["tester@vindhu.test", "owner+t@gmail.com", "plain@gmail.com"], adminEmails: [],
       emailProviders: DEFAULT_EMAIL_PROVIDERS,
     };
     app = await buildApp({ db, config, matrix: {} as never, mailer: { async send(to, subject) { sent.push({ to, code: subject.match(/\d{6}/)![0] }); } } });
@@ -109,6 +109,22 @@ describe("sign-in", () => {
     await db.query("INSERT INTO users (email, banned) VALUES ('bad.guy@gmail.com', true)");
     await migrate(db);
     expect(await signIn("badguy+new@gmail.com")).toEqual({ status: 403, body: { error: "banned" } });
+  });
+
+  it("keeps a test address's code, which anyone can see, away from the rest of its inbox", async () => {
+    // Test account "owner+t" next to the owner's own account, and the other way round.
+    await db.query("INSERT INTO users (email) VALUES ('owner@gmail.com'), ('owner+t@gmail.com'), ('plain+me@gmail.com')");
+    await migrate(db);
+    const ids = Object.fromEntries((await db.query<{ id: string; email: string }>("SELECT id, email FROM users")).map((u) => [u.email, u.id]));
+    for (const [test, own] of [["owner+t@gmail.com", "owner@gmail.com"], ["plain@gmail.com", "plain+me@gmail.com"]] as const) {
+      const { devCode } = (await post("/v1/auth/email/request", { email: test })).body;
+      expect((await post("/v1/auth/email/verify", { email: own, code: devCode })).status, own).toBe(401);
+      const r = await post("/v1/auth/email/verify", { email: test, code: devCode });
+      expect(r.status).toBe(200);
+      expect(r.body.userId).not.toBe(ids[own]);
+    }
+    // And another spelling of the inbox never ends up in the shared test account.
+    expect((await signIn("o.wner@gmail.com")).body.userId).toBe(ids["owner@gmail.com"]);
   });
 
   it("leaves two accounts made before this as they were", async () => {

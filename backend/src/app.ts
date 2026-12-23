@@ -582,6 +582,12 @@ export async function buildApp(deps: AppDeps) {
     return OTP_MEMBER_SENDS_PER_HOUR_OVER_LIMIT - (n % OTP_MEMBER_SENDS_SPREAD);
   }
 
+  // Test accounts and the store reviewer's account sign in without reading an inbox, so they are
+  // only ever that exact address: a code for one must not open another account of the same inbox.
+  const exactOnly = [...config.testEmails, ...(config.reviewEmail ? [config.reviewEmail] : [])];
+  /** Whose code and limits these are: the inbox's, so other spellings of an address don't get their own. */
+  const codeKey = (email: string) => (exactOnly.includes(email) ? `only:${email}` : inboxKey(email));
+
   // Sign-in: a one-time code sent by email.
   app.post(
     "/v1/auth/email/request",
@@ -590,8 +596,7 @@ export async function buildApp(deps: AppDeps) {
       const { email: raw } = z.object({ email: z.string().max(320) }).parse(req.body);
       const email = normalizeEmail(raw);
       if (!email) return reply.code(400).send({ error: "invalid_email" });
-      // Codes and limits belong to the inbox, so other spellings of an address don't get their own.
-      const inbox = inboxKey(email);
+      const inbox = codeKey(email);
       const isReview = config.reviewEmail !== null && config.reviewCode !== null && email === config.reviewEmail;
       const isTest = config.devOtp || config.testEmails.includes(email);
       const ipAndEmail = `${rateLimitKey(req.ip)}|${inbox}`;
@@ -700,8 +705,7 @@ export async function buildApp(deps: AppDeps) {
       const body = z.object({ email: z.string().max(320), code: z.string().regex(/^\d{6}$/) }).parse(req.body);
       const email = normalizeEmail(body.email);
       if (!email) return reply.code(400).send({ error: "invalid_email" });
-      // Codes and limits belong to the inbox, so other spellings of an address don't get their own.
-      const inbox = inboxKey(email);
+      const inbox = codeKey(email);
       const isTest = config.devOtp || config.testEmails.includes(email);
       const ipAndEmail = `${rateLimitKey(req.ip)}|${inbox}`;
       if (!isTest) {
@@ -744,8 +748,9 @@ export async function buildApp(deps: AppDeps) {
       const used = await db.query("DELETE FROM email_codes WHERE email = $1 AND code_hash = $2 RETURNING 1", [inbox, expected]);
       if (used.length === 0) return reply.code(401).send({ error: "invalid_code" });
       let users = await db.query<{ id: string; banned: boolean }>(
-        "SELECT id, banned FROM users WHERE email = $1 OR email_key = $2 ORDER BY (email = $1) DESC, banned DESC, created_at LIMIT 1",
-        [email, inbox],
+        `SELECT id, banned FROM users WHERE email = $1 OR (email_key = $2 AND email <> ALL($3::text[]))
+         ORDER BY (email = $1) DESC, banned DESC, created_at LIMIT 1`,
+        [email, inbox, exactOnly],
       );
       if (users.length === 0) {
         // Only now, to someone who has shown the inbox is theirs: saying it any earlier would tell
