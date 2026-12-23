@@ -11,7 +11,7 @@ struct MeView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 16) {
-                ProfileCard(profile: me).frame(height: 520)
+                ProfileCard(profile: asOthersSee).frame(height: 520)
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Appearance")
                         .font(.subheadline.weight(.medium))
@@ -53,6 +53,13 @@ struct MeView: View {
         .navigationDestination(isPresented: $confirmDelete) {
             DeleteAccountView { model.deleteAccount() }
         }
+    }
+
+    /// Others get "Anonymous" from the API while the name is hidden.
+    private var asOthersSee: Profile {
+        var p = me
+        if p.nameHidden { p.displayName = "Anonymous" }
+        return p
     }
 
     /// What Vindhu is, where to send feedback, and the policies.

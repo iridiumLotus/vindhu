@@ -1032,6 +1032,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
                 default:
                     break
                 }
+                if chatPins(of: me).chats[match.id] == nil { try await waitForEncryption(room) }
                 do {
                     try await checkRoom(room, match: match, fromServer: membersFromServer)
                 } catch ChatRoomError.untrusted {
@@ -1046,6 +1047,16 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
             try await Task.sleep(for: .milliseconds(500))
         }
         throw ChatRoomError.notReady
+    }
+
+    /// A room this phone just created reads as not encrypted until its settings have loaded, which
+    /// would make `checkRoom` refuse a good chat. Only waits: the check afterwards decides, and
+    /// nothing is sent before it.
+    private func waitForEncryption(_ room: Room) async throws {
+        for _ in 0..<50 {
+            if try await room.latestEncryptionState() == .encrypted { return }
+            try await Task.sleep(for: .milliseconds(100))
+        }
     }
 
     /// The room must be joined, encrypted, and hold exactly me and the match (they may still be invited).

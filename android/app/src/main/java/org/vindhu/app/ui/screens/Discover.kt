@@ -55,6 +55,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.RangeSlider
 import androidx.compose.material3.RangeSliderState
 import androidx.compose.material3.SliderDefaults
@@ -180,7 +181,7 @@ fun DiscoverScreen(openFirst: Boolean = false) {
 
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
-            ScreenHeader("Discover", if (profiles.isEmpty()) null else "${profiles.size} ${if (profiles.size == 1) "person" else "people"} match your filters") {
+            ScreenHeader("Discover", if (profiles.isEmpty()) null else "${profiles.size} ${if (profiles.size == 1) "person" else "people"} ${if (profiles.size == 1) "matches" else "match"} your filters") {
                 GlassIconButton(Icons.Rounded.Tune, "Filters", { showFilter = true })
             }
             val state = loader.state
@@ -232,7 +233,12 @@ fun DiscoverScreen(openFirst: Boolean = false) {
     }
 
     if (showFilter) {
-        ModalBottomSheet(onDismissRequest = { showFilter = false }, containerColor = LocalPalette.current.base) {
+        ModalBottomSheet(
+            onDismissRequest = { showFilter = false },
+            // Always fully open, so one Back closes it.
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = LocalPalette.current.base,
+        ) {
             FilterSheet(filter) {
                 filter = it
                 saveFilter(prefs, it)
@@ -400,7 +406,7 @@ fun ProfileCard(
                             profile.displayName,
                             style = MaterialTheme.typography.headlineMedium.merge(ContentDirection),
                             color = palette.text,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false),
                         )

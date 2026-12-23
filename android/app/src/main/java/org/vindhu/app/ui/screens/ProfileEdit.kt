@@ -37,6 +37,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
@@ -143,7 +144,10 @@ fun ProfileEditScreen(existing: Profile?, onSaved: (Profile) -> Unit, onBack: ((
         Field("Name", Dv.NAME) {
             TextInput(name, { name = englishLetters(it).take(40) }, "Your first name",
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words))
-            Row(Modifier.fillMaxWidth().padding(start = 6.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier.fillMaxWidth().toggleable(nameHidden, role = Role.Switch) { nameHidden = it }.padding(start = 6.dp, top = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Column(Modifier.weight(1f)) {
                     Text("Keep my name hidden", color = palette.text, style = MaterialTheme.typography.bodyLarge)
                     Text(
@@ -155,7 +159,7 @@ fun ProfileEditScreen(existing: Profile?, onSaved: (Profile) -> Unit, onBack: ((
                 Spacer(Modifier.padding(6.dp))
                 Switch(
                     checked = nameHidden,
-                    onCheckedChange = { nameHidden = it },
+                    onCheckedChange = null,
                     colors = SwitchDefaults.colors(checkedTrackColor = palette.accent),
                 )
             }
@@ -295,15 +299,19 @@ fun ProfileEditScreen(existing: Profile?, onSaved: (Profile) -> Unit, onBack: ((
             initialSelectedDateMillis = (birthDate.takeIf { it.isNotEmpty() }?.let(LocalDate::parse) ?: maxDate.minusYears(7))
                 .atStartOfDay().toInstant(ZoneOffset.UTC).toEpochMilli(),
             yearRange = 1930..maxDate.year,
+            // Nobody under 18: later days can't be picked, by tapping or by typing.
+            selectableDates = remember(maxDate) {
+                object : SelectableDates {
+                    override fun isSelectableDate(utcTimeMillis: Long) = !utcDay(utcTimeMillis).isAfter(maxDate)
+                }
+            },
         )
+        val picked = state.selectedDateMillis?.let(::utcDay)?.takeIf { !it.isAfter(maxDate) }
         DatePickerDialog(
             onDismissRequest = { showDate = false },
             confirmButton = {
-                TextButton(onClick = {
-                    state.selectedDateMillis?.let {
-                        val d = Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate()
-                        birthDate = (if (d.isAfter(maxDate)) maxDate else d).toString()
-                    }
+                TextButton(enabled = picked != null, onClick = {
+                    picked?.let { birthDate = it.toString() }
                     showDate = false
                 }) { Text("OK") }
             },
@@ -311,6 +319,8 @@ fun ProfileEditScreen(existing: Profile?, onSaved: (Profile) -> Unit, onBack: ((
         ) { DatePicker(state) }
     }
 }
+
+private fun utcDay(millis: Long): LocalDate = Instant.ofEpochMilli(millis).atZone(ZoneOffset.UTC).toLocalDate()
 
 @Composable
 private fun Field(english: String, dhivehi: String, content: @Composable () -> Unit) {

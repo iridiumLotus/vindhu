@@ -954,6 +954,7 @@ class MatrixChatService(
                     Membership.LEFT, Membership.BANNED -> throw ChatEndedException()
                     else -> Unit
                 }
+                if (match.id !in chatPins(me).chats) waitForEncryption(room)
                 try {
                     checkRoom(room, match, membersFromServer)
                 } catch (e: UntrustedChatException) {
@@ -968,6 +969,17 @@ class MatrixChatService(
             delay(500)
         }
         throw FriendlyException("This chat isn't ready yet. Try again in a moment.")
+    }
+
+    /**
+     * A room this phone just created reads as not encrypted until its settings have loaded, which
+     * would make [checkRoom] refuse a good chat. Only waits: the check afterwards decides, and
+     * nothing is sent before it.
+     */
+    private suspend fun waitForEncryption(room: Room) {
+        withTimeoutOrNull(5000) {
+            while (room.latestEncryptionState() != EncryptionState.ENCRYPTED) delay(100)
+        }
     }
 
     /**

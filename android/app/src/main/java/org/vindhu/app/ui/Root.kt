@@ -59,8 +59,10 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
@@ -283,6 +285,9 @@ private val OverlaySaver = Saver<Overlay?, String>(
 private fun TabBar(selected: Tab, onSelect: (Tab) -> Unit, modifier: Modifier = Modifier) {
     val palette = LocalPalette.current
     val itemWidth = 82.dp
+    // The tabs have a fixed width: with very large text the labels stop growing before they're cut off.
+    val density = LocalDensity.current
+    val labelDensity = Density(density.density, density.fontScale.coerceAtMost(1.3f))
     val lensX by animateDpAsState(
         targetValue = itemWidth * selected.ordinal,
         animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
@@ -319,13 +324,15 @@ private fun TabBar(selected: Tab, onSelect: (Tab) -> Unit, modifier: Modifier = 
                             tint = if (active) palette.accent else palette.textMuted,
                             modifier = Modifier.size(22.dp),
                         )
-                        Text(
-                            t.label,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (active) palette.accent else palette.textMuted,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+                        CompositionLocalProvider(LocalDensity provides labelDensity) {
+                            Text(
+                                t.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (active) palette.accent else palette.textMuted,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                     }
                 }
             }

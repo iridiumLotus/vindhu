@@ -71,7 +71,9 @@ fun MeScreen(me: Profile, onEdit: () -> Unit, onSecurity: () -> Unit, onSignOut:
     // Scrolls below the status bar, so the card never slides under the clock.
     Column(Modifier.fillMaxSize().statusBarsPadding().verticalScroll(rememberScrollState())) {
         ScreenHeader("Me", if (demo) "Demo mode · sample data" else "How others see you")
-        ProfileCard(me, onInterest = null, onFavorite = null, modifier = Modifier.padding(horizontal = 16.dp).fillMaxWidth().height(520.dp))
+        // Others get "Anonymous" from the API while the name is hidden.
+        val shown = if (me.nameHidden) me.copy(displayName = "Anonymous") else me
+        ProfileCard(shown, onInterest = null, onFavorite = null, modifier = Modifier.padding(horizontal = 16.dp).fillMaxWidth().height(520.dp))
         Spacer(Modifier.height(16.dp))
         Panel(Modifier.padding(horizontal = 16.dp).fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
             Column(Modifier.padding(16.dp)) {

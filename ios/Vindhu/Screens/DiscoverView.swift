@@ -109,7 +109,7 @@ struct DiscoverView: View {
 
     private var subtitle: String {
         if loading || profiles.isEmpty { return "" }
-        return "\(profiles.count) \(profiles.count == 1 ? "person" : "people") match your filters"
+        return profiles.count == 1 ? "1 person matches your filters" : "\(profiles.count) people match your filters"
     }
 
     private func load() async {
@@ -290,7 +290,7 @@ struct ProfileCard: View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(profile.displayName)
                     .font(.title.weight(.semibold))
-                    .lineLimit(1)
+                    .lineLimit(2)
                     .environment(\.layoutDirection, profile.displayName.contentDirection)
                 Text("\(profile.age)")
                     .font(.title2)
