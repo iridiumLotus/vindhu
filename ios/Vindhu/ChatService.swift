@@ -1069,16 +1069,17 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         guard try await room.latestEncryptionState() == .encrypted else { throw ChatRoomError.untrusted }
         let (present, gone) = try await membersOf(room, fromServer: fromServer)
         let us: Set<String> = [room.ownUserId(), match.matrixUserId]
-        // Someone else first: a stranger in the match's place isn't an ended chat.
-        guard present.isSubset(of: us) else { throw ChatRoomError.untrusted }
+        // Someone else first: a stranger in the match's place isn't an ended chat. One who left counts
+        // too: nobody else can ever be invited, so the server put them there and could do it again.
+        guard present.union(gone).isSubset(of: us) else { throw ChatRoomError.untrusted }
         if gone.contains(match.matrixUserId) { throw ChatRoomError.ended }
         guard present == us else { throw ChatRoomError.untrusted }
     }
 
     /// By the member list kept by sync. False if it can't be read (it's checked again before every send).
     private func hasStranger(_ room: Room, match: Match) async -> Bool {
-        guard let (present, _) = try? await membersOf(room, fromServer: false) else { return false }
-        return !present.isSubset(of: [room.ownUserId(), match.matrixUserId])
+        guard let (present, gone) = try? await membersOf(room, fromServer: false) else { return false }
+        return !present.union(gone).isSubset(of: [room.ownUserId(), match.matrixUserId])
     }
 
     /// Who is in the room (or invited), and who left it.
@@ -1346,6 +1347,8 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         clientLock.withLockUnchecked { Keychain.set("matrix_session", nil) }
         backup.reset()
         Keychain.set("matrix_device_password", nil)
+        // Goes with the chat store it opens: the next one gets its own.
+        Keychain.set("matrix_store_passphrase", nil)
         try? FileManager.default.removeItem(at: Self.dataDir)
         try? FileManager.default.removeItem(at: cacheDir)
     }

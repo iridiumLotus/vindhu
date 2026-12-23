@@ -43,6 +43,7 @@ import kotlinx.coroutines.launch
 import org.vindhu.app.data.InterestBox
 import org.vindhu.app.data.Profile
 import org.vindhu.app.data.place
+import org.vindhu.app.data.userMessage
 import org.vindhu.app.ui.LocalContainer
 import org.vindhu.app.ui.components.Avatar
 import org.vindhu.app.ui.components.CenteredMessage
@@ -107,11 +108,18 @@ fun InterestsScreen(onMatched: () -> Unit) {
     fun unfavourite(p: Profile) {
         scope.launch { runCatching { repo.setFavorite(p.id, false) }.onSuccess { drop(p) } }
     }
-    fun block(p: Profile) { scope.launch { runCatching { repo.block(p.id) }; drop(p) } }
+    fun block(p: Profile) {
+        scope.launch {
+            runCatching { repo.block(p.id) }
+                .onSuccess { drop(p) }
+                .onFailure { snackbar.showSnackbar(it.userMessage("Couldn't block. Try again.")) }
+        }
+    }
     fun report(p: Profile, reason: ReportReason) {
         scope.launch {
             runCatching { repo.report(p.id, reason, "", emptyList()) }
-            snackbar.showSnackbar("Thanks. Our team will review this profile.")
+                .onSuccess { snackbar.showSnackbar("Thanks. Our team will review this profile.") }
+                .onFailure { snackbar.showSnackbar(it.userMessage("Couldn't send your report. Try again.")) }
         }
     }
 

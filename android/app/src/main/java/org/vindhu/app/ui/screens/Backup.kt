@@ -139,8 +139,7 @@ private fun SaveKeyDialog(chat: ChatService, key: String, onDone: () -> Unit) {
                     if (RecoveryKeyVault.save(context, key, chat.myUserId())) {
                         onDone()
                     } else {
-                        copyKey(context, key)
-                        note = "Couldn't save it to Google. The key is copied: keep it somewhere safe."
+                        note = "Couldn't save it to Google. Tap Copy key and keep it somewhere safe."
                     }
                 }
             }) { Text("Save to Google Password Manager") }

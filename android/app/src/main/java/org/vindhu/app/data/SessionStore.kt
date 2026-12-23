@@ -101,6 +101,9 @@ class SessionStore(private val context: Context) {
         return pass
     }
 
+    /** Goes with the chat store it opens: the next one gets its own. */
+    suspend fun forgetMatrixStorePassphrase() = write(storePassKey, null)
+
     suspend fun clear() {
         tokenLock.withLock {
             cachedToken = null

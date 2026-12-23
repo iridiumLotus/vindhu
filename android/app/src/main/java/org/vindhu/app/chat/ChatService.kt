@@ -993,16 +993,17 @@ class MatrixChatService(
         if (room.latestEncryptionState() != EncryptionState.ENCRYPTED) throw UntrustedChatException()
         val (present, gone) = membersOf(room, fromServer)
         val us = setOf(room.ownUserId(), match.matrixUserId)
-        // Someone else first: a stranger in the match's place isn't an ended chat.
-        if (!us.containsAll(present)) throw UntrustedChatException()
+        // Someone else first: a stranger in the match's place isn't an ended chat. One who left counts
+        // too: nobody else can ever be invited, so the server put them there and could do it again.
+        if (!us.containsAll(present + gone)) throw UntrustedChatException()
         if (match.matrixUserId in gone) throw ChatEndedException()
         if (present != us) throw UntrustedChatException()
     }
 
     /** By the member list kept by sync. False if it can't be read (it's checked again before every send). */
     private suspend fun hasStranger(room: Room, match: Match): Boolean {
-        val present = runCatching { membersOf(room, fromServer = false).first }.getOrDefault(emptySet())
-        return (present - setOf(room.ownUserId(), match.matrixUserId)).isNotEmpty()
+        val (present, gone) = runCatching { membersOf(room, fromServer = false) }.getOrNull() ?: return false
+        return (present + gone - setOf(room.ownUserId(), match.matrixUserId)).isNotEmpty()
     }
 
     /** Who is in the room (or invited), and who left it. */
@@ -1217,6 +1218,7 @@ class MatrixChatService(
             keyToSave.value = null
             store.setMatrixSession(null)
             store.setMatrixDevicePassword(null)
+            store.forgetMatrixStorePassphrase()
             deleteChatStore()
         }
     }

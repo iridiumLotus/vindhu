@@ -29,6 +29,7 @@ import androidx.compose.material.icons.outlined.WorkOutline
 import androidx.compose.ui.text.font.FontWeight
 import org.vindhu.app.ui.theme.DarkPalette
 import org.vindhu.app.data.place
+import org.vindhu.app.data.userMessage
 import androidx.compose.material3.Icon
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.foundation.layout.Box
@@ -162,11 +163,18 @@ fun DiscoverScreen(openFirst: Boolean = false) {
             }
         }
     }
-    fun block(p: Profile) { scope.launch { runCatching { repo.block(p.id) }; remove(p) } }
+    fun block(p: Profile) {
+        scope.launch {
+            runCatching { repo.block(p.id) }
+                .onSuccess { remove(p) }
+                .onFailure { snackbar.showSnackbar(it.userMessage("Couldn't block. Try again.")) }
+        }
+    }
     fun report(p: Profile, reason: ReportReason) {
         scope.launch {
             runCatching { repo.report(p.id, reason, "", emptyList()) }
-            snackbar.showSnackbar("Thanks. Our team will review this profile.")
+                .onSuccess { snackbar.showSnackbar("Thanks. Our team will review this profile.") }
+                .onFailure { snackbar.showSnackbar(it.userMessage("Couldn't send your report. Try again.")) }
         }
     }
 

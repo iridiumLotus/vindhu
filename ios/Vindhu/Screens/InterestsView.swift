@@ -115,13 +115,21 @@ struct InterestsView: View {
     }
 
     private func block(_ p: Profile) async {
-        try? await model.repository.block(p.id)
-        drop(p)
+        do {
+            try await model.repository.block(p.id)
+            drop(p)
+        } catch {
+            show(friendlyMessage(error, fallback: "Couldn't block. Try again."))
+        }
     }
 
     private func report(_ p: Profile, _ reason: ReportReason) async {
-        try? await model.repository.report(p.id, reason: reason, evidence: [])
-        show("Thanks. Our team will review this profile.")
+        do {
+            try await model.repository.report(p.id, reason: reason, evidence: [])
+            show("Thanks. Our team will review this profile.")
+        } catch {
+            show(friendlyMessage(error, fallback: "Couldn't send your report. Try again."))
+        }
     }
 
     private func show(_ message: String) {

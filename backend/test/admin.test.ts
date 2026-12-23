@@ -500,6 +500,13 @@ describe("moderating reports", () => {
     // Other addresses on the server's own network still are.
     expect((await from("172.18.0.5")).statusCode).toBe(200);
     expect((await from("192.168.1.20")).statusCode).toBe(200);
+    // What such a visitor writes in X-Forwarded-For isn't believed either; what Caddy writes is.
+    const claiming = (remoteAddress: string, ip: string) =>
+      gw.inject({ method: "GET", url: "/admin", remoteAddress, headers: { host: "api.vindhu.test", "x-forwarded-for": ip } });
+    expect((await claiming("172.18.0.1", "10.0.0.1")).statusCode).toBe(404);
+    expect((await claiming("::ffff:172.18.0.1", "10.0.0.1")).statusCode).toBe(404);
+    expect((await claiming("172.18.0.5", "198.51.100.9")).statusCode).toBe(404);
+    expect((await claiming("172.18.0.5", "192.168.1.20")).statusCode).toBe(200);
     await gw.close();
   });
 

@@ -65,6 +65,17 @@ presence:
 # Every room is end-to-end encrypted from the moment it is created.
 encryption_enabled_by_default_for_room_type: all
 
+# Sign-ins to chat. Their passwords are random and 256 bits long, so these limits aren't there to stop
+# guessing. By default 5 sign-ins would use up a whole address, which many phones on one mobile
+# network can share, and a few wrong passwords would hold up someone else's.
+rc_login:
+  address:
+    per_second: 0.1
+    burst_count: 30
+  failed_attempts:
+    per_second: 1
+    burst_count: 60
+
 # Chat photos are re-encoded by the apps to well under 1 MB. These caps keep any one account
 # (whatever client it uses) from filling the disk.
 max_upload_size: 5M

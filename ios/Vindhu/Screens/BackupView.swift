@@ -160,8 +160,7 @@ private struct SaveKeyCard: View {
                 if RecoveryKeyVault.save(key) {
                     onDone()
                 } else {
-                    copyKey(key)
-                    note = "Couldn't save it to iCloud Keychain. The key is copied: keep it somewhere safe."
+                    note = "Couldn't save it to iCloud Keychain. Tap Copy key and keep it somewhere safe."
                 }
             }
             .padding(.top, 8)

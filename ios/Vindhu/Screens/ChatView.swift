@@ -17,6 +17,9 @@ struct ChatView: View {
     @State private var error: String?
     /// Opening the chat failed (offline, server down): offered again with Try again.
     @State private var openError: String?
+    /// The chat isn't one the app will use (see ChatRoomError.untrusted): it can only be reported or left.
+    @State private var untrusted = false
+    @State private var untrustedShown = false
     @State private var reporting = false
     @State private var reportBusy = false
     @State private var reportError: String?
@@ -220,6 +223,9 @@ struct ChatView: View {
                 needsSignIn = true
             } catch ChatRoomError.ended {
                 chatEnded()
+            } catch ChatRoomError.untrusted {
+                untrusted = true
+                untrustedShown = true
             } catch is CancellationError {
                 // The view went away.
             } catch {
@@ -308,7 +314,7 @@ struct ChatView: View {
             Text(nameSharedMessage)
         }
         .alert("Report sent", isPresented: $reportThanks) {
-            Button("OK") {}
+            Button("OK") { if untrusted { dismiss() } }
         } message: {
             Text("Thanks. We'll review this report.")
         }
@@ -316,10 +322,14 @@ struct ChatView: View {
             Button("Try again") { openError = nil; reload += 1 }
             Button("Back", role: .cancel) { openError = nil; dismiss() }
         } message: { Text(openError ?? "") }
+        .alert("Chat", isPresented: $untrustedShown) {
+            Button("Report") { reportError = nil; reporting = true }
+            Button("Back", role: .cancel) { dismiss() }
+        } message: { Text("Something is wrong with this chat, so Vindhu won't use it. Please report it.") }
         .alert("Chat", isPresented: errorShown) {
             Button("OK") { error = nil }
         } message: { Text(error ?? "") }
-        .sheet(isPresented: $reporting) {
+        .sheet(isPresented: $reporting, onDismiss: { if untrusted && !reportThanks { untrustedShown = true } }) {
             // Only real, readable messages can be shared, and nothing is shared unless picked.
             ReportSheet(
                 name: match.profile.displayName,

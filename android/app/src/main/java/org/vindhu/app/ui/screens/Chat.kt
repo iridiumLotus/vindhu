@@ -91,6 +91,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
 import org.vindhu.app.chat.ChatEndedException
 import org.vindhu.app.chat.ChatsOnAnotherPhoneException
+import org.vindhu.app.chat.UntrustedChatException
 import org.vindhu.app.chat.FreshSignInRequiredException
 import org.vindhu.app.data.ChatMessage
 import org.vindhu.app.data.Match
@@ -122,6 +123,8 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
     var error by remember { mutableStateOf<String?>(null) }
     // Opening the chat failed (offline, server down): offered again with Try again.
     var openError by remember { mutableStateOf<String?>(null) }
+    // The chat isn't one the app will use (see UntrustedChatException): it can only be reported or left.
+    var untrusted by remember { mutableStateOf(false) }
     var askMove by remember { mutableStateOf(false) }
     var moving by remember { mutableStateOf(false) }
     var needsSignIn by remember { mutableStateOf(false) }
@@ -132,6 +135,7 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
             when (it) {
                 is ChatsOnAnotherPhoneException -> askMove = true
                 is ChatEndedException -> ended = true
+                is UntrustedChatException -> untrusted = true
                 is FreshSignInRequiredException -> needsSignIn = true
                 else -> openError = it.userMessage("Couldn't open this chat. Check your connection and try again.")
             }
@@ -493,6 +497,15 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
         )
     }
 
+    if (untrusted && !reporting && !reportThanks) {
+        AlertDialog(
+            onDismissRequest = onBack,
+            text = { Text("Something is wrong with this chat, so Vindhu won't use it. Please report it.") },
+            confirmButton = { TextButton({ reportError = null; reporting = true }) { Text("Report") } },
+            dismissButton = { TextButton(onBack) { Text("Back") } },
+        )
+    }
+
     error?.let {
         AlertDialog(
             onDismissRequest = { error = null },
@@ -581,9 +594,9 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
 
     if (reportThanks) {
         AlertDialog(
-            onDismissRequest = { reportThanks = false },
+            onDismissRequest = { if (untrusted) onBack() else reportThanks = false },
             text = { Text("Thanks. We'll review this report.") },
-            confirmButton = { TextButton({ reportThanks = false }) { Text("OK") } },
+            confirmButton = { TextButton({ if (untrusted) onBack() else reportThanks = false }) { Text("OK") } },
         )
     }
 }

@@ -11,7 +11,7 @@ import { LogMailer, normalizeEmail, type Mailer } from "./mail.js";
 import { deleteAccountPage, privacyPage, TERMS_VERSION, termsPage } from "./pages.js";
 import { signInEmail } from "./emails.js";
 import { deleteExpiredSignUps, registerWaitlist } from "./waitlist.js";
-import { notifyModerators, registerAdmin } from "./admin.js";
+import { isPrivateAddress, notifyModerators, registerAdmin } from "./admin.js";
 import { cleanAbout, createWordFilter, englishLetters, STAND_INS } from "./wordFilter.js";
 
 declare module "@fastify/jwt" {
@@ -241,6 +241,7 @@ export async function buildApp(deps: AppDeps) {
   const isRude = createWordFilter(config.blockedWords);
   // Only proxies on our own network (Caddy, a Cloudflare tunnel) are trusted. The client's address
   // is the last one they add, so X-Forwarded-For values a client writes itself can't dodge IP limits.
+  // Docker's gateway isn't one of them: some outside visitors' own connections come from there.
   const app = Fastify({
     // Request logs leave out query strings: waitlist links carry a token there.
     logger: deps.logger
@@ -250,7 +251,7 @@ export async function buildApp(deps: AppDeps) {
           },
         }
       : false,
-    trustProxy: "loopback, linklocal, uniquelocal",
+    trustProxy: (ip: string) => isPrivateAddress(ip) && ip.replace(/^::ffff:/, "") !== config.dockerGateway,
   });
 
   await app.register(cors, { origin: false });
