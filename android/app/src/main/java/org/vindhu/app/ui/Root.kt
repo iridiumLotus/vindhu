@@ -228,6 +228,8 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
             ChatScreen(
                 o.match,
                 onBack = { overlay = null },
+                // They can be in Discover again, or (blocked) no longer.
+                onLeftMatch = discover::reset,
                 autoVerify = vm.demoStart == DemoStart.Verify,
                 onSignInAgain = vm::signInAgain,
             )
@@ -262,6 +264,8 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
                         onMatched = { matchedNow++; tab = Tab.Chats },
                         onAnswered = discover::remove,
                         onMatch = { matchedNow++ },
+                        onUnstarred = discover::unstar,
+                        onWithdrawn = discover::reset,
                     )
                     Tab.Chats -> ChatsScreen(
                         onOpen = { overlay = Overlay.Chat(it) },

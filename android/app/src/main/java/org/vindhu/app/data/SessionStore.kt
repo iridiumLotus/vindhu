@@ -95,9 +95,9 @@ class SessionStore(private val context: Context) {
 
     private val chatSeenKey = stringPreferencesKey("chat_seen")
 
-    /** When the newest message seen in each chat was sent, by match id. Only kept here: nobody is told. */
-    suspend fun chatSeen(): Map<String, Long> =
-        read(chatSeenKey)?.let { runCatching { json.decodeFromString<Map<String, Long>>(it) }.getOrNull() }.orEmpty()
+    /** When the newest message seen in each chat was sent, by match id. Only kept here: nobody is told. Null before the first is noted. */
+    suspend fun chatSeen(): Map<String, Long>? =
+        read(chatSeenKey)?.let { runCatching { json.decodeFromString<Map<String, Long>>(it) }.getOrNull() }
 
     suspend fun setChatSeen(seen: Map<String, Long>?) = write(chatSeenKey, seen?.let { json.encodeToString(it) })
 

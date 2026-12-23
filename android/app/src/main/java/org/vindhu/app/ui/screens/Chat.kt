@@ -113,9 +113,10 @@ import java.util.Date
 import java.util.Locale
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import kotlinx.coroutines.NonCancellable
 
 @Composable
-fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, onSignInAgain: () -> Unit = {}) {
+fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, onSignInAgain: () -> Unit = {}, onLeftMatch: () -> Unit = {}) {
     val container = LocalContainer.current
     val palette = LocalPalette.current
     val scope = rememberCoroutineScope()
@@ -423,12 +424,14 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
                         } else if (text.isNotEmpty() && theyHaveChat == true && !keyHold && !ended) {
                             draft = ""
                             scope.launch {
-                                runCatching { container.chat.send(match, text) }.onFailure {
+                                // Finished even if the chat is closed meanwhile, so the text is either sent or given back.
+                                runCatching { withContext(NonCancellable) { container.chat.send(match, text) } }.onFailure {
                                     if (it is ChatEndedException) {
                                         ended = true
                                     } else {
                                         // Nothing was queued: give the text back so it isn't lost.
                                         if (draft.isEmpty()) draft = text
+                                        container.chat.drafts.putIfAbsent(match.id, text)
                                         error = it.userMessage("Message not sent. Check your connection and try again.")
                                     }
                                 }
@@ -493,7 +496,8 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
         )
     }
 
-    if (ended) {
+    // Not over the report form or its thanks: blocking ends the chat too.
+    if (ended && !reporting && reportThanks == null) {
         var dismissed by remember { mutableStateOf(false) }
         if (!dismissed) {
             AlertDialog(
@@ -541,7 +545,7 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
                     confirmUnmatch = false
                     scope.launch {
                         runCatching { container.repository.unmatch(match.id) }
-                            .onSuccess { onBack() }
+                            .onSuccess { onLeftMatch(); onBack() }
                             .onFailure { error = it.userMessage("Couldn't unmatch. Try again.") }
                     }
                 }) { Text("Unmatch") }
@@ -556,7 +560,7 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
             onConfirm = {
                 scope.launch {
                     runCatching { container.repository.block(match.profile.id) }
-                        .onSuccess { onBack() }
+                        .onSuccess { onLeftMatch(); onBack() }
                         .onFailure { error = it.userMessage("Couldn't block. Try again.") }
                 }
             },
@@ -592,6 +596,7 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
         ) { blocked, message ->
             reporting = false
             reportBlocked = blocked
+            if (blocked) onLeftMatch()
             reportThanks = message
         }
     }

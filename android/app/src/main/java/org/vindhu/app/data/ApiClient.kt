@@ -31,9 +31,10 @@ class ApiClient(
     val json = Json { ignoreUnknownKeys = true; explicitNulls = false; encodeDefaults = true }
     private val jsonType = "application/json".toMediaType()
 
-    suspend fun raw(method: String, path: String, body: String? = null): String = withContext(Dispatchers.IO) {
+    /** [asToken]: a sign-in to speak for instead of the current one. */
+    suspend fun raw(method: String, path: String, body: String? = null, asToken: String? = null): String = withContext(Dispatchers.IO) {
         val builder = Request.Builder().url(baseUrl.trimEnd('/') + path)
-        val token = tokenProvider()
+        val token = asToken ?: tokenProvider()
         token?.let { builder.header("Authorization", "Bearer $it") }
         val reqBody = when {
             body != null -> body.toRequestBody(jsonType)
@@ -68,6 +69,7 @@ class ApiClient(
     @Serializable data class EmailRequest(val email: String)
     @Serializable data class EmailVerify(val email: String, val code: String)
     @Serializable data class ProfilesResponse(val profiles: List<Profile>)
+    @Serializable data class BlockedResponse(val blocked: List<BlockedPerson>)
     @Serializable data class InterestsResponse(val interests: List<Interest>)
     @Serializable data class MatchesResponse(val matches: List<Match>)
     @Serializable data class RoomBody(val roomId: String)
@@ -87,11 +89,11 @@ class ApiClient(
     @Serializable data class CredentialsRequest(val reset: Boolean)
 
     /** One-time chat credentials. `reset` moves chats to this phone and needs a fresh sign-in. */
-    suspend fun matrixCredentials(reset: Boolean = false): MatrixCredentials =
-        send("POST", "/v1/me/matrix-credentials", CredentialsRequest(reset))
+    suspend fun matrixCredentials(reset: Boolean, token: String): MatrixCredentials =
+        json.decodeFromString(raw("POST", "/v1/me/matrix-credentials", json.encodeToString(CredentialsRequest(reset)), token))
 
     /** Tells the API this phone has replaced the one-time password, so it stops issuing credentials. */
-    suspend fun matrixClaimed() { raw("POST", "/v1/me/matrix-claimed") }
+    suspend fun matrixClaimed(token: String) { raw("POST", "/v1/me/matrix-claimed", asToken = token) }
 
     suspend fun discover(f: DiscoverFilter, cursor: String? = null): DiscoverPage {
         val atoll = f.atoll?.let { "&atoll=" + java.net.URLEncoder.encode(it, "UTF-8") } ?: ""
@@ -117,7 +119,7 @@ class ApiClient(
     suspend fun unmatch(matchId: String) { raw("DELETE", "/v1/matches/$matchId") }
     suspend fun shareName(matchId: String) { raw("POST", "/v1/matches/$matchId/share-name") }
     suspend fun block(userId: String) { raw("POST", "/v1/blocks/$userId") }
-    suspend fun blocked(): List<Profile> = get<ProfilesResponse>("/v1/blocks").profiles
+    suspend fun blocked(): List<BlockedPerson> = get<BlockedResponse>("/v1/blocks").blocked
     suspend fun unblock(userId: String) { raw("DELETE", "/v1/blocks/$userId") }
     suspend fun setHidden(userId: String, hidden: Boolean) { raw(if (hidden) "POST" else "DELETE", "/v1/hides/$userId") }
     suspend fun report(userId: String, reason: ReportReason, details: String, evidence: List<Evidence>?) {

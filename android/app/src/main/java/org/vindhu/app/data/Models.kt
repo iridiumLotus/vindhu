@@ -98,6 +98,10 @@ data class DiscoverPage(val profiles: List<Profile>, val nextCursor: String? = n
 
 enum class InterestBox { Received, Sent }
 
+/** Someone I've blocked, as they were shown at the time. */
+@Serializable
+data class BlockedPerson(val id: String, val displayName: String, val art: Int? = null, val artHue: Int? = null)
+
 enum class ReportReason(val wire: String, val label: String) {
     FakeProfile("fake_profile", "Fake profile"),
     HidesMarriage("hides_marriage", "Married but says they're single"),

@@ -63,7 +63,14 @@ import org.vindhu.app.ui.components.notice
 private enum class InterestTab(val label: String) { Received("Received"), Sent("Sent"), Favourites("Favourites") }
 
 @Composable
-fun InterestsScreen(onMatched: () -> Unit, onAnswered: (String) -> Unit = {}, onMatch: () -> Unit = onMatched) {
+fun InterestsScreen(
+    onMatched: () -> Unit,
+    onAnswered: (String) -> Unit = {},
+    onMatch: () -> Unit = onMatched,
+    onUnstarred: (String) -> Unit = {},
+    /** Someone may be back in Discover. */
+    onWithdrawn: () -> Unit = {},
+) {
     val repo = LocalContainer.current.repository
     val palette = LocalPalette.current
     val scope = rememberCoroutineScope()
@@ -103,7 +110,7 @@ fun InterestsScreen(onMatched: () -> Unit, onAnswered: (String) -> Unit = {}, on
     fun withdraw(p: Profile) {
         scope.launch {
             runCatching { repo.withdrawInterest(p.id) }
-                .onSuccess { drop(p); snackbar.notice("Interest withdrawn.") }
+                .onSuccess { drop(p); onWithdrawn(); snackbar.notice("Interest withdrawn.") }
                 .onFailure { snackbar.notice(it.userMessage("Couldn't withdraw. Check your connection and try again.")) }
         }
     }
@@ -124,7 +131,7 @@ fun InterestsScreen(onMatched: () -> Unit, onAnswered: (String) -> Unit = {}, on
     fun unfavourite(p: Profile) {
         scope.launch {
             runCatching { repo.setFavorite(p.id, false) }
-                .onSuccess { drop(p) }
+                .onSuccess { drop(p); onUnstarred(p.id) }
                 .onFailure { snackbar.notice(it.userMessage("Couldn't save that. Check your connection and try again.")) }
         }
     }

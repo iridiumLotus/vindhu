@@ -410,7 +410,8 @@ internal fun birthDateLabel(iso: String, today: LocalDate = LocalDate.now()): St
 @Composable
 private fun BirthDatePicker(current: String, onPick: (String) -> Unit, onDismiss: () -> Unit) {
     val palette = LocalPalette.current
-    val maxDate = remember { LocalDate.now().minusYears(18) }
+    // The server counts in UTC too.
+    val maxDate = remember { LocalDate.now(ZoneOffset.UTC).minusYears(18) }
     val existing = current.takeIf { it.isNotEmpty() }?.let(LocalDate::parse)
     var year by rememberSaveable { mutableStateOf(existing?.year) }
     val chosen = year

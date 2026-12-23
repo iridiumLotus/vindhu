@@ -24,7 +24,7 @@ interface VindhuRepository {
     suspend fun shareName(matchId: String)
     suspend fun block(userId: String)
     /** People I've blocked. */
-    suspend fun blocked(): List<Profile>
+    suspend fun blocked(): List<BlockedPerson>
     suspend fun unblock(userId: String)
     /** "Not for me": leaves them out of Discover for a while (or takes that back). They aren't told. */
     suspend fun setHidden(userId: String, hidden: Boolean)
@@ -147,7 +147,10 @@ class DemoRepository : VindhuRepository {
         if (i >= 0) matches[i] = matches[i].copy(nameSharedByMe = true)
     }
 
-    override suspend fun blocked(): List<Profile> { pause(); return blockedPeople.toList() }
+    override suspend fun blocked(): List<BlockedPerson> {
+        pause()
+        return blockedPeople.map { BlockedPerson(it.id, it.displayName, it.art, it.artHue) }
+    }
 
     override suspend fun unblock(userId: String) {
         val p = blockedPeople.firstOrNull { it.id == userId } ?: return

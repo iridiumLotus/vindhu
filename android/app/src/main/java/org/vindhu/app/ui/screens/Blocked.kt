@@ -31,8 +31,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
-import org.vindhu.app.data.Profile
-import org.vindhu.app.data.place
+import org.vindhu.app.data.BlockedPerson
 import org.vindhu.app.data.userMessage
 import org.vindhu.app.ui.LocalContainer
 import org.vindhu.app.ui.components.Avatar
@@ -52,7 +51,7 @@ fun BlockedScreen(onBack: () -> Unit, onUnblocked: () -> Unit) {
     val repo = LocalContainer.current.repository
     val scope = rememberCoroutineScope()
     val loader = rememberLoader { repo.blocked() }
-    val people = remember { mutableStateListOf<Profile>() }
+    val people = remember { mutableStateListOf<BlockedPerson>() }
     var busy by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(loader.value) { loader.value?.let { people.clear(); people.addAll(it) } }
@@ -81,13 +80,7 @@ fun BlockedScreen(onBack: () -> Unit, onUnblocked: () -> Unit) {
                         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                             Avatar(p.id, art = p.art, hue = p.artHue)
                             Spacer(Modifier.width(12.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(p.displayName, style = MaterialTheme.typography.titleMedium.merge(ContentDirection), color = palette.text)
-                                Text(
-                                    listOf("${p.age}", p.place()).filter { it.isNotBlank() }.joinToString(" · "),
-                                    style = MaterialTheme.typography.bodySmall, color = palette.textMuted,
-                                )
-                            }
+                            Text(p.displayName, style = MaterialTheme.typography.titleMedium.merge(ContentDirection), color = palette.text, modifier = Modifier.weight(1f))
                             TextButton(enabled = busy == null, onClick = {
                                 busy = p.id
                                 error = null

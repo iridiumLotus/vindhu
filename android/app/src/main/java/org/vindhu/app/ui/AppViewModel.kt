@@ -128,6 +128,7 @@ class AppViewModel(val container: AppContainer, launchDemo: DemoStart? = null) :
      */
     fun signInAgain() {
         viewModelScope.launch {
+            state = AppState.Loading
             container.sessionExpired()
             demoStart = null
             openSignIn = true
@@ -138,6 +139,8 @@ class AppViewModel(val container: AppContainer, launchDemo: DemoStart? = null) :
     /** [wipe] (account deletion) also removes the chats kept on this phone. */
     fun signOut(wipe: Boolean = false) {
         viewModelScope.launch {
+            // Shown at once: a chat setup under way is finished first, which can take a moment.
+            state = AppState.Loading
             if (wipe) container.wipe() else container.signOut()
             demoStart = null
             state = AppState.SignedOut

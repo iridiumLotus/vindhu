@@ -142,6 +142,15 @@ class DiscoverMemory {
     /** Someone who no longer belongs in Discover (accepted, declined or blocked elsewhere). */
     fun remove(id: String) { profiles.removeAll { it.id == id } }
 
+    /** The star was taken away on the Interests screen. */
+    fun unstar(id: String) {
+        val i = profiles.indexOfFirst { it.id == id }
+        if (i >= 0) profiles[i] = profiles[i].copy(favorite = false)
+    }
+
+    /** A card to go to, once: someone brought back with Undo. */
+    var showCard by mutableStateOf<Int?>(null)
+
     /** Loads again the next time Discover opens. */
     fun reset() { loadedFor = null }
 }
@@ -219,7 +228,12 @@ fun DiscoverScreen(memory: DiscoverMemory, myGender: String, openFirst: Boolean 
                     remove(p)
                     if (!snackbar.notice("You won't see ${p.displayName} for a while.", "Undo")) return@onSuccess
                     runCatching { repo.setHidden(p.id, false) }
-                        .onSuccess { if (at >= 0 && profiles.none { it.id == p.id }) profiles.add(at.coerceAtMost(profiles.size), p) }
+                        .onSuccess {
+                            if (at < 0 || profiles.any { it.id == p.id }) return@onSuccess
+                            val back = at.coerceAtMost(profiles.size)
+                            profiles.add(back, p)
+                            memory.showCard = back
+                        }
                         .onFailure { snackbar.notice(it.userMessage("Couldn't save that. Check your connection and try again.")) }
                 }
                 .onFailure { snackbar.notice(it.userMessage("Couldn't save that. Check your connection and try again.")) }
@@ -249,6 +263,10 @@ fun DiscoverScreen(memory: DiscoverMemory, myGender: String, openFirst: Boolean 
                 else -> {
                     val pager = rememberPagerState(memory.page) { profiles.size }
                     LaunchedEffect(pager.currentPage) { memory.page = pager.currentPage }
+                    LaunchedEffect(memory.showCard) {
+                        memory.showCard?.let { pager.scrollToPage(it) }
+                        memory.showCard = null
+                    }
                     // On the last card (or none left here), fetch the next page.
                     LaunchedEffect(pager.currentPage, profiles.size, memory.nextCursor) {
                         if (pager.currentPage >= profiles.lastIndex) loadMore()
