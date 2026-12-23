@@ -328,6 +328,22 @@ export async function buildApp(deps: AppDeps) {
     req.uid = req.user.sub;
   }
 
+  /**
+   * Runs one account's chat setup steps one after another (the API is a single process). Otherwise
+   * two sign-ins setting up at the same moment could undo each other half way.
+   */
+  const chatSetups = new Map<string, Promise<unknown>>();
+  async function inTurn<T>(uid: string, work: () => Promise<T>): Promise<T> {
+    const before = chatSetups.get(uid) ?? Promise.resolve();
+    const mine = before.catch(() => {}).then(work);
+    chatSetups.set(uid, mine);
+    try {
+      return await mine;
+    } finally {
+      if (chatSetups.get(uid) === mine) chatSetups.delete(uid);
+    }
+  }
+
   /** Hidden name of `owner` is visible to `viewer` once both have shared (or the viewer's name is public). */
   function revealed(ownerHidden: boolean, ownerShared: boolean, viewerHidden: boolean, viewerShared: boolean): boolean {
     return !ownerHidden || (ownerShared && (viewerShared || !viewerHidden));
@@ -833,8 +849,10 @@ export async function buildApp(deps: AppDeps) {
   app.post(
     "/v1/me/matrix-credentials",
     { preHandler: authenticate, config: { rateLimit: { max: 20, timeWindow: "1 hour", keyGenerator: perAccount } } },
-    async (req, reply) => {
+    (req, reply) => inTurn(req.uid, async () => {
       const { reset } = z.object({ reset: z.boolean().default(false) }).parse(req.body ?? {});
+      // Checked again: another sign-in may have taken over chat while this one waited its turn.
+      if (!(await tokenWorks(req.user))) return reply.code(401).send({ error: "unauthorized" });
       const p = await myProfile(req.uid);
       if (!p) return reply.code(409).send({ error: "profile_required" });
       const [chat] = await db.query<{ claimed: boolean; moved: boolean; setup_by: number | null }>(
@@ -866,14 +884,20 @@ export async function buildApp(deps: AppDeps) {
         username: localpart,
         password,
       };
-    },
+    }),
   );
 
   /** The app calls this once it has replaced the one-time password with its own. */
-  app.post("/v1/me/matrix-claimed", { preHandler: authenticate }, async (req) => {
-    await db.query("UPDATE users SET matrix_claimed = true WHERE id = $1", [req.uid]);
+  app.post("/v1/me/matrix-claimed", { preHandler: authenticate }, (req, reply) => inTurn(req.uid, async () => {
+    // Only the sign-in that set chat up may say it's done (none was noted for setups before that was recorded).
+    const done = await db.query(
+      `UPDATE users SET matrix_claimed = true
+       WHERE id = $1 AND (matrix_setup_iat IS NULL OR matrix_setup_iat = $2::float8) RETURNING id`,
+      [req.uid, req.user.iat ?? 0],
+    );
+    if (!done.length) return reply.code(409).send({ error: "chat_already_set_up" });
     return { claimed: true };
-  });
+  }));
 
   // ---- Discover & profiles ---------------------------------------------------
 

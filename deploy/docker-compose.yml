@@ -59,12 +59,15 @@ services:
     depends_on:
       db:
         condition: service_healthy
+    # Not as root: the image's own start script, which this replaces, switches to uid 991 as well.
+    # Files a root-run Synapse left behind (older kits) are handed over first.
     entrypoint:
       - /bin/sh
       - -c
       - >
-        python -m synapse.app.homeserver -c /config/homeserver.yaml --generate-keys &&
-        exec python -m synapse.app.homeserver -c /config/homeserver.yaml
+        find /data ! -user 991 -exec chown 991:991 {} + &&
+        gosu 991:991 python -m synapse.app.homeserver -c /config/homeserver.yaml --generate-keys &&
+        exec gosu 991:991 python -m synapse.app.homeserver -c /config/homeserver.yaml
     environment:
       PYTHONPATH: /modules
     volumes:

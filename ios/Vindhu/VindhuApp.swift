@@ -154,8 +154,9 @@ final class AppModel {
     private func sessionExpired() async {
         PhotoMemory.clear()
         if !isDemo {
-            await matrixChat.pause()
+            // The token first: without one nothing can start chat again (see `getClient`).
             Keychain.set("api_token", nil)
+            await matrixChat.pause()
         }
         isDemo = false
         demoStart = nil

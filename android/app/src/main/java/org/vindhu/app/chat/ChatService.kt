@@ -180,6 +180,9 @@ class WrongChatServerException : FriendlyException("Couldn't connect to Vindhu's
 /** Chat isn't set up on this phone yet, and the caller doesn't set it up (only opening a chat does). */
 private class NoChatYetException : Exception("Chat isn't set up on this phone yet.")
 
+/** Signed out in the meantime: chat stays off until the next sign-in. */
+private class SignedOutException : FriendlyException("You're signed out. Sign in again to open your chats.")
+
 class DemoChatService : ChatService {
     private val conversations = ConcurrentHashMap<String, MutableStateFlow<List<ChatMessage>>>()
 
@@ -566,7 +569,7 @@ class MatrixChatService(
                 // Chat accounts are all called "Vindhu member"; show the name from the match instead.
                 val name = if (ownDevice) "your other phone" else {
                     runCatching {
-                        val mine = chatPins(client().userId())
+                        val mine = chatPins(client!!.userId())
                         api.matches().firstOrNull { it.matrixUserId == sender && mine.allow(it, null) }?.profile?.displayName
                     }.getOrNull()
                         ?: return@launch
@@ -615,8 +618,8 @@ class MatrixChatService(
         verificationState.value = VerificationState.Failed(verifyingName)
     }
 
-    private suspend fun verifier(): SessionVerificationController =
-        verifier ?: client().getSessionVerificationController().also {
+    private suspend fun verifier(provision: Boolean = true): SessionVerificationController =
+        verifier ?: client(provision).getSessionVerificationController().also {
             it.setDelegate(verificationDelegate)
             verifier = it
         }
@@ -713,8 +716,10 @@ class MatrixChatService(
     /**
      * The chat client, restored from this phone's saved session or, with [provision], set up with
      * one-time credentials from the API. [reset] moves the chat account here from another phone.
+     * Only while signed in: a check still running at sign-out must not start sync again.
      */
     private suspend fun client(provision: Boolean = true, reset: Boolean = false): Client = lock.withLock {
+        if (store.apiToken() == null) throw SignedOutException()
         client?.let {
             if (paused) {
                 paused = false
@@ -810,7 +815,7 @@ class MatrixChatService(
         client = c
         sync = service
         // Listen for verification requests from matches as soon as chat is running.
-        scope.launch { runCatching { verifier() } }
+        scope.launch { runCatching { verifier(provision = false) } }
         backupJob = scope.launch { ensureBackup(c.encryption(), c.userId()) }
         c
     }

@@ -8,6 +8,8 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import org.vindhu.app.chat.ChatPins
@@ -44,9 +46,13 @@ class SessionStore(private val context: Context) {
 
     @Volatile private var cachedToken: String? = null
 
-    suspend fun apiToken(): String? = cachedToken ?: read(apiTokenKey)?.also { cachedToken = it }
+    /** A read still under way must not bring back a token that was just removed. */
+    private val tokenLock = Mutex()
 
-    suspend fun setApiToken(token: String?) {
+    suspend fun apiToken(): String? =
+        cachedToken ?: tokenLock.withLock { cachedToken ?: read(apiTokenKey)?.also { cachedToken = it } }
+
+    suspend fun setApiToken(token: String?) = tokenLock.withLock {
         cachedToken = token
         write(apiTokenKey, token)
     }
@@ -96,8 +102,10 @@ class SessionStore(private val context: Context) {
     }
 
     suspend fun clear() {
-        cachedToken = null
-        context.dataStore.edit { it.clear() }
+        tokenLock.withLock {
+            cachedToken = null
+            context.dataStore.edit { it.clear() }
+        }
     }
 
     private suspend fun read(key: androidx.datastore.preferences.core.Preferences.Key<String>): String? {

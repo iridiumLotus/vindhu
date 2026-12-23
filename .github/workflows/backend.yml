@@ -76,6 +76,16 @@ jobs:
           set -a; . ./.env; set +a
           envsubst < homeserver.yaml.template > /tmp/homeserver.yaml
           python3 -c "import yaml; c=yaml.safe_load(open('/tmp/homeserver.yaml')); assert c['server_name']=='example.com'; assert c['database']['args']['user']=='synapse'; assert c['presence']['enabled'] is False; print('homeserver ok')"
+          # Synapse runs as uid 991, also when an older kit left files of root behind.
+          sudo install -m 600 -o 991 -g 991 /tmp/homeserver.yaml /tmp/synapse.yaml
+          docker compose config --format json | python3 -c "import json,sys; print(json.load(sys.stdin)['services']['synapse']['entrypoint'][2])" > /tmp/start.sh
+          grep -q 'exec gosu 991:991 python' /tmp/start.sh
+          sed -i 's/exec gosu 991:991 python.*/exec gosu 991:991 sh -c "id -u; find \/data ! -user 991"/' /tmp/start.sh
+          image=$(docker compose config --format json | python3 -c "import json,sys; print(json.load(sys.stdin)['services']['synapse']['image'])")
+          docker volume create synapse-data
+          docker run --rm --entrypoint /bin/sh -v synapse-data:/data "$image" -c 'mkdir /data/media_store && touch /data/media_store/old'
+          out=$(docker run --rm --entrypoint /bin/sh -e PYTHONPATH=/modules -v synapse-data:/data -v /tmp/synapse.yaml:/config/homeserver.yaml:ro -v "$PWD/../synapse/modules:/modules:ro" "$image" -c "$(cat /tmp/start.sh)")
+          echo "$out"; test "$(echo "$out" | tail -1)" = 991
 
       # Synapse's own database login: on a new database, again (safe to repeat), and on an older
       # database whose Synapse tables belong to the superuser.

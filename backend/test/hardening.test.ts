@@ -542,6 +542,49 @@ describe("a chat setup that was never finished", () => {
     expect(await setUp(later, true)).toBe("403 fresh_sign_in_required");
   });
 
+  it("lets two sign-ins take over chat only one after the other", async () => {
+    const p = await person("Nashfa", "female");
+    const [thief, owner] = [sign(p.id, 60), sign(p.id, 5)];
+    const real = matrix.setPassword;
+    const given: string[] = [];
+    let slow = true;
+    let started = () => {};
+    let letGo = () => {};
+    const ownerStarted = new Promise<void>((r) => (started = r));
+    const hold = new Promise<void>((r) => (letGo = r));
+    matrix.setPassword = async (_user: string, password: string) => {
+      if (slow) {
+        slow = false;
+        started();
+        await hold;
+      }
+      given.push(password);
+      return "reset" as const;
+    };
+    try {
+      const first = call("POST", "/v1/me/matrix-credentials", owner, { reset: true });
+      await ownerStarted;
+      // Sent while the owner's is still being worked on, so the thief's sign-in still counts.
+      const second = call("POST", "/v1/me/matrix-credentials", thief, { reset: true });
+      await new Promise((r) => setTimeout(r, 100));
+      letGo();
+      const mine = await first;
+      expect(mine.status).toBe(200);
+      expect((await second).status).toBe(401);
+      expect(given).toEqual([mine.body.password]);
+    } finally {
+      matrix.setPassword = real;
+    }
+  });
+
+  it("can only be finished by the sign-in that started it", async () => {
+    const p = await person("Ihusana", "female");
+    const phone = sign(p.id, 60);
+    expect(await setUp(phone)).toBe("200 ok");
+    expect((await call("POST", "/v1/me/matrix-claimed", sign(p.id, 5))).status).toBe(409);
+    expect((await call("POST", "/v1/me/matrix-claimed", phone)).status).toBe(200);
+  });
+
   it("ends older sign-ins when a newer one sets up chat first", async () => {
     const p = await person("Lamha", "female");
     const old = sign(p.id, 3600);

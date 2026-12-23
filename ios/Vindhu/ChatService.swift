@@ -268,6 +268,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
     private var restartTask: Task<Void, Never>?
     /// Only touch it inside `clientLock`.
     private var resumeTask: Task<Void, Never>?
+    /// Only touch it inside `clientLock`.
     private var backupTask: Task<Void, Never>?
     private var restartPending = false
     private var restartDelay: Double = 2
@@ -385,7 +386,20 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
             guard !Task.isCancelled, let sync = self.clientLock.withLockUnchecked({ self.paused ? nil : self.syncService }) else { return }
             self.lostTouch()
             await sync.stop()
+            // Cancelled: this chat account was just removed from the phone.
+            guard !Task.isCancelled else { return }
+            await self.startSync(sync)
+        }
+    }
+
+    /// Starts sync, unless the user signs out meanwhile (see `pause`): then it's stopped again.
+    private func startSync(_ sync: SyncService) async {
+        func signedOut() -> Bool { clientLock.withLockUnchecked { paused } }
+        while !signedOut() {
             await sync.start()
+            guard signedOut() else { return }
+            lostTouch()
+            await sync.stop()
         }
     }
 
@@ -534,9 +548,9 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         }
     }
 
-    private func getVerifier() async throws -> SessionVerificationController {
+    private func getVerifier(provision: Bool = true) async throws -> SessionVerificationController {
         if let verifier { return verifier }
-        let v = try await getClient().getSessionVerificationController()
+        let v = try await getClient(provision: provision).getSessionVerificationController()
         v.setDelegate(delegate: verificationDelegate)
         verifier = v
         return v
@@ -737,6 +751,8 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
                 if chatsElsewhere && !reset { return .fail(.onAnotherPhone) }
                 if Date() < rateLimitedUntil { return .fail(.rateLimited) }
             }
+            // Only while signed in: a check still running at sign-out must not start chat again.
+            guard Keychain.get("api_token") != nil else { return .fail(.notSetUp) }
             paused = false
             let task = Task { try await self.makeClient(reset: reset) }
             clientTask = task
@@ -745,11 +761,14 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         switch step {
         case .reuse(let client):
             let resumed = clientLock.withLockUnchecked { () -> SyncService? in
-                guard paused, let syncService else { return nil }
+                guard paused, let syncService, Keychain.get("api_token") != nil else { return nil }
                 paused = false
                 return syncService
             }
-            await resumed?.start()
+            if let resumed {
+                await startSync(resumed)
+                startHelpers(client)
+            }
             return client
         case .wait(let task):
             return try await task.value
@@ -847,12 +866,20 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
             // Signed out while chat was still starting: see `pause`.
             lostTouch()
             await sync.stop()
+        } else {
+            startHelpers(c)
         }
-        // Listen for verification requests from matches as soon as chat is running.
-        Task { _ = try? await getVerifier() }
-        let owner = try c.userId()
-        backupTask = Task { [weak self] in await self?.ensureBackup(c.encryption(), owner: owner) }
         return c
+    }
+
+    /// Once chat is running: listens for verification requests from matches, and sees to the backup.
+    private func startHelpers(_ c: Client) {
+        guard let owner = try? c.userId() else { return }
+        Task { _ = try? await getVerifier(provision: false) }
+        clientLock.withLockUnchecked {
+            guard backupTask == nil, !paused else { return }
+            backupTask = Task { [weak self] in await self?.ensureBackup(c.encryption(), owner: owner) }
+        }
     }
 
     /// Turns the backup on for a new account, or unlocks it on a phone that joined an existing one.
@@ -1272,8 +1299,10 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         roomListHandle?.cancel()
         roomListHandle = nil
         lostTouch()
-        backupTask?.cancel()
-        backupTask = nil
+        clientLock.withLockUnchecked {
+            backupTask?.cancel()
+            backupTask = nil
+        }
         let (handles, keys) = clientLock.withLockUnchecked { () -> ([TaskHandle], [Task<Void, Never>]) in
             let old = (watchHandles, keyTasks)
             watchHandles = []
