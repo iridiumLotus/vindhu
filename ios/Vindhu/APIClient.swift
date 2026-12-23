@@ -144,6 +144,14 @@ final class APIClient: @unchecked Sendable {
     /// Lets the match see my hidden name (theirs shows once they share too).
     func shareName(_ matchId: String) async throws { try await raw("POST", "/v1/matches/\(matchId)/share-name") }
     func block(_ userId: String) async throws { try await raw("POST", "/v1/blocks/\(userId)") }
+    /// People I've blocked.
+    func blocked() async throws -> [Profile] {
+        let r: ProfilesResponse = try await get("/v1/blocks")
+        return r.profiles
+    }
+    func unblock(_ userId: String) async throws { try await raw("DELETE", "/v1/blocks/\(userId)") }
+    /// "Not for me": leaves them out of Discover for a while.
+    func setHidden(_ userId: String, _ on: Bool) async throws { try await raw(on ? "POST" : "DELETE", "/v1/hides/\(userId)") }
     func report(_ userId: String, reason: ReportReason, details: String, evidence: [Evidence]?) async throws {
         try await raw("POST", "/v1/reports", body: try encoder.encode(ReportBody(userId: userId, reason: reason.rawValue, details: details, evidence: evidence)))
     }

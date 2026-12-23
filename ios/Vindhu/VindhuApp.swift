@@ -97,6 +97,7 @@ final class AppModel {
         }
         #endif
         MatrixChatService.clearAfterReinstall()
+        DiscoverFilter.dropOldAgeLimit()
         state = Keychain.get("api_token") == nil ? .signedOut : await loadMe()
     }
 

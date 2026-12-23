@@ -11,7 +11,7 @@ struct BilingualLabel: View {
             Spacer(minLength: 8)
             Text(dhivehi).font(.caption)
         }
-        .foregroundStyle(.secondary)
+        .foregroundStyle(Palette.muted)
     }
 }
 
@@ -50,7 +50,7 @@ struct EncryptedBadge: View {
             // Toolbars render Labels icon-only by default; always show the words.
             .labelStyle(.titleAndIcon)
             .font(.caption.weight(.medium))
-            .foregroundStyle(.secondary)
+            .foregroundStyle(Palette.muted)
     }
 }
 
@@ -60,7 +60,7 @@ struct EmptyStateView: View {
     var systemImage: String
 
     var body: some View {
-        ContentUnavailableView(title, systemImage: systemImage, description: Text(message))
+        ContentUnavailableView(title, systemImage: systemImage, description: Text(message).foregroundStyle(Palette.muted))
     }
 }
 
@@ -81,16 +81,16 @@ struct Choices: View {
     var options: [(String, String)]
     @Binding var selection: String
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.dynamicTypeSize) private var textSize
 
-    /// Up to three fit on one line; longer lists wrap into rows of two.
-    private var rowGroups: [[(String, String)]] {
-        guard options.count > 3 else { return [options] }
-        return stride(from: 0, to: options.count, by: 2).map { Array(options[$0..<min($0 + 2, options.count)]) }
+    /// Up to three fit on one line; longer lists wrap into rows of two. One per line with very large text.
+    private var slots: Int {
+        if textSize.isAccessibilitySize { return 1 }
+        return options.count > 3 ? 2 : max(options.count, 1)
     }
 
     var body: some View {
-        let groups = rowGroups
-        let slots = groups.count > 1 ? 2 : options.count
+        let groups = stride(from: 0, to: options.count, by: slots).map { Array(options[$0..<min($0 + slots, options.count)]) }
         VStack(spacing: 8) {
             ForEach(groups.indices, id: \.self) { r in
                 HStack(spacing: 8) {
@@ -116,7 +116,7 @@ struct Choices: View {
                 .font(.subheadline.weight(.medium))
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
-                .frame(maxWidth: .infinity, minHeight: 40)
+                .frame(maxWidth: .infinity, minHeight: 44)
                 .foregroundStyle(active ? p.accent : .primary)
                 .background(active ? p.accent.opacity(0.12) : p.surface, in: .rect(cornerRadius: 10))
                 .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(active ? p.accent.opacity(0.5) : p.line))
@@ -146,7 +146,8 @@ struct InterestChip: View {
             .overlay(Capsule().strokeBorder(selected ? p.accent.opacity(0.5) : p.line))
             .opacity(isEnabled ? 1 : 0.4)
         if let onToggle {
-            Button(action: onToggle) { chip }
+            // Tall enough to tap, though the chip itself is smaller (see `ChipFlow.lineSpacing`).
+            Button(action: onToggle) { chip.frame(minHeight: 44).contentShape(.rect) }
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(selected ? .isSelected : [])
         } else {
@@ -158,6 +159,8 @@ struct InterestChip: View {
 /// Lays chips out left to right and wraps onto new lines (like Compose's FlowRow).
 struct ChipFlow: Layout {
     var spacing: CGFloat = 8
+    /// Between lines; 0 for chips that can be tapped, whose touch areas already keep them apart.
+    var lineSpacing: CGFloat = 8
 
     private struct Line {
         var items: [(index: Int, size: CGSize)] = []
@@ -168,7 +171,7 @@ struct ChipFlow: Layout {
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let lines = arrange(maxWidth: proposal.width ?? .infinity, subviews: subviews)
         let width = lines.map(\.width).max() ?? 0
-        let height = lines.map(\.height).reduce(0, +) + spacing * CGFloat(max(lines.count - 1, 0))
+        let height = lines.map(\.height).reduce(0, +) + lineSpacing * CGFloat(max(lines.count - 1, 0))
         return CGSize(width: width, height: height)
     }
 
@@ -180,7 +183,7 @@ struct ChipFlow: Layout {
                 subviews[item.index].place(at: CGPoint(x: x, y: y), anchor: .topLeading, proposal: ProposedViewSize(item.size))
                 x += item.size.width + spacing
             }
-            y += line.height + spacing
+            y += line.height + lineSpacing
         }
     }
 
@@ -216,7 +219,7 @@ struct ScreenHeader<Trailing: View>: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.largeTitle.weight(.semibold))
                 if let subtitle, !subtitle.isEmpty {
-                    Text(subtitle).font(.subheadline).foregroundStyle(.secondary)
+                    Text(subtitle).font(.subheadline).foregroundStyle(Palette.muted)
                 }
             }
             Spacer(minLength: 0)
@@ -257,6 +260,86 @@ private struct HiddenWhenInactive: ViewModifier {
     func body(content: Content) -> some View {
         content.overlay {
             if scenePhase != .active { AppBackground() }
+        }
+    }
+}
+
+/// Short messages at the top of the screen, where they don't cover the buttons at the bottom.
+@MainActor
+@Observable
+final class Notices {
+    private(set) var text: String?
+    private(set) var undo: (() -> Void)?
+    @ObservationIgnored private var hiding: Task<Void, Never>?
+
+    /// With `undo`, an Undo button is shown and the message stays longer.
+    func show(_ text: String, undo: (() -> Void)? = nil) {
+        hiding?.cancel()
+        withAnimation(.spring) {
+            self.text = text
+            self.undo = undo
+        }
+        AccessibilityNotification.Announcement(text).post()
+        hiding = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(undo == nil ? 3.5 : 7))
+            if !Task.isCancelled { self?.close() }
+        }
+    }
+
+    func close() {
+        hiding?.cancel()
+        withAnimation(.spring) {
+            text = nil
+            undo = nil
+        }
+    }
+}
+
+private struct NoticeHost: ViewModifier {
+    var notices: Notices?
+
+    func body(content: Content) -> some View {
+        content.overlay(alignment: .top) {
+            if let notices, let text = notices.text {
+                HStack(spacing: 14) {
+                    Text(text).font(.subheadline.weight(.medium)).multilineTextAlignment(.leading)
+                    if let undo = notices.undo {
+                        Button("Undo") {
+                            notices.close()
+                            undo()
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .frame(minHeight: 32)
+                    }
+                }
+                .padding(.horizontal, 18)
+                .padding(.vertical, 12)
+                .glassEffect(in: .rect(cornerRadius: 24))
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+    }
+}
+
+extension View {
+    func noticeHost(_ notices: Notices?) -> some View { modifier(NoticeHost(notices: notices)) }
+}
+
+/// Fills the screen like a plain column, and scrolls when large text makes the content taller than it.
+struct ScrollingPage<Content: View>: View {
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        GeometryReader { geo in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) { content }
+                    .padding(.horizontal, 24)
+                    .frame(minHeight: geo.size.height)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .scrollDismissesKeyboard(.interactively)
         }
     }
 }

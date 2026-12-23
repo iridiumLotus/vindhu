@@ -37,7 +37,7 @@ struct RootView: View {
             Button("Sign out", role: .destructive) { model.signOutNow() }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Your chats stay on this phone if you sign in again with the same email.")
+            Text("Your chats stay on this phone if you sign in again with the same email. If someone else signs in here, they're removed.")
         }
     }
 }
@@ -68,22 +68,25 @@ struct MainTabs: View {
     @Environment(AppModel.self) private var model
     @State private var tab: MainTab = .discover
     @State private var me: Profile
+    /// People answered or blocked outside Discover, and how often someone was unblocked: Discover keeps up with both.
+    @State private var answered: [String] = []
+    @State private var unblocks = 0
 
     init(me: Profile) { _me = State(initialValue: me) }
 
     var body: some View {
         TabView(selection: $tab) {
             Tab("Discover", systemImage: "sparkles", value: MainTab.discover) {
-                NavigationStack { DiscoverView(myGender: me.gender, openFirst: model.demoStart == .detail) }
+                NavigationStack { DiscoverView(myGender: me.gender, openFirst: model.demoStart == .detail, answered: answered, reload: unblocks) }
             }
             Tab("Interests", systemImage: "heart.fill", value: MainTab.interests) {
-                NavigationStack { InterestsView(onMatched: { tab = .chats }) }
+                NavigationStack { InterestsView(onMatched: { tab = .chats }, onAnswered: { answered.append($0) }) }
             }
             Tab("Chats", systemImage: "bubble.left.and.bubble.right.fill", value: MainTab.chats) {
                 NavigationStack { ChatsView(autoOpenFirst: model.demoStart == .chat || model.demoStart == .verify) }
             }
             Tab("Me", systemImage: "person.crop.circle", value: MainTab.me) {
-                NavigationStack { MeView(me: $me) }
+                NavigationStack { MeView(me: $me, onUnblocked: { unblocks += 1 }) }
             }
         }
         .tabBarMinimizeBehavior(.onScrollDown)

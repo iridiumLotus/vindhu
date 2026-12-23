@@ -1,9 +1,6 @@
 import PhotosUI
 import SwiftUI
 
-/// Longest report description the API accepts.
-private let reportDetailsMax = 2000
-
 struct ChatView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.colorScheme) private var scheme
@@ -21,9 +18,10 @@ struct ChatView: View {
     @State private var untrusted = false
     @State private var untrustedShown = false
     @State private var reporting = false
-    @State private var reportBusy = false
-    @State private var reportError: String?
-    @State private var reportThanks = false
+    /// What to tell the user after a report, and whether they were blocked too.
+    @State private var reportThanks: String?
+    @State private var reportBlocked = false
+    @State private var aboutCheck = false
     @State private var askMove = false
     @State private var moving = false
     @State private var needsSignIn = false
@@ -91,17 +89,17 @@ struct ChatView: View {
                 VStack(spacing: 6) {
                     EncryptedBadge(text: "Messages are end-to-end encrypted. Vindhu can't read them.")
                     // Encryption only keeps others out if this really is the match's phone.
-                    if !verified && !ended {
-                        Text("To be sure it's really \(current.profile.displayName)'s phone, verify them from the menu and compare emojis.")
+                    if !verified && !ended && theyHaveChat == true {
+                        Text("To be sure nobody is listening in, tap Check chat security in the ⋯ menu and compare emoji with \(current.profile.displayName).")
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Palette.muted)
                             .multilineTextAlignment(.center)
                             .padding(.horizontal, 24)
                     }
                     if let nameHint {
                         Text(nameHint)
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Palette.muted)
                             .padding(.horizontal, 24)
                     }
                 }
@@ -110,12 +108,14 @@ struct ChatView: View {
                 ForEach(Array(messages.enumerated()), id: \.element.id) { i, m in
                     // One note under each run of restored messages, not one per message.
                     let nextRestored = i + 1 < messages.count && messages[i + 1].fromBackup
+                    let day = chatDay(m.timestamp)
+                    if i == 0 || chatDay(messages[i - 1].timestamp) != day { dayHeading(day) }
                     bubble(m, backupNote: m.fromBackup && !nextRestored)
                 }
                 if preparingPhoto {
                     Text("Preparing photo…")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Palette.muted)
                         .frame(maxWidth: .infinity, alignment: .trailing)
                 }
             }
@@ -142,18 +142,25 @@ struct ChatView: View {
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
             ToolbarItem(placement: .principal) {
-                HStack(spacing: 10) {
-                    Avatar(seed: match.profile.id, art: match.profile.art, hue: match.profile.artHue, size: 34)
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text(current.profile.displayName).font(.headline)
-                        VerifiedBadge(verified: verified)
+                Button { aboutCheck = true } label: {
+                    HStack(spacing: 10) {
+                        Avatar(seed: match.profile.id, art: match.profile.art, hue: match.profile.artHue, size: 34)
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(current.profile.displayName).font(.headline)
+                            VerifiedBadge(verified: verified)
+                        }
                     }
+                    .frame(minHeight: 44)
+                    .contentShape(.rect)
                 }
+                .buttonStyle(.plain)
+                .accessibilityHint("What this means")
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    if !verified && !ended {
-                        Button("Verify \(match.profile.displayName)", systemImage: "checkmark.shield") {
+                    // Their phone has nothing to compare before they've opened their chats.
+                    if !verified && !ended && theyHaveChat != false {
+                        Button("Check chat security", systemImage: "checkmark.shield") {
                             Task { await model.chat.startVerification(with: match) }
                         }
                     }
@@ -172,7 +179,7 @@ struct ChatView: View {
                             }
                         }
                     }
-                    Button("Report", systemImage: "flag") { reportError = nil; reporting = true }
+                    Button("Report", systemImage: "flag") { reporting = true }
                     if !ended {
                         Button("Unmatch", systemImage: "heart.slash") { confirmUnmatch = true }
                     }
@@ -180,6 +187,7 @@ struct ChatView: View {
                 } label: {
                     Image(systemName: "ellipsis")
                 }
+                .accessibilityLabel("Options")
             }
     }
 
@@ -249,6 +257,10 @@ struct ChatView: View {
         Binding(get: { error != nil }, set: { if !$0 { error = nil } })
     }
 
+    private var thanksShown: Binding<Bool> {
+        Binding(get: { reportThanks != nil }, set: { if !$0 { reportThanks = nil } })
+    }
+
     private var reportCandidates: [ChatMessage] {
         Array(messages.filter { !$0.pending && !$0.failed && !$0.undecryptable && !$0.identityChanged }.suffix(20))
     }
@@ -286,22 +298,17 @@ struct ChatView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This chat closes for both of you and can't be reopened. You can still see each other in Discover.")
+            Text("This chat closes for both of you and can't be reopened. You can still see each other in Discover. To stop that, block them instead.")
         }
-        .alert("Block \(match.profile.displayName)?", isPresented: $confirmBlock) {
-            Button("Block", role: .destructive) {
-                Task {
-                    do {
-                        try await model.repository.block(match.profile.id)
-                        dismiss()
-                    } catch {
-                        self.error = friendlyMessage(error, fallback: "Couldn't block. Try again.")
-                    }
+        .blockConfirmation(match.profile.displayName, isPresented: $confirmBlock) {
+            Task {
+                do {
+                    try await model.repository.block(match.profile.id)
+                    dismiss()
+                } catch {
+                    self.error = friendlyMessage(error, fallback: "Couldn't block. Try again.")
                 }
             }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("The chat closes, and you won't see each other in Vindhu again. This can't be undone.")
         }
     }
 
@@ -313,36 +320,29 @@ struct ChatView: View {
         } message: {
             Text(nameSharedMessage)
         }
-        .alert("Report sent", isPresented: $reportThanks) {
-            Button("OK") { if untrusted { dismiss() } }
-        } message: {
-            Text("Thanks. We'll review this report.")
-        }
+        .alert("Report sent", isPresented: thanksShown, presenting: reportThanks) { _ in
+            // Blocking closed the chat, and one that can't be trusted has nothing to go back to.
+            Button("OK") { if untrusted || reportBlocked { dismiss() } }
+        } message: { Text($0) }
         .alert("Chat", isPresented: openErrorShown) {
             Button("Try again") { openError = nil; reload += 1 }
             Button("Back", role: .cancel) { openError = nil; dismiss() }
         } message: { Text(openError ?? "") }
         .alert("Chat", isPresented: $untrustedShown) {
-            Button("Report") { reportError = nil; reporting = true }
+            Button("Report") { reporting = true }
             Button("Back", role: .cancel) { dismiss() }
         } message: { Text("Something is wrong with this chat, so Vindhu won't use it. Please report it.") }
         .alert("Chat", isPresented: errorShown) {
             Button("OK") { error = nil }
         } message: { Text(error ?? "") }
-        .sheet(isPresented: $reporting, onDismiss: { if untrusted && !reportThanks { untrustedShown = true } }) {
-            // Only real, readable messages can be shared, and nothing is shared unless picked.
-            ReportSheet(
-                name: match.profile.displayName,
-                candidates: reportCandidates,
-                busy: reportBusy,
-                error: reportError,
-                onSend: { reason, details, picked in report(reason, details: details, evidence: picked) },
-                onCancel: { reporting = false }
-            )
-            .presentationDetents([.medium, .large])
-            .interactiveDismissDisabled(reportBusy)
-            // It lists decrypted messages: covered in the app switcher, like the chat itself.
-            .hiddenWhenInactive()
+        // Only real, readable messages can be shared, and nothing is shared unless picked.
+        .reportSheet(match.profile, isPresented: $reporting, candidates: reportCandidates,
+                     onDismiss: { if untrusted && reportThanks == nil { untrustedShown = true } }) { blocked, message in
+            reportBlocked = blocked
+            reportThanks = message
+        }
+        .sheet(isPresented: $aboutCheck) {
+            VerifyInfoSheet().presentationDetents([.medium, .large])
         }
     }
 
@@ -355,7 +355,7 @@ struct ChatView: View {
                 .font(.subheadline.weight(.semibold))
             Text("This usually means they moved to a new phone. Check with them by call or in person before you continue. Your messages are held until then.")
                 .font(.footnote)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Palette.muted)
             Button {
                 Task {
                     do {
@@ -383,7 +383,7 @@ struct ChatView: View {
         if ended {
             Text("This chat has ended. \(match.profile.displayName) is no longer your match.")
                 .font(.footnote)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Palette.muted)
                 .padding(16)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .surface(16)
@@ -392,7 +392,7 @@ struct ChatView: View {
         if theyHaveChat == false {
             Text("\(match.profile.displayName) hasn't opened their chats yet. You can send your first message once they do, so it's encrypted for their phone.")
                 .font(.footnote)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Palette.muted)
                 .padding(16)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .surface(16)
@@ -409,6 +409,7 @@ struct ChatView: View {
                 // Grows to about six lines, then scrolls.
                 TextField("Message", text: $draft, axis: .vertical)
                     .lineLimit(1...6)
+                    .accessibilityLabel("Message")
                     .padding(.horizontal, 18)
                     .padding(.vertical, 12)
                     .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 24))
@@ -430,24 +431,45 @@ struct ChatView: View {
         .padding(.bottom, 8)
     }
 
-    @ViewBuilder
+    private func dayHeading(_ day: Date) -> some View {
+        Text(dayLabel(day))
+            .font(.caption.weight(.medium))
+            .foregroundStyle(Palette.muted)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    /// Who wrote it, the message, and when, for VoiceOver.
+    private func spoken(_ m: ChatMessage) -> String {
+        let who = m.isOwn ? "You" : current.profile.displayName
+        let text = m.undecryptable ? "waiting for this message's key" : m.body
+        return ["\(who): \(text)", sendStatus(m), time(m)].compactMap { $0 }.joined(separator: ". ")
+    }
+
+    /// 12 or 24 hours, as set on the phone.
+    private func time(_ m: ChatMessage) -> String { m.timestamp.formatted(date: .omitted, time: .shortened) }
+
     private func bubble(_ m: ChatMessage, backupNote: Bool) -> some View {
-        if m.unconfirmedSender || backupNote {
-            VStack(alignment: m.isOwn ? .trailing : .leading, spacing: 4) {
-                bubbleBody(m)
+        VStack(alignment: m.isOwn ? .trailing : .leading, spacing: 3) {
+            bubbleBody(m)
+            Text(time(m))
+                .font(.caption2)
+                .foregroundStyle(Palette.muted)
+                .padding(.horizontal, 6)
+                .accessibilityHidden(true)
+            if m.unconfirmedSender || backupNote {
                 Text(m.unconfirmedSender
                     ? (m.isOwn
                         ? "⚠ Couldn't confirm this came from your phone. If you didn't write it, tell them."
                         : "⚠ Couldn't confirm this came from their phone. Check with them before you trust it.")
                     : "Restored from your chat backup, so the sender can't be confirmed.")
                     .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Palette.muted)
                     .multilineTextAlignment(m.isOwn ? .trailing : .leading)
                     .padding(m.isOwn ? .trailing : .leading, 6)
                     .padding(m.isOwn ? .leading : .trailing, 60)
             }
-        } else {
-            bubbleBody(m)
         }
     }
 
@@ -457,7 +479,7 @@ struct ChatView: View {
         HStack {
             if m.isOwn { Spacer(minLength: 60) }
             if let photo = m.photo, !m.undecryptable {
-                PhotoBubble(message: m, photo: photo, status: sendStatus(m)) {
+                PhotoBubble(message: m, photo: photo, status: sendStatus(m), spoken: spoken(m)) {
                     if m.failed { retry(m) } else { viewing = photo }
                 }
             } else if m.isOwn {
@@ -474,6 +496,8 @@ struct ChatView: View {
                         Palette.of(scheme).accent,
                         in: UnevenRoundedRectangle(topLeadingRadius: 18, bottomLeadingRadius: 18, bottomTrailingRadius: 6, topTrailingRadius: 18)
                     )
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(spoken(m))
                     // A failed message is tapped to try again.
                     .onTapGesture { if m.failed { retry(m) } }
                     .accessibilityAddTraits(m.failed ? .isButton : [])
@@ -487,6 +511,8 @@ struct ChatView: View {
                         Palette.of(scheme).raised,
                         in: UnevenRoundedRectangle(topLeadingRadius: 18, bottomLeadingRadius: 6, bottomTrailingRadius: 18, topTrailingRadius: 18)
                     )
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(spoken(m))
             }
             if !m.isOwn { Spacer(minLength: 60) }
         }
@@ -571,104 +597,20 @@ struct ChatView: View {
             }
         }
     }
-
-    private func report(_ reason: ReportReason, details: String, evidence: [ChatMessage]) {
-        reportBusy = true
-        reportError = nil
-        Task {
-            defer { reportBusy = false }
-            do {
-                try await model.repository.report(match.profile.id, reason: reason, details: details, evidence: evidence)
-                reporting = false
-                reportThanks = true
-            } catch {
-                reportError = friendlyMessage(error, fallback: "Couldn't send your report. Check your connection and try again.")
-            }
-        }
-    }
 }
 
-/// Report a match: pick a reason, describe it, and optionally tick messages to share with the safety team.
-private struct ReportSheet: View {
-    var name: String
-    var candidates: [ChatMessage]
-    var busy: Bool
-    var error: String?
-    var onSend: (ReportReason, String, [ChatMessage]) -> Void
-    var onCancel: () -> Void
-    @State private var reason: ReportReason = .harassment
-    @State private var details = ""
-    // Evidence is opt-in: nothing is ticked until the user picks it.
-    @State private var picked: Set<String> = []
-    @Environment(\.colorScheme) private var scheme
+/// The day a message was sent, for the headings between days.
+private func chatDay(_ date: Date) -> Date { Calendar.current.startOfDay(for: date) }
 
-    private var trimmedDetails: String { details.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var detailsRequired: Bool { reason == .other }
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                Text("Report \(name)").font(.title2.weight(.semibold))
-                Picker("Reason", selection: $reason) {
-                    ForEach(ReportReason.allCases) { Text($0.label).tag($0) }
-                }
-                .pickerStyle(.menu)
-                TextField(detailsRequired ? "What happened" : "Details (optional)", text: $details, axis: .vertical)
-                    .lineLimit(3...6)
-                    .fieldStyle()
-                    .onChange(of: details) { _, v in
-                        if v.count > reportDetailsMax { details = String(v.prefix(reportDetailsMax)) }
-                    }
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Share messages (optional)").font(.headline)
-                    Text("Chats are encrypted, so moderators only see the messages you tick here.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-                if candidates.isEmpty {
-                    Text("No messages to share.").font(.footnote).foregroundStyle(.secondary)
-                }
-                ForEach(candidates.reversed()) { m in
-                    Button {
-                        if picked.contains(m.id) { picked.remove(m.id) } else { picked.insert(m.id) }
-                    } label: {
-                        HStack(alignment: .top, spacing: 12) {
-                            Image(systemName: picked.contains(m.id) ? "checkmark.circle.fill" : "circle")
-                                .font(.title3)
-                                .foregroundStyle(picked.contains(m.id) ? Palette.of(scheme).accent : .secondary)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(m.isOwn ? "You" : name).font(.caption).foregroundStyle(.secondary)
-                                // A photo itself is never shared with moderators, only the fact that one was sent.
-                                Text(m.photo != nil ? "📷 Photo" : m.body).font(.subheadline).lineLimit(3)
-                            }
-                            Spacer(minLength: 0)
-                        }
-                        .multilineTextAlignment(.leading)
-                        .padding(12)
-                        .surface(12)
-                    }
-                    .buttonStyle(.plain)
-                }
-                if let error {
-                    Text(error).font(.footnote).foregroundStyle(.red)
-                }
-                Button {
-                    onSend(reason, trimmedDetails, candidates.filter { picked.contains($0.id) })
-                } label: {
-                    Text(busy ? "Sending…" : "Send report").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 8)
-                }
-                .buttonStyle(.primary)
-                .disabled(busy || (detailsRequired && trimmedDetails.isEmpty))
-                Button(action: onCancel) {
-                    Text("Cancel").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 8)
-                }
-                .buttonStyle(.bordered)
-                .buttonBorderShape(.capsule)
-                .disabled(busy)
-            }
-            .padding(24)
-        }
-    }
+/// "Today", "Yesterday", "Monday 21 December", with the year when it isn't this one.
+private func dayLabel(_ day: Date) -> String {
+    let calendar = Calendar.current
+    if calendar.isDateInToday(day) { return "Today" }
+    if calendar.isDateInYesterday(day) { return "Yesterday" }
+    let f = DateFormatter()
+    f.locale = Locale(identifier: "en_GB")
+    f.dateFormat = calendar.isDate(day, equalTo: .now, toGranularity: .year) ? "EEEE d MMMM" : "EEEE d MMMM yyyy"
+    return f.string(from: day)
 }
 
 extension ChatPhoto: Identifiable {
@@ -695,7 +637,7 @@ private struct ChatPhotoImage: View {
             } else if failed {
                 Image(systemName: "photo.badge.exclamationmark")
                     .font(.title2)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Palette.muted)
                     .accessibilityLabel("Photo couldn't be opened")
             } else if showsProgress {
                 ProgressView()
@@ -717,6 +659,8 @@ private struct PhotoBubble: View {
     var message: ChatMessage
     var photo: ChatPhoto
     var status: String?
+    /// Who sent it and when, for VoiceOver.
+    var spoken: String
     var onTap: () -> Void
 
     /// Keeps the photo's shape, within sensible limits, so very tall or wide photos don't take over the chat.
@@ -751,7 +695,7 @@ private struct PhotoBubble: View {
                 }
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(message.failed ? "Photo, not sent" : "Photo")
+        .accessibilityLabel(spoken)
         .accessibilityHint(message.failed ? "Tries sending again" : "Opens the photo")
     }
 }
@@ -782,7 +726,7 @@ private struct PhotoViewer: View {
         }
         .overlay(alignment: .topTrailing) {
             Button { dismiss() } label: {
-                Image(systemName: "xmark").font(.headline).frame(width: 34, height: 34)
+                Image(systemName: "xmark").font(.headline).frame(width: 44, height: 44)
             }
             .buttonStyle(.glass)
             .buttonBorderShape(.circle)

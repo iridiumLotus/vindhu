@@ -1,0 +1,195 @@
+import SwiftUI
+
+/// Longest report description the API accepts.
+private let reportDetailsMax = 2000
+
+/// Reports someone, and blocks them too if ticked. From a chat, messages can be added as well.
+private struct ReportSheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.colorScheme) private var scheme
+    var profile: Profile
+    /// Messages that can be shared; nil when the report doesn't come from a chat.
+    var candidates: [ChatMessage]?
+    var onCancel: () -> Void
+    /// Whether they were blocked, and what to tell the user.
+    var onDone: (Bool, String) -> Void
+
+    // Nothing is chosen for them: a report should say what they meant.
+    @State private var reason: ReportReason?
+    @State private var details = ""
+    @State private var alsoBlock = false
+    // Evidence is opt-in: nothing is ticked until the user picks it.
+    @State private var picked: Set<String> = []
+    @State private var busy = false
+    @State private var error: String?
+
+    private var trimmedDetails: String { details.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var detailsRequired: Bool { reason == .other }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                Text("Report \(profile.displayName)").font(.title2.weight(.semibold))
+                VStack(spacing: 0) {
+                    ForEach(ReportReason.allCases) { r in reasonRow(r) }
+                }
+                TextField(detailsRequired ? "What happened" : "Details (optional)", text: $details, axis: .vertical)
+                    .lineLimit(3...6)
+                    .fieldStyle()
+                    .onChange(of: details) { _, v in
+                        if v.count > reportDetailsMax { details = String(v.prefix(reportDetailsMax)) }
+                    }
+                blockRow
+                if let candidates { evidence(candidates) }
+                if let error { Text(error).font(.footnote).foregroundStyle(.red) }
+                buttons
+            }
+            .padding(24)
+        }
+        .interactiveDismissDisabled(busy)
+        // It can list decrypted messages: covered in the app switcher, like the chat itself.
+        .hiddenWhenInactive()
+    }
+
+    private func reasonRow(_ r: ReportReason) -> some View {
+        Button { reason = r } label: {
+            HStack(spacing: 12) {
+                tick(r == reason, on: "largecircle.fill.circle")
+                Text(r.label)
+                Spacer(minLength: 0)
+            }
+            .frame(minHeight: 44)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(r == reason ? .isSelected : [])
+    }
+
+    private var blockRow: some View {
+        Button { alsoBlock.toggle() } label: {
+            HStack(alignment: .top, spacing: 12) {
+                tick(alsoBlock, on: "checkmark.circle.fill")
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Also block \(profile.displayName)")
+                    Text("You won't see each other in Vindhu again.").font(.footnote).foregroundStyle(Palette.muted)
+                }
+                Spacer(minLength: 0)
+            }
+            .multilineTextAlignment(.leading)
+            .frame(minHeight: 44)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(alsoBlock ? .isSelected : [])
+    }
+
+    @ViewBuilder
+    private func evidence(_ messages: [ChatMessage]) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Share messages (optional)").font(.headline)
+            Text("Chats are encrypted, so moderators only see the messages you tick here.")
+                .font(.footnote)
+                .foregroundStyle(Palette.muted)
+        }
+        if messages.isEmpty {
+            Text("No messages to share.").font(.footnote).foregroundStyle(Palette.muted)
+        }
+        ForEach(messages.reversed()) { m in messageRow(m) }
+    }
+
+    private func messageRow(_ m: ChatMessage) -> some View {
+        let on = picked.contains(m.id)
+        return Button {
+            if on { picked.remove(m.id) } else { picked.insert(m.id) }
+        } label: {
+            HStack(alignment: .top, spacing: 12) {
+                tick(on, on: "checkmark.circle.fill")
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(m.isOwn ? "You" : profile.displayName).font(.caption).foregroundStyle(Palette.muted)
+                    // A photo itself is never shared with moderators, only the fact that one was sent.
+                    Text(m.photo != nil ? "📷 Photo" : m.body).font(.subheadline).lineLimit(3)
+                }
+                Spacer(minLength: 0)
+            }
+            .multilineTextAlignment(.leading)
+            .padding(12)
+            .surface(12)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+
+    private func tick(_ active: Bool, on: String) -> some View {
+        Image(systemName: active ? on : "circle")
+            .font(.title3)
+            .foregroundStyle(active ? Palette.of(scheme).accent : Palette.muted)
+            .accessibilityHidden(true)
+    }
+
+    private var buttons: some View {
+        VStack(spacing: 12) {
+            Button(action: send) {
+                Text(busy ? "Sending…" : "Send report").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 8)
+            }
+            .buttonStyle(.primary)
+            .disabled(busy || reason == nil || (detailsRequired && trimmedDetails.isEmpty))
+            Button(action: onCancel) {
+                Text("Cancel").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 8)
+            }
+            .buttonStyle(.bordered)
+            .buttonBorderShape(.capsule)
+            .disabled(busy)
+        }
+    }
+
+    private func send() {
+        guard let reason, !busy else { return }
+        busy = true
+        error = nil
+        let shared = (candidates ?? []).filter { picked.contains($0.id) }
+        Task {
+            defer { busy = false }
+            do {
+                try await model.repository.report(profile.id, reason: reason, details: trimmedDetails, evidence: shared)
+            } catch {
+                self.error = friendlyMessage(error, fallback: "Couldn't send your report. Check your connection and try again.")
+                return
+            }
+            guard alsoBlock else { return onDone(false, "Thanks. Our team will review this profile.") }
+            do {
+                try await model.repository.block(profile.id)
+                onDone(true, "Thanks. Our team will review this profile.")
+            } catch {
+                onDone(false, "Your report was sent, but we couldn't block \(profile.displayName). Try again.")
+            }
+        }
+    }
+}
+
+private struct ReportSheetModifier: ViewModifier {
+    @Environment(AppModel.self) private var model
+    var profile: Profile
+    @Binding var isPresented: Bool
+    var candidates: [ChatMessage]?
+    var onDismiss: () -> Void
+    var onDone: (Bool, String) -> Void
+
+    func body(content: Content) -> some View {
+        content.sheet(isPresented: $isPresented, onDismiss: onDismiss) {
+            ReportSheet(profile: profile, candidates: candidates, onCancel: { isPresented = false }) { blocked, message in
+                isPresented = false
+                onDone(blocked, message)
+            }
+            .environment(model)
+            .presentationDetents([.large])
+        }
+    }
+}
+
+extension View {
+    /// The report form for `profile`. `onDone` gets whether they were blocked too, and what to tell the user.
+    func reportSheet(_ profile: Profile, isPresented: Binding<Bool>, candidates: [ChatMessage]? = nil,
+                     onDismiss: @escaping () -> Void = {}, onDone: @escaping (Bool, String) -> Void) -> some View {
+        modifier(ReportSheetModifier(profile: profile, isPresented: isPresented, candidates: candidates, onDismiss: onDismiss, onDone: onDone))
+    }
+}

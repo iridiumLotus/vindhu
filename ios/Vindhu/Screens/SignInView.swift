@@ -27,13 +27,13 @@ struct SignInView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        ScrollingPage {
             Text(codeSent ? "Enter your code" : "Your email")
                 .font(.largeTitle.weight(.semibold))
             Text(codeSent
                  ? "We sent a 6-digit code to \(trimmedEmail). Check your spam folder if you don't see it."
                  : "We'll email you a code. Your email is never shown to anyone. New accounts need a Gmail, iCloud, Outlook, Yahoo or Proton email address.")
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Palette.muted)
                 .padding(.top, 6)
 
             Group {
@@ -41,11 +41,13 @@ struct SignInView: View {
                     TextField("000000", text: $code)
                         .keyboardType(.numberPad)
                         .textContentType(.oneTimeCode)
+                        .accessibilityLabel("6-digit code")
                         .font(.title2.monospacedDigit())
                 } else {
                     TextField("you@example.com", text: $email)
                         .keyboardType(.emailAddress)
                         .textContentType(.emailAddress)
+                        .accessibilityLabel("Email address")
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                 }
@@ -66,7 +68,7 @@ struct SignInView: View {
 
             if codeSent {
                 if let devHint {
-                    Text("Test code (filled in for you): \(devHint)").font(.caption).foregroundStyle(.secondary).padding(.top, 8)
+                    Text("Test code (filled in for you): \(devHint)").font(.caption).foregroundStyle(Palette.muted).padding(.top, 8)
                 }
                 // Counts down to when the server will send another code.
                 TimelineView(.periodic(from: .now, by: 1)) { context in
@@ -78,18 +80,18 @@ struct SignInView: View {
                             .font(.subheadline.weight(.semibold))
                     }
                     .buttonStyle(.plain)
-                    .foregroundStyle(left > 0 || busy ? Color.secondary : Palette.of(scheme).accent)
+                    .foregroundStyle(left > 0 || busy ? Palette.muted : Palette.of(scheme).accent)
                     .disabled(left > 0 || busy)
                 }
                 .padding(.top, 12)
             }
             if let notice {
-                Text(notice).foregroundStyle(.secondary).padding(.top, 8)
+                Text(notice).foregroundStyle(Palette.muted).padding(.top, 8)
             }
             if let error {
                 Text(error).foregroundStyle(.red).padding(.top, 12)
             }
-            Spacer()
+            Spacer(minLength: 16)
             Button {
                 Task { await submit() }
             } label: {
@@ -102,7 +104,6 @@ struct SignInView: View {
             .disabled(busy || (codeSent ? code.count != 6 : !emailLooksValid))
             .padding(.bottom, 16)
         }
-        .padding(.horizontal, 24)
         .appBackground()
         .toolbar {
             if codeSent {

@@ -13,7 +13,7 @@ struct TermsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                Text("Please read and agree to our terms of use. In short:").foregroundStyle(.secondary)
+                Text("Please read and agree to our terms of use. In short:").foregroundStyle(Palette.muted)
 
                 VStack(alignment: .leading, spacing: 18) {
                     rule("birthday.cake", "Adults only", "You're 18 or older, and here to find a life partner.")
@@ -50,7 +50,7 @@ struct TermsView: View {
                 }
                 .buttonStyle(.plain)
                 .font(.subheadline)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Palette.muted)
                 .frame(maxWidth: .infinity)
                 .padding(.bottom, 16)
             }
@@ -77,7 +77,7 @@ struct TermsView: View {
             Image(systemName: icon).frame(width: 24).foregroundStyle(.tint)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.subheadline.weight(.semibold))
-                Text(body).font(.subheadline).foregroundStyle(.secondary)
+                Text(body).font(.subheadline).foregroundStyle(Palette.muted)
             }
         }
     }

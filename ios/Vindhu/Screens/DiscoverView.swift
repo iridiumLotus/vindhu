@@ -5,6 +5,11 @@ struct DiscoverView: View {
     var myGender: String
     /// Demo screenshots: open the first profile once loaded.
     var openFirst = false
+    /// People accepted, declined or blocked on other screens: they no longer belong here.
+    var answered: [String] = []
+    /// Goes up when the list should be loaded again (someone was unblocked).
+    var reload = 0
+    var onMatch: () -> Void = {}
     // Filters are kept between launches.
     @AppStorage("discover.minAge") private var minAge = DiscoverFilter().minAge
     @AppStorage("discover.maxAge") private var maxAge = DiscoverFilter().maxAge
@@ -20,7 +25,10 @@ struct DiscoverView: View {
     @State private var loadError: String?
     @State private var attempt = 0
     @State private var showFilter = false
-    @State private var toast: String?
+    @State private var notices = Notices()
+    /// What the people shown were loaded for, and when.
+    @State private var loadedKey: LoadKey?
+    @State private var loadedAt = Date.distantPast
     @State private var openId: String?
 
     /// What the people shown here can be looking for: they're the opposite gender.
@@ -53,7 +61,8 @@ struct DiscoverView: View {
                                 onInterest: { Task { await sendInterest(p) } },
                                 onFavorite: { on in Task { await setFavorite(p, on) } },
                                 onBlock: { Task { await block(p) } },
-                                onReport: { reason in Task { await report(p, reason) } },
+                                onHide: { Task { await hide(p) } },
+                                onReported: { blocked, message in reported(p, blocked: blocked, message) },
                                 onOpen: { openId = p.id }
                             )
                             .containerRelativeFrame(.vertical) { h, _ in h - 16 }
@@ -64,6 +73,8 @@ struct DiscoverView: View {
                     .padding(.horizontal, 16)
                 }
                 .scrollTargetBehavior(.viewAligned)
+                // A new list starts at the top.
+                .id(loadedAt)
                 .scrollIndicators(.hidden)
                 // The next card would sit under the tab bar and tint its glass; keep cards above it.
                 .clipped()
@@ -80,17 +91,7 @@ struct DiscoverView: View {
             .accessibilityLabel("Filters")
         }
         .appBackground()
-        .overlay(alignment: .bottom) {
-            if let toast {
-                Text(toast)
-                    .font(.subheadline.weight(.medium))
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 12)
-                    .glassEffect(in: .capsule)
-                    .padding(.bottom, 12)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
-        }
+        .noticeHost(notices)
         .sheet(isPresented: $showFilter) {
             FilterSheet(filter: filter, seekingOptions: seekingOptions) { f in
                 minAge = f.minAge
@@ -108,12 +109,18 @@ struct DiscoverView: View {
                     profile: p,
                     onInterest: { Task { await sendInterest(p) } },
                     onFavorite: { on in Task { await setFavorite(p, on) } },
-                    onReport: { reason in Task { await report(p, reason) } },
-                    onBlock: { Task { await block(p) } }
+                    onHide: { Task { await hide(p) } },
+                    onReported: { blocked, message in reported(p, blocked: blocked, message) },
+                    onBlock: { Task { await block(p) } },
+                    notices: notices
                 )
             }
         }
-        .task(id: LoadKey(filter: filter, attempt: attempt)) { await load() }
+        .task(id: key) { await load() }
+        .onChange(of: answered) { old, new in
+            let gone = Set(new.dropFirst(old.count))
+            profiles.removeAll { gone.contains($0.id) }
+        }
         .onChange(of: NetworkMonitor.shared.isOnline) { _, online in
             if online && loadError != nil { attempt += 1 }
         }
@@ -122,14 +129,21 @@ struct DiscoverView: View {
     private struct LoadKey: Equatable {
         var filter: DiscoverFilter
         var attempt: Int
+        var reload: Int
     }
 
+    private var key: LoadKey { LoadKey(filter: filter, attempt: attempt, reload: reload) }
+
     private var subtitle: String {
-        if loading || profiles.isEmpty { return "" }
+        // Only a real total: with more to load, the number here would just be the first page.
+        if loading || profiles.isEmpty || nextCursor != nil || loadedKey == nil { return "" }
         return profiles.count == 1 ? "1 person matches your filters" : "\(profiles.count) people match your filters"
     }
 
     private func load() async {
+        let key = self.key
+        // Back from another tab or a profile: the same people, at the same place.
+        if key == loadedKey, !profiles.isEmpty, Date.now.timeIntervalSince(loadedAt) < 15 * 60 { return }
         loading = profiles.isEmpty
         defer { loading = false }
         do {
@@ -138,10 +152,14 @@ struct DiscoverView: View {
             profiles = page.profiles
             nextCursor = page.nextCursor
             loadError = nil
+            loadedKey = key
+            loadedAt = .now
             if openFirst && openId == nil { openId = profiles.first?.id }
         } catch {
             // A failed refresh keeps the cards already shown, but they may not match the filter's cursor.
+            if Task.isCancelled { return }
             nextCursor = nil
+            loadedKey = nil
             if profiles.isEmpty { loadError = friendlyMessage(error, fallback: "Couldn't load people. Try again.") }
         }
     }
@@ -169,12 +187,35 @@ struct DiscoverView: View {
     }
 
     private func sendInterest(_ p: Profile) async {
-        guard let r = try? await model.repository.sendInterest(p.id) else {
-            show("Couldn't send. Check your connection and try again.")
-            return
+        do {
+            let r = try await model.repository.sendInterest(p.id)
+            remove(p)
+            if r.status == "matched" { onMatch() }
+            notices.show(r.status == "matched" ? "It's a match. Say salaam in Chats" : "Interest sent. If they feel the same, it's a match")
+        } catch {
+            notices.show(interestMessage(error))
         }
-        remove(p)
-        show(r.status == "matched" ? "It's a match. Say salaam in Chats" : "Interest sent. If they feel the same, it's a match")
+    }
+
+    private func hide(_ p: Profile) async {
+        let index = profiles.firstIndex { $0.id == p.id }
+        do {
+            try await model.repository.setHidden(p.id, true)
+            remove(p)
+            notices.show("You won't see \(p.displayName) for a while.") { Task { await unhide(p, at: index) } }
+        } catch {
+            notices.show(friendlyMessage(error, fallback: Self.saveFailed))
+        }
+    }
+
+    private func unhide(_ p: Profile, at index: Int?) async {
+        do {
+            try await model.repository.setHidden(p.id, false)
+            guard let index, !profiles.contains(where: { $0.id == p.id }) else { return }
+            withAnimation(.snappy) { profiles.insert(p, at: min(index, profiles.count)) }
+        } catch {
+            notices.show(friendlyMessage(error, fallback: Self.saveFailed))
+        }
     }
 
     private func block(_ p: Profile) async {
@@ -182,32 +223,25 @@ struct DiscoverView: View {
             try await model.repository.block(p.id)
             remove(p)
         } catch {
-            show(friendlyMessage(error, fallback: "Couldn't block. Try again."))
+            notices.show(friendlyMessage(error, fallback: "Couldn't block. Try again."))
         }
     }
 
-    private func report(_ p: Profile, _ reason: ReportReason) async {
-        do {
-            try await model.repository.report(p.id, reason: reason, evidence: [])
-            show("Thanks. Our team will review this profile.")
-        } catch {
-            show(friendlyMessage(error, fallback: "Couldn't send your report. Try again."))
-        }
+    private func reported(_ p: Profile, blocked: Bool, _ message: String) {
+        if blocked { remove(p) }
+        notices.show(message)
     }
 
     private func setFavorite(_ p: Profile, _ on: Bool) async {
-        guard (try? await model.repository.setFavorite(p.id, on)) != nil,
-              let i = profiles.firstIndex(where: { $0.id == p.id }) else { return }
-        profiles[i].favorite = on
-    }
-
-    private func show(_ message: String) {
-        withAnimation(.spring) { toast = message }
-        Task {
-            try? await Task.sleep(for: .seconds(2.5))
-            withAnimation(.spring) { toast = nil }
+        do {
+            try await model.repository.setFavorite(p.id, on)
+            if let i = profiles.firstIndex(where: { $0.id == p.id }) { profiles[i].favorite = on }
+        } catch {
+            notices.show(friendlyMessage(error, fallback: Self.saveFailed))
         }
     }
+
+    private static let saveFailed = "Couldn't save that. Check your connection and try again."
 }
 
 private struct FilterSheet: View {
@@ -224,17 +258,21 @@ private struct FilterSheet: View {
                     HStack {
                         Text("Age").font(.headline)
                         Spacer()
-                        Text("\(filter.minAge)–\(filter.maxAge)\(filter.maxAge >= 70 ? "+" : "")")
+                        Text("\(filter.minAge)–\(shownMax.wrappedValue)\(noLimit ? "+" : "")")
                             .font(.headline)
                             .foregroundStyle(Palette.of(scheme).accent)
                     }
-                    AgeRangeSlider(lower: $filter.minAge, upper: $filter.maxAge, bounds: 18...70, tint: Palette.of(scheme).accent)
+                    AgeRangeSlider(lower: $filter.minAge, upper: shownMax, bounds: 18...DiscoverFilter.sliderEnd, tint: Palette.of(scheme).accent)
                 }
-                Picker("Atoll", selection: $filter.atoll) {
-                    Text("Any atoll").tag(String?.none)
-                    ForEach(atolls, id: \.self) { Text($0).tag(String?.some($0)) }
+                HStack {
+                    Text("Atoll").font(.headline)
+                    Spacer()
+                    Picker("Atoll", selection: $filter.atoll) {
+                        Text("Any atoll").tag(String?.none)
+                        ForEach(atolls, id: \.self) { Text($0).tag(String?.some($0)) }
+                    }
+                    .pickerStyle(.menu)
                 }
-                .pickerStyle(.menu)
                 choices("Status", maritalOptions, $filter.maritalStatus)
                 choices("Looking for", seekingOptions, $filter.lookingFor)
                 Button {
@@ -248,6 +286,14 @@ private struct FilterSheet: View {
         }
     }
 
+    private var noLimit: Bool { filter.maxAge >= DiscoverFilter.sliderEnd }
+
+    /// The slider's end means no upper limit.
+    private var shownMax: Binding<Int> {
+        Binding(get: { min(filter.maxAge, DiscoverFilter.sliderEnd) },
+                set: { filter.maxAge = $0 >= DiscoverFilter.sliderEnd ? DiscoverFilter.noMaxAge : $0 })
+    }
+
     /// Pick any number of answers; none picked shows everyone.
     private func choices(_ title: String, _ options: [(String, String)], _ selected: Binding<Set<String>>) -> some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -258,7 +304,7 @@ private struct FilterSheet: View {
                     Text("Any").font(.headline).foregroundStyle(Palette.of(scheme).accent)
                 }
             }
-            ChipFlow(spacing: 8) {
+            ChipFlow(spacing: 8, lineSpacing: 0) {
                 ForEach(options, id: \.0) { value, label in
                     let on = selected.wrappedValue.contains(value)
                     InterestChip(label: label, selected: on) {
@@ -277,11 +323,15 @@ struct ProfileCard: View {
     var onInterest: (() -> Void)?
     var onFavorite: ((Bool) -> Void)?
     var onBlock: (() -> Void)?
-    var onReport: ((ReportReason) -> Void)?
+    /// "Not for me": leaves them out of Discover for a while.
+    var onHide: (() -> Void)?
+    /// After a report: whether they were blocked too, and what to tell the user.
+    var onReported: ((Bool, String) -> Void)?
     /// Opens the full profile; tapping the card anywhere that isn't a button.
     var onOpen: (() -> Void)?
 
     @State private var confirmBlock = false
+    @State private var reporting = false
     @State private var bioFullHeight: CGFloat = 0
     @State private var bioShownHeight: CGFloat = 0
 
@@ -298,16 +348,15 @@ struct ProfileCard: View {
                 .init(color: .black.opacity(0.85), location: 1),
             ], startPoint: .top, endPoint: .bottom)
             VStack(spacing: 0) {
-                if let onBlock, let onReport {
+                if onBlock != nil, onReported != nil {
                     HStack {
                         Spacer()
                         Menu {
-                            ForEach(ReportReason.onProfile) { r in
-                                Button("Report: \(r.label)", systemImage: "flag") { onReport(r) }
-                            }
+                            if let onHide { Button("Not for me", systemImage: "eye.slash", action: onHide) }
+                            Button("Report", systemImage: "flag") { reporting = true }
                             Button("Block", systemImage: "hand.raised", role: .destructive) { confirmBlock = true }
                         } label: {
-                            Image(systemName: "ellipsis").frame(width: 40, height: 40)
+                            Image(systemName: "ellipsis").frame(width: 44, height: 44)
                         }
                         .buttonStyle(.glass)
                         .buttonBorderShape(.circle)
@@ -326,6 +375,7 @@ struct ProfileCard: View {
         // With the fade at the bottom, the card reads best with light text in both themes.
         .environment(\.colorScheme, .dark)
         .blockConfirmation(profile.displayName, isPresented: $confirmBlock) { onBlock?() }
+        .reportSheet(profile, isPresented: $reporting) { blocked, message in onReported?(blocked, message) }
     }
 
     private var details: some View {
@@ -338,7 +388,7 @@ struct ProfileCard: View {
                 Text("\(profile.age)")
                     .font(.title2)
                     .monospacedDigit()
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Palette.muted)
             }
             ChipFlow(spacing: 8) {
                 if profile.nameHidden { FactChip(icon: "eye.slash", text: "Name hidden") }
@@ -422,7 +472,7 @@ struct FactChip: View {
                 .lineLimit(wraps ? nil : 1)
                 .environment(\.layoutDirection, text.contentDirection)
         }
-        .foregroundStyle(.secondary)
+        .foregroundStyle(Palette.muted)
         .padding(.trailing, 8)
     }
 }

@@ -30,6 +30,9 @@ struct Palette {
 
     static func of(_ scheme: ColorScheme) -> Palette { scheme == .dark ? .dark : .light }
 
+    /// Smaller, quieter text. The system's secondary colour is too faint on these backgrounds.
+    static let muted = Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(Color(hex: 0xAAA1AE)) : UIColor(Color(hex: 0x5B5160)) })
+
     /// The accent for `.tint`, which has no colour scheme of its own.
     static let tint = Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(Palette.dark.accent) : UIColor(Palette.light.accent) })
 }

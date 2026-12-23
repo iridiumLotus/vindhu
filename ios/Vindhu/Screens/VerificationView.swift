@@ -1,5 +1,8 @@
 import SwiftUI
 
+/// The emoji check phones, not people: said wherever the check is explained.
+private let notWho = "This doesn't confirm who someone is."
+
 /// Shown over everything while a verification is in progress, including requests from a match.
 struct VerificationOverlay: View {
     @Environment(AppModel.self) private var model
@@ -17,7 +20,7 @@ struct VerificationOverlay: View {
                     .frame(maxWidth: .infinity)
                     .surface(28)
                     .overlay(alignment: .topTrailing) {
-                        if !state.isFinished { VerifyInfoButton(size: 22).padding(16) }
+                        if !state.isFinished { VerifyInfoButton(size: 22).padding(8) }
                     }
                     .padding(20)
                     .transition(.scale(scale: 0.92).combined(with: .opacity))
@@ -26,7 +29,7 @@ struct VerificationOverlay: View {
         }
     }
 
-    /// Shown on the first card either way: verifying is optional.
+    /// Shown on the first card either way: the check is optional.
     private static let skipLine = "Can't call or meet? You can skip this. Your chat is still end-to-end encrypted."
 
     @ViewBuilder
@@ -37,7 +40,7 @@ struct VerificationOverlay: View {
                 EmptyView()
             case .requesting(let name):
                 waiting("Waiting for \(name)",
-                        "Ask \(name) to open Vindhu and accept. Do this on a call or in person, so you can compare what you both see.",
+                        "Ask \(name) to open Vindhu and accept. Do this on a call or in person, so you can compare what you both see. \(notWho)",
                         note: Self.skipLine, chat: chat)
             case .incoming(_, let name, _, let ownDevice):
                 if ownDevice {
@@ -46,8 +49,8 @@ struct VerificationOverlay: View {
                     bodyText("Only accept if you are signing in on your other phone right now.")
                     note("If you aren't, tap Not now. Someone else may be trying to read your chats.")
                 } else {
-                    header("checkmark.shield", "\(name) wants to verify your chat")
-                    bodyText("You'll both see 7 emoji. Compare them on a call or in person. If they match, nobody is listening in between you.")
+                    header("checkmark.shield", "\(name) wants to check your chat's security")
+                    bodyText("You'll both see 7 emoji. Compare them on a call or in person. If they match, nobody is listening in. \(notWho)")
                     note(Self.skipLine)
                 }
                 prominent("Start") { await chat.acceptVerification() }
@@ -64,20 +67,20 @@ struct VerificationOverlay: View {
             case .waitingForThem(let name):
                 waiting("Waiting for \(name) to confirm", "They need to tap \u{201C}They match\u{201D} too.", chat: chat)
             case .verified(let name):
-                header("checkmark.shield.fill", "\(name.prefix(1).uppercased() + name.dropFirst()) is verified")
-                bodyText("Nobody, not even Vindhu's server, is in the middle of this chat. If their security key ever changes, Vindhu will warn you.")
+                header("checkmark.shield.fill", "Chat checked")
+                bodyText("Nobody, not even Vindhu's server, is in the middle of this chat. If \(name)'s security key ever changes, Vindhu will warn you. \(notWho)")
                 prominent("Done") { chat.dismissVerification() }
             case .cancelled(_, let mismatch):
                 if mismatch {
                     header("xmark.shield.fill", "The emoji didn't match", danger: true)
                     bodyText("Something may be intercepting this chat. Don't share anything sensitive, and report it to Vindhu from the chat menu.")
                 } else {
-                    header("shield", "Verification stopped")
+                    header("shield", "Check stopped")
                     bodyText("You can try again any time from the chat menu.")
                 }
                 plain("Done") { chat.dismissVerification() }
             case .failed:
-                header("xmark.shield", "Couldn't verify", danger: true)
+                header("xmark.shield", "Couldn't finish the check", danger: true)
                 bodyText("Check your connection and try again from the chat menu.")
                 plain("Done") { chat.dismissVerification() }
             }
@@ -95,12 +98,12 @@ struct VerificationOverlay: View {
     }
 
     private func bodyText(_ text: String) -> some View {
-        Text(text).font(.subheadline).foregroundStyle(.secondary)
+        Text(text).font(.subheadline).foregroundStyle(Palette.muted)
     }
 
     /// A smaller, quieter line under the body text.
     private func note(_ text: String) -> some View {
-        Text(text).font(.footnote).foregroundStyle(.secondary).padding(.top, 2)
+        Text(text).font(.footnote).foregroundStyle(Palette.muted).padding(.top, 2)
     }
 
     private func waiting(_ title: String, _ text: String, note text2: String? = nil, chat: ChatService) -> some View {
@@ -139,7 +142,7 @@ struct VerificationOverlay: View {
                         VStack(spacing: 2) {
                             Text(e.symbol).font(.system(size: 38))
                             if !e.description.isEmpty {
-                                Text(e.description).font(.caption.weight(.medium)).foregroundStyle(.secondary).lineLimit(1)
+                                Text(e.description).font(.caption.weight(.medium)).foregroundStyle(Palette.muted).lineLimit(1)
                             }
                         }
                         .frame(maxWidth: .infinity)
@@ -150,25 +153,25 @@ struct VerificationOverlay: View {
     }
 }
 
-/// Chat header badge: "Verified" once compared, "Encrypted · not verified" otherwise, with an (i)
-/// that explains verifying.
+/// Chat header badge: "Chat checked" once compared, "Encrypted" otherwise. The (i) hints that tapping
+/// the header explains it.
 struct VerifiedBadge: View {
     var verified: Bool
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         HStack(spacing: 4) {
-            Label(verified ? "Verified" : "Encrypted · not verified",
+            Label(verified ? "Chat checked" : "Encrypted",
                   systemImage: verified ? "checkmark.shield.fill" : "shield")
                 .labelStyle(.titleAndIcon)
                 .font(.caption.weight(.medium))
-                .foregroundStyle(verified ? AnyShapeStyle(Palette.of(scheme).accent) : AnyShapeStyle(.secondary))
-            VerifyInfoButton(size: 14)
+                .foregroundStyle(verified ? AnyShapeStyle(Palette.of(scheme).accent) : AnyShapeStyle(Palette.muted))
+            Image(systemName: "info.circle").font(.caption2).foregroundStyle(Palette.muted).accessibilityHidden(true)
         }
     }
 }
 
-/// The (i) button that explains verifying; opens `VerifyInfoSheet`.
+/// The (i) button that explains the check; opens `VerifyInfoSheet`.
 struct VerifyInfoButton: View {
     var size: CGFloat = 18
     @State private var showing = false
@@ -177,12 +180,12 @@ struct VerifyInfoButton: View {
         Button { showing = true } label: {
             Image(systemName: "info.circle")
                 .font(.system(size: size))
-                .foregroundStyle(.secondary)
-                .frame(minWidth: 28, minHeight: 28)
+                .foregroundStyle(Palette.muted)
+                .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("What is verifying?")
+        .accessibilityLabel("What is this check?")
         .sheet(isPresented: $showing) {
             VerifyInfoSheet()
                 .presentationDetents([.medium, .large])
@@ -190,7 +193,7 @@ struct VerifyInfoButton: View {
     }
 }
 
-/// "What is verifying?": what the 7 emoji check, and why to compare them outside the chat.
+/// What the 7 emoji check, and why to compare them outside the chat.
 struct VerifyInfoSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
@@ -202,11 +205,11 @@ struct VerifyInfoSheet: View {
                     .font(.system(size: 34, weight: .semibold))
                     .foregroundStyle(Palette.of(scheme).accent)
                     .frame(maxWidth: .infinity)
-                Text("What is verifying?").font(.title2.weight(.semibold)).frame(maxWidth: .infinity)
+                Text("Checking chat security").font(.title2.weight(.semibold)).frame(maxWidth: .infinity)
                 Text("Your messages are locked on your phone and can only be unlocked on your match's phone. Vindhu's server passes the locks between your phones, so in theory someone who controlled the server could swap in their own and read along without either of you noticing.")
-                Text("Verifying checks for that. Both phones turn the locks they actually have into 7 emoji. If you see the same 7 emoji, nobody is in between. If anyone were, the emoji wouldn't match.")
+                Text("This check looks for that. Both phones turn the locks they actually have into 7 emoji. If you see the same 7 emoji, nobody is in between. If anyone were, the emoji wouldn't match.")
                 Text("Compare them on a call or in person, not in the Vindhu chat, so the check can't be faked through the same server. You only need to do it once. If your match's security key ever changes later, Vindhu warns you.")
-                Text("It's optional. Without it your chat is still end-to-end encrypted.")
+                Text("It's optional. Without it your chat is still end-to-end encrypted. \(notWho)")
                 Text("Tip: every emoji has a name, so you can read them aloud on a call.").font(.callout.weight(.medium))
                 Button { dismiss() } label: {
                     Text("Got it").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 8)

@@ -153,7 +153,7 @@ private struct SaveKeyCard: View {
                 .foregroundStyle(Palette.of(scheme).accent)
             Text("Your chats are backed up").font(.title2.weight(.semibold))
             Text("Vindhu keeps an encrypted backup of your chats so a new phone can read them. Only your recovery key unlocks it. Save it to iCloud Keychain and Vindhu will find it for you on a new phone.")
-                .font(.subheadline).foregroundStyle(.secondary)
+                .font(.subheadline).foregroundStyle(Palette.muted)
             RecoveryKeyText(key: key)
             if let note { Text(note).font(.footnote.weight(.medium)) }
             PromptButton(title: "Save to iCloud Keychain", prominent: true) {
@@ -187,7 +187,7 @@ struct RestoreCard: View {
                 .foregroundStyle(Palette.of(scheme).accent)
             Text("Restore your chats").font(.title2.weight(.semibold))
             Text("This phone needs your recovery key to read your earlier chats and to show your matches it's still you.")
-                .font(.subheadline).foregroundStyle(.secondary)
+                .font(.subheadline).foregroundStyle(Palette.muted)
             if typing {
                 TextField("Recovery key", text: $typed, axis: .vertical)
                     .lineLimit(2...4)
@@ -267,9 +267,9 @@ struct BackupSection: View {
         let status = chat.backup.status
         VStack(alignment: .leading, spacing: 10) {
             Label("Chat backup", systemImage: "checkmark.icloud").font(.headline)
-            Text(statusText(status)).font(.subheadline).foregroundStyle(.secondary)
+            Text(statusText(status)).font(.subheadline).foregroundStyle(Palette.muted)
             if let shown { RecoveryKeyText(key: shown) }
-            if let note { Text(note).font(.footnote.weight(.medium)).foregroundStyle(.secondary) }
+            if let note { Text(note).font(.footnote.weight(.medium)).foregroundStyle(Palette.muted) }
             switch status {
             case .on:
                 Button {

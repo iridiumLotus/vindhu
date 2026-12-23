@@ -50,6 +50,12 @@ func friendlyMessage(_ error: Error, fallback: String = "Something went wrong. T
     return fallback
 }
 
+/// Why an interest couldn't be sent: the daily limit isn't a connection problem.
+func interestMessage(_ error: Error) -> String {
+    if let e = error as? APIError, e.status == 429 { return "You've sent a lot of interests today. You can send more tomorrow." }
+    return friendlyMessage(error, fallback: "Couldn't send. Check your connection and try again.")
+}
+
 /// True when the request never reached Vindhu (no connection, timeout) or the server is down.
 func isConnectionProblem(_ error: Error) -> Bool {
     if error is URLError { return true }

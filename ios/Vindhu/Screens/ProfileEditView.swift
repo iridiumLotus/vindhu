@@ -10,8 +10,9 @@ struct ProfileEditView: View {
 
     @State private var name = ""
     @State private var gender = ""
-    @State private var birthDate = Calendar.current.date(byAdding: .year, value: -25, to: .now)!
-    @State private var hasBirthDate = false
+    /// Nothing until it's picked, so a made-up date is never saved.
+    @State private var birthDate: Date?
+    @State private var pickingBirthDate = false
     @State private var atoll = ""
     @State private var island = ""
     @State private var job = ""
@@ -30,8 +31,12 @@ struct ProfileEditView: View {
     @State private var busy = false
     @State private var error: String?
     @State private var mismatch: String?
+    /// The answers as loaded, to tell whether leaving would lose something.
+    @State private var loadedAnswers: String?
+    @State private var confirmDiscard = false
+    @State private var deleting = false
 
-    private static let isoDay: DateFormatter = {
+    fileprivate static let isoDay: DateFormatter = {
         let f = DateFormatter()
         f.calendar = Calendar(identifier: .gregorian)
         f.locale = Locale(identifier: "en_US_POSIX")
@@ -39,28 +44,80 @@ struct ProfileEditView: View {
         return f
     }()
 
-    private var latestBirthDate: Date { Calendar.current.date(byAdding: .year, value: -18, to: .now)! }
     // Only these are required; everything else can stay empty.
-    private var valid: Bool { !name.trimmed.isEmpty && !gender.isEmpty && hasBirthDate && !marital.isEmpty }
+    private var missing: [String] {
+        var out: [String] = []
+        if name.trimmed.isEmpty { out.append("name") }
+        if gender.isEmpty { out.append("gender") }
+        if birthDate == nil { out.append("birth date") }
+        if marital.isEmpty { out.append("status") }
+        return out
+    }
+
+    /// Everything on the form as one text.
+    private var answers: String {
+        var all: [String] = [name, gender, atoll, island, job, education, marital, lookingFor, about]
+        all.append(birthDate.map(Self.isoDay.string(from:)) ?? "")
+        all.append(heightSet ? "\(Int(height))" : "")
+        all.append("\(nameHidden)")
+        all.append(art.map(String.init) ?? "")
+        all.append(artHue.map(String.init) ?? "")
+        all += details.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
+        all += interests.sorted()
+        return all.joined(separator: "\u{1F}")
+    }
+
+    private var changed: Bool { loadedAnswers != nil && loadedAnswers != answers }
 
     /// Moving the slider is what sets a height; loading a profile or clearing doesn't.
     private var heightBinding: Binding<Double> {
         Binding(get: { height }, set: { height = $0; heightSet = true })
     }
 
+    // Split into parts: one long modifier chain is too much for the Swift type checker.
     var body: some View {
+        leaving(form)
+            .sheet(isPresented: $pickingBirthDate) {
+                BirthDatePicker { birthDate = $0; pickingBirthDate = false }
+                    .presentationDetents([.medium, .large])
+            }
+    }
+
+    /// Asks before unsaved changes are lost.
+    private func leaving<V: View>(_ content: V) -> some View {
+        content
+            .navigationBarBackButtonHidden(changed)
+            .toolbar {
+                if changed && existing != nil {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("Back", systemImage: "chevron.left") { confirmDiscard = true }
+                    }
+                }
+            }
+            .alert("Discard changes?", isPresented: $confirmDiscard) {
+                Button("Discard", role: .destructive) { dismiss() }
+                Button("Keep editing", role: .cancel) {}
+            } message: {
+                Text("Your changes haven't been saved.")
+            }
+            .navigationDestination(isPresented: $deleting) {
+                DeleteAccountView { model.deleteAccount() }
+            }
+    }
+
+    private var form: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                Text("Shown to people you might match with. Please write in English letters.").foregroundStyle(.secondary)
+                Text("Shown to people you might match with. Please write in English letters.").foregroundStyle(Palette.muted)
 
                 field("Name", Dv.name) {
-                    TextField("Your first name", text: $name).textInputAutocapitalization(.words).fieldStyle()
+                    TextField("Your first name", text: $name).textInputAutocapitalization(.words).fieldStyle().accessibilityLabel("Name")
                     Toggle(isOn: $nameHidden) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Keep my name hidden")
                             Text("Others see \"Anonymous\". You can share names in a chat once you both agree.")
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(Palette.muted)
                         }
                     }
                     .tint(Palette.of(scheme).accent)
@@ -75,28 +132,29 @@ struct ProfileEditView: View {
                     field("Colour", Dv.colour) {
                         HuePicker(seed: existing.id, art: art, selection: $artHue)
                         Text("How your card looks to others, instead of a photo. Auto picks one for you.")
-                            .font(.caption2).foregroundStyle(.secondary)
+                            .font(.caption2).foregroundStyle(Palette.muted)
                     }
                 }
                 if existing == nil {
                     field("Gender", Dv.gender) {
                         Choices(options: [("female", "Woman"), ("male", "Man")], selection: $gender)
-                        Text("You can't change this later.").font(.caption2).foregroundStyle(.secondary)
+                        Text("You can't change this later.").font(.caption2).foregroundStyle(Palette.muted)
                     }
                 }
                 field("Birth date", Dv.birthDate) {
-                    DatePicker("Birth date", selection: $birthDate, in: ...latestBirthDate, displayedComponents: .date)
-                        .labelsHidden()
-                        .onChange(of: birthDate) { _, _ in hasBirthDate = true }
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button { pickingBirthDate = true } label: {
+                        HStack {
+                            Text(birthDate.map { birthDateLabel($0) } ?? "Choose date")
+                                .foregroundStyle(birthDate == nil ? Palette.muted : Color.primary)
+                            Spacer()
+                            Image(systemName: "calendar").foregroundStyle(Palette.muted)
+                        }
                         .fieldStyle()
-                    // A date is always shown, but a new profile must set it on purpose so we never save
-                    // the placeholder as a real age. Say so, otherwise Save looks disabled for no reason.
-                    if existing == nil && !hasBirthDate {
-                        Text("Tap the date above to set your birth date.").font(.caption2).foregroundStyle(Palette.of(scheme).accent)
-                    } else {
-                        Text("Private. Only your age is shown to others.").font(.caption2).foregroundStyle(.secondary)
+                        .contentShape(.rect)
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Birth date, \(birthDate.map { birthDateLabel($0) } ?? "not set")")
+                    Text("Private. Only your age is shown to others.").font(.caption2).foregroundStyle(Palette.muted)
                 }
                 field("Atoll (optional)", Dv.atoll) {
                     Menu {
@@ -104,21 +162,22 @@ struct ProfileEditView: View {
                         ForEach(atolls, id: \.self) { a in Button(a) { atoll = a } }
                     } label: {
                         HStack {
-                            Text(atoll.isEmpty ? "Not set" : atoll).foregroundStyle(atoll.isEmpty ? .secondary : .primary)
+                            Text(atoll.isEmpty ? "Not set" : atoll).foregroundStyle(atoll.isEmpty ? Palette.muted : Color.primary)
                             Spacer()
-                            Image(systemName: "chevron.up.chevron.down").foregroundStyle(.secondary)
+                            Image(systemName: "chevron.up.chevron.down").foregroundStyle(Palette.muted)
                         }
                         .fieldStyle()
                     }
+                    .accessibilityLabel("Atoll, \(atoll.isEmpty ? "not set" : atoll)")
                 }
-                field("Island (optional)", Dv.island) { TextField("e.g. Malé, Hithadhoo", text: $island).textInputAutocapitalization(.words).fieldStyle() }
-                field("Job (optional)", Dv.job) { TextField("e.g. Teacher", text: $job).fieldStyle() }
-                field("Education (optional)", Dv.education) { TextField("e.g. Degree", text: $education).fieldStyle() }
+                field("Island (optional)", Dv.island) { TextField("e.g. Malé, Hithadhoo", text: $island).textInputAutocapitalization(.words).fieldStyle().accessibilityLabel("Island") }
+                field("Job (optional)", Dv.job) { TextField("e.g. Teacher", text: $job).fieldStyle().accessibilityLabel("Job") }
+                field("Education (optional)", Dv.education) { TextField("e.g. Degree", text: $education).fieldStyle().accessibilityLabel("Education") }
                 field("Height (optional)", Dv.height) {
                     VStack(alignment: .leading) {
                         HStack {
                             Text(heightSet ? "\(Int(height)) cm" : "Not set (slide to add)")
-                                .foregroundStyle(heightSet ? .primary : .secondary)
+                                .foregroundStyle(heightSet ? Color.primary : Palette.muted)
                             Spacer()
                             if heightSet {
                                 Button("Clear") { heightSet = false }
@@ -130,6 +189,8 @@ struct ProfileEditView: View {
                         // Greyed out until the person actually picks a height.
                         Slider(value: heightBinding, in: 140...200, step: 1)
                             .tint(heightSet ? Palette.of(scheme).accent : Color.secondary)
+                            .accessibilityLabel("Height")
+                            .accessibilityValue(heightSet ? "\(Int(height)) centimetres" : "Not set")
                     }
                     .fieldStyle()
                 }
@@ -145,12 +206,13 @@ struct ProfileEditView: View {
                     TextField("What matters to you? What are you looking for?", text: $about, axis: .vertical)
                         .lineLimit(4...8)
                         .fieldStyle()
+                        .accessibilityLabel("About you")
                 }
                 // Sign-up stays short: these are offered once the profile exists, with no nagging to finish them.
                 if existing != nil {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("More about you").font(.headline)
-                        Text("All optional. Tap an answer again to clear it.").font(.subheadline).foregroundStyle(.secondary)
+                        Text("All optional. Tap an answer again to clear it.").font(.subheadline).foregroundStyle(Palette.muted)
                     }
                     .padding(.horizontal, 6)
                     .padding(.top, 10)
@@ -158,7 +220,7 @@ struct ProfileEditView: View {
                         field(f.label, "") { Choices(options: f.options.map { ($0.value, $0.choice) }, selection: detailBinding(f.key)) }
                     }
                     field("Interests (up to \(maxInterests))", "") {
-                        ChipFlow(spacing: 8) {
+                        ChipFlow(spacing: 8, lineSpacing: 0) {
                             ForEach(interestOptions, id: \.0) { key, label in
                                 let on = interests.contains(key)
                                 InterestChip(label: label, selected: on) {
@@ -178,8 +240,17 @@ struct ProfileEditView: View {
                     Text(busy ? "Saving…" : "Save profile").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 8)
                 }
                 .buttonStyle(.primary)
-                .disabled(!valid || busy)
-                .padding(.vertical, 12)
+                .disabled(!missing.isEmpty || busy)
+                .padding(.top, 12)
+                if !missing.isEmpty {
+                    Text("Still needed: \(missing.joined(separator: ", "))")
+                        .font(.subheadline)
+                        .foregroundStyle(Palette.muted)
+                        .frame(maxWidth: .infinity)
+                }
+                // While signing up there's no Me tab yet, so leaving is offered here.
+                if existing == nil { leaveButtons }
+                Spacer(minLength: 12)
             }
             .padding(.horizontal, 20)
         }
@@ -197,6 +268,17 @@ struct ProfileEditView: View {
         .englishLetters($job, saved: existing?.job)
         .englishLetters($education, saved: existing?.education)
         .englishLetters($about, saved: existing?.about)
+    }
+
+    private var leaveButtons: some View {
+        HStack(spacing: 32) {
+            Button("Sign out") { model.signOut() }
+            Button("Delete account") { deleting = true }
+        }
+        .buttonStyle(.plain)
+        .font(.subheadline)
+        .foregroundStyle(Palette.muted)
+        .frame(maxWidth: .infinity, minHeight: 44)
     }
 
     /// Falls back to "marriage" when the current choice isn't offered (hidden options, or a gender change).
@@ -217,10 +299,10 @@ struct ProfileEditView: View {
     }
 
     private func load() {
-        guard let p = existing, name.isEmpty else { return }
+        guard let p = existing, loadedAnswers == nil else { return }
         name = p.displayName
         gender = p.gender
-        if let b = p.birthDate, let d = Self.isoDay.date(from: b) { birthDate = d; hasBirthDate = true }
+        birthDate = p.birthDate.flatMap(Self.isoDay.date(from:))
         atoll = p.atoll
         island = p.island
         job = p.job
@@ -236,9 +318,12 @@ struct ProfileEditView: View {
         details = p.details ?? [:]
         interests = p.interests ?? []
         keepLookingForValid()
+        // Read back once these are set.
+        DispatchQueue.main.async { loadedAnswers = answers }
     }
 
     private func save() async {
+        guard let birthDate else { return }
         busy = true
         error = nil
         defer { busy = false }
@@ -263,6 +348,93 @@ struct ProfileEditView: View {
     }
 }
 
+/// "23 December 2001 (age 25)", so a slip in the year is easy to spot.
+private func birthDateLabel(_ date: Date) -> String {
+    let f = DateFormatter()
+    f.calendar = Calendar(identifier: .gregorian)
+    f.locale = Locale(identifier: "en_GB")
+    f.dateFormat = "d MMMM yyyy"
+    let age = Calendar(identifier: .gregorian).dateComponents([.year], from: date, to: .now).year ?? 0
+    return "\(f.string(from: date)) (age \(age))"
+}
+
+/// Year, then month, then day, each from a list: nothing is filled in, so a wrong date can't slip through.
+private struct BirthDatePicker: View {
+    var onPick: (Date) -> Void
+    @State private var year: Int?
+    @State private var month: Int?
+    @Environment(\.dismiss) private var dismiss
+
+    private let calendar = Calendar(identifier: .gregorian)
+    /// Nobody under 18.
+    private var latest: Date { calendar.date(byAdding: .year, value: -18, to: .now) ?? .now }
+
+    private var title: String {
+        guard let year else { return "Which year were you born?" }
+        guard let month else { return "Which month in \(String(year))?" }
+        return "Which day in \(monthName(month)) \(String(year))?"
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text(title).font(.title2.weight(.semibold))
+                    options
+                }
+                .padding(20)
+            }
+            .toolbar {
+                if year != nil {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("Back", systemImage: "chevron.left") { if month != nil { month = nil } else { year = nil } }
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) { Button("Cancel") { dismiss() } }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var options: some View {
+        if let year, let month {
+            grid(Array(1...daysIn(month, year)), width: 52, label: { "\($0)" }, allowed: { day(year, month, $0) <= latest }) {
+                onPick(day(year, month, $0))
+            }
+        } else if let year {
+            grid(Array(1...12), width: 100, label: monthName, allowed: { day(year, $0, 1) <= latest }) { month = $0 }
+        } else {
+            grid(Array((1930...calendar.component(.year, from: latest)).reversed()), width: 72, label: { String($0) }, allowed: { _ in true }) { year = $0 }
+        }
+    }
+
+    private func grid(_ values: [Int], width: CGFloat, label: @escaping (Int) -> String,
+                      allowed: @escaping (Int) -> Bool, pick: @escaping (Int) -> Void) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: width), spacing: 8)], spacing: 8) {
+            ForEach(values, id: \.self) { v in
+                Button { pick(v) } label: {
+                    Text(label(v)).monospacedDigit().frame(maxWidth: .infinity, minHeight: 44).surface(10).contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .disabled(!allowed(v))
+                .opacity(allowed(v) ? 1 : 0.4)
+            }
+        }
+    }
+
+    private func monthName(_ month: Int) -> String {
+        ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"][month - 1]
+    }
+
+    private func day(_ year: Int, _ month: Int, _ day: Int) -> Date {
+        ProfileEditView.isoDay.date(from: String(format: "%04d-%02d-%02d", year, month, day)) ?? .distantFuture
+    }
+
+    private func daysIn(_ month: Int, _ year: Int) -> Int {
+        calendar.range(of: .day, in: .month, for: day(year, month, 1))?.count ?? 31
+    }
+}
+
 /// Two rows: flowers (after Auto, which picks a flower from the person's id), then sea scenes.
 private struct ArtPicker: View {
     @Environment(\.colorScheme) private var scheme
@@ -282,7 +454,7 @@ private struct ArtPicker: View {
     }
 
     private func groupLabel(_ text: String) -> some View {
-        Text(text).font(.caption.weight(.medium)).foregroundStyle(.secondary).padding(.leading, 6)
+        Text(text).font(.caption.weight(.medium)).foregroundStyle(Palette.muted).padding(.leading, 6)
     }
 
     private func row(_ options: [Int?]) -> some View {

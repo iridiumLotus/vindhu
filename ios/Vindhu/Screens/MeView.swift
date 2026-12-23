@@ -3,6 +3,7 @@ import SwiftUI
 struct MeView: View {
     @Environment(AppModel.self) private var model
     @Binding var me: Profile
+    var onUnblocked: () -> Void = {}
     @State private var editing = false
     @State private var confirmDelete = false
     /// Applied app-wide in VindhuApp.
@@ -15,7 +16,7 @@ struct MeView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Appearance")
                         .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Palette.muted)
                         .padding(.leading, 6)
                     Choices(options: ThemeMode.allCases.map { ($0.rawValue, $0.label) }, selection: $themeMode)
                 }
@@ -31,6 +32,9 @@ struct MeView: View {
                     row("Edit profile", "pencil") { editing = true }
                     Divider().padding(.leading, 56)
                     NavigationLink { SecurityView() } label: { rowLabel("Privacy & security", "lock.shield") }
+                        .buttonStyle(.plain)
+                    Divider().padding(.leading, 56)
+                    NavigationLink { BlockedView(onUnblocked: onUnblocked) } label: { rowLabel("Blocked people", "hand.raised") }
                         .buttonStyle(.plain)
                     Divider().padding(.leading, 56)
                     row(model.isDemo ? "Leave demo" : "Sign out", "rectangle.portrait.and.arrow.right") { model.signOut() }
@@ -67,7 +71,7 @@ struct MeView: View {
         VStack(alignment: .leading, spacing: 0) {
             Text("About")
                 .font(.subheadline.weight(.medium))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Palette.muted)
                 .padding(.horizontal, 20)
                 .padding(.top, 16)
             Text("Vindhu is a free, open-source marriage app. Chats are end-to-end encrypted.")
@@ -97,7 +101,7 @@ struct MeView: View {
 
     private func rowLabel(_ title: String, _ icon: String, destructive: Bool = false) -> some View {
         HStack(spacing: 16) {
-            Image(systemName: icon).frame(width: 24).foregroundStyle(destructive ? Color.red : Color.secondary)
+            Image(systemName: icon).frame(width: 24).foregroundStyle(destructive ? Color.red : Palette.muted)
             Text(title).foregroundStyle(destructive ? .red : .primary)
             Spacer()
             Image(systemName: "chevron.right").foregroundStyle(.tertiary)
@@ -133,17 +137,18 @@ struct DeleteAccountView: View {
                     }
                     Text("Messages you already sent may stay on the other person's phone. This can't be undone.")
                         .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Palette.muted)
                 }
                 .padding(20)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .surface(20)
 
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Type DELETE to confirm").font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+                    Text("Type DELETE to confirm").font(.subheadline.weight(.medium)).foregroundStyle(Palette.muted)
                     TextField("DELETE", text: $typed)
                         .textInputAutocapitalization(.characters)
                         .autocorrectionDisabled()
+                        .accessibilityLabel("Type DELETE to confirm")
                         .padding(.horizontal, 16)
                         .frame(minHeight: 48)
                         .surface(12)
@@ -196,7 +201,7 @@ struct SecurityView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Check it yourself").font(.headline)
                     Text("Vindhu's code is open source, so anyone can review the app and the server. The chat encryption uses the open Matrix protocol.")
-                        .font(.subheadline).foregroundStyle(.secondary)
+                        .font(.subheadline).foregroundStyle(Palette.muted)
                 }
                 .padding(20)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -211,7 +216,7 @@ struct SecurityView: View {
     private func section(_ title: String, _ icon: String, _ points: [String]) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Label(title, systemImage: icon).font(.headline)
-            ForEach(points, id: \.self) { Text("•  \($0)").font(.subheadline).foregroundStyle(.secondary) }
+            ForEach(points, id: \.self) { Text("•  \($0)").font(.subheadline).foregroundStyle(Palette.muted) }
         }
         .padding(20)
         .frame(maxWidth: .infinity, alignment: .leading)

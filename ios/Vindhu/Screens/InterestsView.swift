@@ -3,16 +3,23 @@ import SwiftUI
 struct InterestsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.colorScheme) private var scheme
+    /// Accepted: goes to Chats.
     var onMatched: () -> Void
+    /// Someone answered, asked or blocked here, who no longer belongs in Discover.
+    var onAnswered: (String) -> Void = { _ in }
+    var onMatch: () -> Void = {}
 
     @State private var tab = "received"
     @State private var rows: [Profile] = []
     @State private var loading = true
     @State private var loadError: String?
     @State private var openId: String?
-    @State private var toast: String?
+    @State private var notices = Notices()
+    @State private var accepting: Profile?
 
-    var body: some View {
+    var body: some View { acceptQuestion(list) }
+
+    private var list: some View {
         ScrollView {
             VStack(spacing: 12) {
                 Choices(options: [("received", "Received"), ("sent", "Sent"), ("favourites", "Favourites")], selection: $tab)
@@ -37,17 +44,7 @@ struct InterestsView: View {
         }
         .tabScreen("Interests", subtitle: "Accept an interest to start chatting")
         .appBackground()
-        .overlay(alignment: .bottom) {
-            if let toast {
-                Text(toast)
-                    .font(.subheadline.weight(.medium))
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 12)
-                    .glassEffect(in: .capsule)
-                    .padding(.bottom, 12)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
-        }
+        .noticeHost(notices)
         .navigationDestination(item: $openId) { id in
             if let p = rows.first(where: { $0.id == id }) { detail(p) }
         }
@@ -62,15 +59,15 @@ struct InterestsView: View {
         switch tab {
         case "received":
             ProfileDetailView(profile: p, onAccept: { Task { await accept(p) } }, onDecline: { Task { await decline(p) } },
-                              onReport: { r in Task { await report(p, r) } }, onBlock: { Task { await block(p) } })
+                              onReported: { reported(p, blocked: $0, $1) }, onBlock: { Task { await block(p) } }, notices: notices)
         case "sent":
             ProfileDetailView(profile: p, onWithdraw: { Task { await withdraw(p) } },
-                              onReport: { r in Task { await report(p, r) } }, onBlock: { Task { await block(p) } })
+                              onReported: { reported(p, blocked: $0, $1) }, onBlock: { Task { await block(p) } }, notices: notices)
         default:
             ProfileDetailView(profile: { var f = p; f.favorite = true; return f }(),
                               onInterest: { Task { await interest(p) } },
                               onFavorite: { on in if !on { Task { await unfavourite(p) } } },
-                              onReport: { r in Task { await report(p, r) } }, onBlock: { Task { await block(p) } })
+                              onReported: { reported(p, blocked: $0, $1) }, onBlock: { Task { await block(p) } }, notices: notices)
         }
     }
 
@@ -80,64 +77,96 @@ struct InterestsView: View {
     }
 
     private func accept(_ p: Profile) async {
-        guard (try? await model.repository.accept(p.id)) != nil else { return }
-        drop(p)
-        onMatched()
+        do {
+            _ = try await model.repository.accept(p.id)
+            drop(p)
+            onAnswered(p.id)
+            onMatched()
+        } catch {
+            notices.show(friendlyMessage(error, fallback: "Couldn't accept. Check your connection and try again."))
+        }
     }
 
     private func decline(_ p: Profile) async {
-        try? await model.repository.decline(p.id)
-        drop(p)
+        do {
+            try await model.repository.decline(p.id)
+            drop(p)
+            onAnswered(p.id)
+        } catch {
+            notices.show(friendlyMessage(error, fallback: "Couldn't decline. Check your connection and try again."))
+        }
     }
 
     private func withdraw(_ p: Profile) async {
         do {
             try await model.repository.withdrawInterest(p.id)
             drop(p)
-            show("Interest withdrawn.")
+            notices.show("Interest withdrawn.")
         } catch {
-            show("Couldn't withdraw. Check your connection and try again.")
+            notices.show(friendlyMessage(error, fallback: "Couldn't withdraw. Check your connection and try again."))
         }
     }
 
     private func interest(_ p: Profile) async {
-        guard let r = try? await model.repository.sendInterest(p.id) else {
-            show("Couldn't send. Check your connection and try again.")
-            return
+        do {
+            let r = try await model.repository.sendInterest(p.id)
+            openId = nil
+            onAnswered(p.id)
+            if r.status == "matched" { onMatch() }
+            notices.show(r.status == "matched" ? "It's a match. Say salaam in Chats" : "Interest sent. If they feel the same, it's a match")
+        } catch {
+            notices.show(interestMessage(error))
         }
-        openId = nil
-        show(r.status == "matched" ? "It's a match. Say salaam in Chats" : "Interest sent. If they feel the same, it's a match")
     }
 
     private func unfavourite(_ p: Profile) async {
-        guard (try? await model.repository.setFavorite(p.id, false)) != nil else { return }
-        drop(p)
+        do {
+            try await model.repository.setFavorite(p.id, false)
+            drop(p)
+        } catch {
+            notices.show(friendlyMessage(error, fallback: "Couldn't save that. Check your connection and try again."))
+        }
     }
 
     private func block(_ p: Profile) async {
         do {
             try await model.repository.block(p.id)
             drop(p)
+            onAnswered(p.id)
         } catch {
-            show(friendlyMessage(error, fallback: "Couldn't block. Try again."))
+            notices.show(friendlyMessage(error, fallback: "Couldn't block. Try again."))
         }
     }
 
-    private func report(_ p: Profile, _ reason: ReportReason) async {
-        do {
-            try await model.repository.report(p.id, reason: reason, evidence: [])
-            show("Thanks. Our team will review this profile.")
-        } catch {
-            show(friendlyMessage(error, fallback: "Couldn't send your report. Try again."))
+    private func reported(_ p: Profile, blocked: Bool, _ message: String) {
+        if blocked {
+            drop(p)
+            onAnswered(p.id)
+        }
+        notices.show(message)
+    }
+
+    /// One tap makes a match, so say who it is and what they're looking for first.
+    private func acceptQuestion<V: View>(_ content: V) -> some View {
+        let shown = Binding(get: { accepting != nil }, set: { if !$0 { accepting = nil } })
+        return content.alert("Accept \(accepting?.displayName ?? "")'s interest?", isPresented: shown, presenting: accepting) { p in
+            Button("Accept") { Task { await accept(p) } }
+            Button("See profile") { openId = p.id }
+            Button("Cancel", role: .cancel) {}
+        } message: { p in
+            Text(acceptText(p))
         }
     }
 
-    private func show(_ message: String) {
-        withAnimation(.spring) { toast = message }
-        Task {
-            try? await Task.sleep(for: .seconds(2.5))
-            withAnimation(.spring) { toast = nil }
-        }
+    private func acceptText(_ p: Profile) -> String {
+        let who = [String(p.age), p.place].filter { !$0.isEmpty }.joined(separator: ", ")
+        return "\(who). \(p.maritalLabel). \(seekingPhrase(p.lookingFor)). You'll be matched and can chat."
+    }
+
+    /// Their status, and that they're looking for another wife when they are: worth knowing before accepting.
+    private func statusLine(_ p: Profile) -> String {
+        ["second_wife", "third_wife", "fourth_wife"].contains(p.lookingFor)
+            ? "\(p.maritalLabel) · \(seekingPhrase(p.lookingFor))" : p.maritalLabel
     }
 
     private func row(_ p: Profile) -> some View {
@@ -146,8 +175,11 @@ struct InterestsView: View {
                 Avatar(seed: p.id, art: p.art, hue: p.artHue)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(p.displayName).font(.headline).environment(\.layoutDirection, p.displayName.contentDirection)
-                    Text([String(p.age), p.place].filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
-                    if !p.job.isEmpty { Text(p.job).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                    Text([String(p.age), p.place].filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(Palette.muted)
+                    if tab == "received" {
+                        Text(statusLine(p)).font(.caption).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
+                    }
+                    if !p.job.isEmpty { Text(p.job).font(.caption).foregroundStyle(Palette.muted).lineLimit(1) }
                 }
                 Spacer()
                 if tab != "received" {
@@ -161,15 +193,15 @@ struct InterestsView: View {
                             .buttonStyle(.bordered)
                             .buttonBorderShape(.circle)
                             .tint(Color.secondary)
-                            .accessibilityLabel("Decline")
+                            .accessibilityLabel("Decline \(p.displayName)")
                         Button {
-                            Task { await accept(p) }
+                            accepting = p
                         } label: { Image(systemName: "checkmark").frame(width: 30, height: 30) }
                             .buttonStyle(.borderedProminent)
                             .buttonBorderShape(.circle)
                             .tint(Palette.tint)
                             .foregroundStyle(Palette.of(scheme).onAccent)
-                            .accessibilityLabel("Accept")
+                            .accessibilityLabel("Accept \(p.displayName)")
                     }
                 }
             }

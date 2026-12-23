@@ -23,13 +23,13 @@ extension View {
             .environment(\.layoutDirection, text.contentDirection)
     }
 
-    /// "Block <name>?" with the same wording as in a chat.
+    /// "Block <name>?", the same everywhere.
     func blockConfirmation(_ name: String, isPresented: Binding<Bool>, onBlock: @escaping () -> Void) -> some View {
         alert("Block \(name)?", isPresented: isPresented) {
             Button("Block", role: .destructive, action: onBlock)
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("You won't see each other in Vindhu again, and any chat between you closes. This can't be undone.")
+            Text("You won't see each other in Vindhu, and any chat between you closes for good. You can unblock them later in Me.")
         }
     }
 }
@@ -127,11 +127,17 @@ struct ProfileDetailView: View {
     var onAccept: (() -> Void)?
     var onDecline: (() -> Void)?
     var onFavorite: ((Bool) -> Void)?
-    var onReport: ((ReportReason) -> Void)?
+    /// "Not for me": leaves them out of Discover for a while.
+    var onHide: (() -> Void)?
+    /// After a report: whether they were blocked too, and what to tell the user. Nil hides Report.
+    var onReported: ((Bool, String) -> Void)?
     var onBlock: (() -> Void)?
+    /// Messages from the screen underneath, which would be covered by this one.
+    var notices: Notices?
 
     @Environment(\.colorScheme) private var scheme
     @State private var confirmBlock = false
+    @State private var reporting = false
 
     private var accent: Color { Palette.of(scheme).accent }
 
@@ -149,7 +155,7 @@ struct ProfileDetailView: View {
                         Text("\(profile.age)")
                             .font(.title2)
                             .monospacedDigit()
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Palette.muted)
                     }
                     ChipFlow(spacing: 8) {
                         if profile.nameHidden { FactChip(icon: "eye.slash", text: "Name hidden") }
@@ -176,13 +182,13 @@ struct ProfileDetailView: View {
                 if !facts.isEmpty || !interests.isEmpty {
                     VStack(alignment: .leading, spacing: 12) {
                         if !facts.isEmpty {
-                            Text("Lifestyle").font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+                            Text("Lifestyle").font(.subheadline.weight(.medium)).foregroundStyle(Palette.muted)
                             ChipFlow(spacing: 8) {
                                 ForEach(facts, id: \.text) { FactChip(icon: $0.icon, text: $0.text, wraps: true) }
                             }
                         }
                         if !interests.isEmpty {
-                            Text("Interests").font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+                            Text("Interests").font(.subheadline.weight(.medium)).foregroundStyle(Palette.muted)
                             ChipFlow(spacing: 8) {
                                 ForEach(interests, id: \.self) { InterestChip(label: $0) }
                             }
@@ -200,14 +206,11 @@ struct ProfileDetailView: View {
         .navigationTitle(profile.displayName)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if onReport != nil || onBlock != nil {
+            if onReported != nil || onBlock != nil {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
-                        if let onReport {
-                            ForEach(ReportReason.onProfile) { r in
-                                Button("Report: \(r.label)", systemImage: "flag") { onReport(r) }
-                            }
-                        }
+                        if let onHide { Button("Not for me", systemImage: "eye.slash", action: onHide) }
+                        if onReported != nil { Button("Report", systemImage: "flag") { reporting = true } }
                         if onBlock != nil {
                             Button("Block", systemImage: "hand.raised", role: .destructive) { confirmBlock = true }
                         }
@@ -223,6 +226,8 @@ struct ProfileDetailView: View {
         // Full screen like a chat (and like Android), so the buttons aren't stacked on the tab bar.
         .toolbar(.hidden, for: .tabBar)
         .blockConfirmation(profile.displayName, isPresented: $confirmBlock) { onBlock?() }
+        .reportSheet(profile, isPresented: $reporting) { blocked, message in onReported?(blocked, message) }
+        .noticeHost(notices)
     }
 
     private var actions: some View {

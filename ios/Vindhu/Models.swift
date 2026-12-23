@@ -114,12 +114,27 @@ struct MatrixCredentials: Codable {
 }
 
 struct DiscoverFilter: Equatable {
+    /// Sent when there's no upper limit: older than anyone here.
+    static let noMaxAge = 100
+    /// Where the age slider ends, shown as "70+".
+    static let sliderEnd = 70
+
     var minAge = 18
-    var maxAge = 60
+    var maxAge = noMaxAge
     var atoll: String?
     /// Any of these; empty means everyone.
     var maritalStatus: Set<String> = []
     var lookingFor: Set<String> = []
+}
+
+extension DiscoverFilter {
+    /// Once: 60 used to be the highest age without anyone choosing it, and 70 now means no limit.
+    static func dropOldAgeLimit() {
+        let saved = UserDefaults.standard
+        guard !saved.bool(forKey: "discover.noMaxAge") else { return }
+        saved.set(true, forKey: "discover.noMaxAge")
+        if [60, sliderEnd].contains(saved.integer(forKey: "discover.maxAge")) { saved.set(noMaxAge, forKey: "discover.maxAge") }
+    }
 }
 
 /// One page of Discover. `nextCursor` is nil on the last page.
@@ -138,9 +153,6 @@ enum ReportReason: String, CaseIterable, Identifiable {
     case scam
     case underage
     case other
-
-    /// The ones offered on a profile's menu; the chat's report form has them all.
-    static let onProfile: [ReportReason] = [.fakeProfile, .hidesMarriage, .harassment, .inappropriate, .scam]
 
     var id: String { rawValue }
 

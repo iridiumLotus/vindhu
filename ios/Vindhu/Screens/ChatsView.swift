@@ -29,7 +29,7 @@ struct ChatsView: View {
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(m.profile.displayName).font(.headline)
                                         Text(m.roomId == nil ? "New match · say salaam" : subtitle(m.profile))
-                                            .font(.caption).foregroundStyle(.secondary)
+                                            .font(.caption).foregroundStyle(Palette.muted)
                                     }
                                     Spacer()
                                     Image(systemName: "chevron.right").foregroundStyle(.tertiary)

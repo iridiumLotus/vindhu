@@ -22,16 +22,14 @@ protocol VindhuRepository: AnyObject {
     /// Share my hidden name with this match.
     func shareName(_ matchId: String) async throws
     func block(_ userId: String) async throws
+    /// People I've blocked.
+    func blocked() async throws -> [Profile]
+    func unblock(_ userId: String) async throws
+    /// "Not for me": leaves them out of Discover for a while.
+    func setHidden(_ userId: String, _ on: Bool) async throws
     /// `details` is the reporter's own words (up to 2000 characters); evidence is only what they ticked.
     func report(_ userId: String, reason: ReportReason, details: String, evidence: [ChatMessage]) async throws
     func deleteAccount() async throws
-}
-
-extension VindhuRepository {
-    /// A report without a description.
-    func report(_ userId: String, reason: ReportReason, evidence: [ChatMessage]) async throws {
-        try await report(userId, reason: reason, details: "", evidence: evidence)
-    }
 }
 
 final class RemoteRepository: VindhuRepository {
@@ -54,6 +52,9 @@ final class RemoteRepository: VindhuRepository {
     func unmatch(_ matchId: String) async throws { try await api.unmatch(matchId) }
     func shareName(_ matchId: String) async throws { try await api.shareName(matchId) }
     func block(_ userId: String) async throws { try await api.block(userId) }
+    func blocked() async throws -> [Profile] { try await api.blocked() }
+    func unblock(_ userId: String) async throws { try await api.unblock(userId) }
+    func setHidden(_ userId: String, _ on: Bool) async throws { try await api.setHidden(userId, on) }
     func report(_ userId: String, reason: ReportReason, details: String, evidence: [ChatMessage]) async throws {
         let ev = evidence.map {
             APIClient.Evidence(sender: $0.isOwn ? "me" : "them", body: $0.body, timestamp: Int64($0.timestamp.timeIntervalSince1970 * 1000))
@@ -70,6 +71,8 @@ final class DemoRepository: VindhuRepository {
     private var sent: Set<String> = []
     private var received = DemoData.received
     private var matchList = DemoData.matches
+    private var blockedPeople: [Profile] = []
+    private var hidden: Set<String> = []
 
     var isDemo: Bool { true }
     private func pause() async { try? await Task.sleep(for: .milliseconds(250)) }
@@ -96,7 +99,8 @@ final class DemoRepository: VindhuRepository {
         await pause()
         let matched = Set(matchList.map(\.profile.id))
         let page: [Profile] = profiles
-            .filter { !sent.contains($0.id) && !matched.contains($0.id) && (f.minAge...f.maxAge).contains($0.age) }
+            .filter { !sent.contains($0.id) && !hidden.contains($0.id) && !matched.contains($0.id) }
+            .filter { (f.minAge...f.maxAge).contains($0.age) }
             .filter { f.atoll == nil || $0.atoll == f.atoll }
             .filter { f.maritalStatus.isEmpty || f.maritalStatus.contains($0.maritalStatus) }
             .filter { f.lookingFor.isEmpty || f.lookingFor.contains($0.lookingFor) }
@@ -138,10 +142,19 @@ final class DemoRepository: VindhuRepository {
         if let i = matchList.firstIndex(where: { $0.id == matchId }) { matchList[i].nameSharedByMe = true }
     }
     func block(_ userId: String) async throws {
+        let everyone = profiles + received.map(\.profile) + matchList.map(\.profile)
+        if let p = everyone.first(where: { $0.id == userId }) { blockedPeople.append(p) }
         matchList.removeAll { $0.profile.id == userId }
         profiles.removeAll { $0.id == userId }
         received.removeAll { $0.profile.id == userId }
     }
+    func blocked() async throws -> [Profile] { await pause(); return blockedPeople }
+    func unblock(_ userId: String) async throws {
+        await pause()
+        guard let i = blockedPeople.firstIndex(where: { $0.id == userId }) else { return }
+        profiles.append(blockedPeople.remove(at: i))
+    }
+    func setHidden(_ userId: String, _ on: Bool) async throws { if on { hidden.insert(userId) } else { hidden.remove(userId) } }
     func report(_ userId: String, reason: ReportReason, details: String, evidence: [ChatMessage]) async throws { await pause() }
     func deleteAccount() async throws { myProfile = nil }
 }
