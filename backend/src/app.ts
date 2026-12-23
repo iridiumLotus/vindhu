@@ -1245,9 +1245,10 @@ export async function buildApp(deps: AppDeps) {
     if (!(await reviewerMayReach(req.uid, target))) return { blocked: true };
     await db.query(
       `INSERT INTO blocks (blocker, blocked, shown_name, shown_art, shown_art_hue)
-       SELECT $1, u.id, CASE WHEN p.name_hidden THEN $3 ELSE p.display_name END, p.art, p.art_hue
+       SELECT $1, u.id, CASE WHEN $4 THEN p.display_name ELSE $3 END, p.art, p.art_hue
        FROM users u LEFT JOIN profiles p ON p.user_id = u.id WHERE u.id = $2 ON CONFLICT DO NOTHING`,
-      [req.uid, target, ANONYMOUS],
+      // The name as I saw it: a hidden one only if we had shared names.
+      [req.uid, target, ANONYMOUS, await nameVisibleTo(target, req.uid)],
     );
     const ended = await db.query<{ room_id: string | null }>(
       "DELETE FROM matches WHERE (user_a = $1 AND user_b = $2) OR (user_a = $2 AND user_b = $1) RETURNING room_id",

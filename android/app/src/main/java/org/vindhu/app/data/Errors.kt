@@ -45,9 +45,15 @@ fun Throwable.userMessage(fallback: String = "Something went wrong. Try again.")
 
 /** Why an interest couldn't be sent: the daily limit isn't a connection problem. */
 fun Throwable.interestMessage(): String =
-    if (this is ApiException && status == 429) "You've sent a lot of interests today. You can send more tomorrow."
-    else userMessage("Couldn't send. Check your connection and try again.")
+    when {
+        this is ApiException && status == 429 -> "You've sent a lot of interests today. You can send more tomorrow."
+        isGone -> "This person isn't available any more."
+        else -> userMessage("Couldn't send. Check your connection and try again.")
+    }
+
+/** The other person changed something meanwhile (withdrew, was matched, left), so there's nothing left to act on. */
+val Throwable.isGone: Boolean get() = this is ApiException && status == 404
 
 /** True when the request never reached Vindhu (no connection, timeout) or the server is down. */
 val Throwable.isConnectionProblem: Boolean
-    get() = this is IOException || (this is ApiException && status >= 500)
+    get() = this is IOException || (this is ApiException && (status >= 500 || status == 429))

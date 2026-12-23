@@ -65,6 +65,13 @@ class SessionStore(private val context: Context) {
     suspend fun setMatrixSession(session: StoredMatrixSession?) =
         write(matrixSessionKey, session?.let { json.encodeToString(it) })
 
+    private val claimPendingKey = stringPreferencesKey("matrix_claim_pending")
+
+    /** The API hasn't confirmed yet that this phone finished setting up chat. */
+    suspend fun claimPending(): Boolean = read(claimPendingKey) != null
+
+    suspend fun setClaimPending(pending: Boolean) = write(claimPendingKey, if (pending) "yes" else null)
+
     private val devicePasswordKey = stringPreferencesKey("matrix_device_password")
 
     /** The Matrix password only this phone knows (it replaced the API's one-time password). */

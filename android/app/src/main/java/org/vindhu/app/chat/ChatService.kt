@@ -108,6 +108,7 @@ import org.matrix.rustcomponents.sdk.LatestEventValue
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.CompletableDeferred
+import org.vindhu.app.data.isConnectionProblem
 
 /** One chat per match. Messages are end-to-end encrypted by the Matrix SDK on this device. */
 interface ChatService {
@@ -586,7 +587,9 @@ class MatrixChatService(
         keyLaterUntil = System.currentTimeMillis() + KEY_LATER_MS
         keyToSave.value = null
     }
-    override suspend fun recoveryKey(): String? = store.recoveryKey()
+    // Without a running backup, only a key known to be this account's (see forgetOtherAccount).
+    override suspend fun recoveryKey(): String? =
+        store.recoveryKey()?.takeIf { backupState.value == BackupStatus.On || store.recoveryKeyOwner() != null }
     override suspend fun myUserId(): String? = store.matrixSession()?.userId
 
     private val verificationDelegate = object : SessionVerificationControllerDelegate {
@@ -707,7 +710,7 @@ class MatrixChatService(
             messageWatches.keys.filter { it !in ids }.forEach { messageWatches.remove(it)?.cancel() }
             if (matches.isEmpty()) return
             val c = clientInBackground() ?: return
-            seenLock.withLock { startSeenTimes(existingChats = chatPins(c.userId()).chats.isNotEmpty()) }
+            finishClaim()
             if (keyToSave.value == null && backupState.value == BackupStatus.On &&
                 keyLaterUntil in 1..System.currentTimeMillis() && store.recoveryKeyUnsaved()
             ) {
@@ -767,8 +770,14 @@ class MatrixChatService(
         val newest = watched.latestEvent()
         if (newest !is LatestEventValue.Remote && newest !is LatestEventValue.Local) {
             scope.launch {
-                val sent = runCatching { theirNewestMessage(watched, match) }.getOrNull()
-                if (sent != null && client === c) noteTheirMessage(match, sent)
+                try {
+                    val sent = theirNewestMessage(watched, match)
+                    if (sent != null && client === c) noteTheirMessage(match, sent)
+                } catch (e: Exception) {
+                    // No connection, for example: the next round starts over with this chat.
+                    if (messageWatches.remove(match.id, handle)) handle.cancel()
+                    if (e is kotlinx.coroutines.CancellationException) throw e
+                }
             }
         }
     }
@@ -833,7 +842,8 @@ class MatrixChatService(
             if (at > (times[match.id] ?: 0L)) {
                 val now = times + (match.id to at)
                 seen = now
-                store.setChatSeen(now)
+                // If the phone can't save it (storage full), it still counts until the app closes.
+                runCatching { store.setChatSeen(now) }
             }
             unreadIds.update { it - match.id }
         }
@@ -850,7 +860,7 @@ class MatrixChatService(
         if (store.chatSeen() != null) return
         val start = seenTimes() + if (existingChats) mapOf(ALL_CHATS to System.currentTimeMillis()) else emptyMap()
         seen = start
-        store.setChatSeen(start)
+        runCatching { store.setChatSeen(start) }
     }
 
     /** The chat client if chat is already set up on this phone; never asks the API for credentials. */
@@ -984,6 +994,8 @@ class MatrixChatService(
                         slidingSyncVersion = SlidingSyncVersion.NATIVE,
                     ),
                 )
+                // The first time seen messages are noted: what's in these chats already isn't new.
+                seenLock.withLock { startSeenTimes(existingChats = true) }
             }
         } else {
             if (!provision) throw NoChatYetException()
@@ -1021,13 +1033,22 @@ class MatrixChatService(
                     checkHomeserver(s.homeserverUrl)
                     changePassword(s.homeserverUrl, s.accessToken, s.userId, creds.password, devicePassword)
                     store.setMatrixDevicePassword(devicePassword)
-                    api.matrixClaimed(token)
+                    // Kept before telling the API: if its answer gets lost, chat still works here and the API is told again.
+                    store.setClaimPending(true)
+                    store.setMatrixSession(StoredMatrixSession(s.accessToken, s.refreshToken, s.userId, s.deviceId, s.homeserverUrl))
+                    try {
+                        api.matrixClaimed(token)
+                        store.setClaimPending(false)
+                    } catch (e: Exception) {
+                        if (!e.isConnectionProblem) throw e
+                    }
                 } catch (e: Exception) {
+                    runCatching { store.setMatrixSession(null); store.setClaimPending(false) }
                     runCatching { it.logout() }
                     throw e
                 }
-                store.setMatrixSession(StoredMatrixSession(s.accessToken, s.refreshToken, s.userId, s.deviceId, s.homeserverUrl))
                 chatsElsewhere = false
+                seenLock.withLock { startSeenTimes(existingChats = false) }
             }
         }
         // Offline mode: when requests fail for lack of a connection, sync waits for the server to come
@@ -1043,6 +1064,20 @@ class MatrixChatService(
         scope.launch { runCatching { verifier(provision = false) } }
         backupJob = scope.launch { ensureBackup(c.encryption(), c.userId()) }
         return c
+    }
+
+    /** Tells the API again that chat is set up here, if its answer was lost the first time. */
+    private suspend fun finishClaim() {
+        if (!store.claimPending()) return
+        val token = store.apiToken() ?: return
+        try {
+            api.matrixClaimed(token)
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            // Any other answer is final: another sign-in has set up chat since, or it was recorded already.
+            if (e.isConnectionProblem) return
+        }
+        store.setClaimPending(false)
     }
 
     /** Turns the backup on for a new account, or unlocks it on a phone that joined an existing one. */
@@ -1475,6 +1510,7 @@ class MatrixChatService(
             backupState.value = BackupStatus.Off
             keyToSave.value = null
             store.setMatrixSession(null)
+            store.setClaimPending(false)
             store.setMatrixDevicePassword(null)
             store.forgetMatrixStorePassphrase()
             deleteChatStore()
@@ -1521,6 +1557,13 @@ class MatrixChatService(
         // Signing out comes first: a backup still being set up could otherwise save its key after this.
         val saved = store.matrixSession()
         if (saved != null && saved.userId != matrixUserId) signOut()
+        // Without a session nothing says whose chats these times are for (a move that didn't finish).
+        if (saved == null) {
+            seenLock.withLock {
+                seen = null
+                store.setChatSeen(null)
+            }
+        }
         if (store.chatPins()?.let { it.owner != matrixUserId } == true) store.setChatPins(null)
         val owner = store.recoveryKeyOwner()
         val key = store.recoveryKey()

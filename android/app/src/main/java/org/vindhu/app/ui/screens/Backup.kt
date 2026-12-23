@@ -55,6 +55,7 @@ import org.vindhu.app.ui.glass.TextInput
 import org.vindhu.app.ui.theme.LocalPalette
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.produceState
 
 /** Keeps the recovery key in Google Password Manager, which syncs it to the user's new phone. */
 object RecoveryKeyVault {
@@ -262,6 +263,8 @@ fun BackupSection(chat: ChatService) {
     // The recovery key can be shown here: keep it out of screenshots and the recent-apps preview.
     SecureWindow()
 
+    // The key is on this phone, also while chats aren't connected (offline, or no match right now).
+    val hasKey by produceState(false, status) { value = chat.recoveryKey() != null }
     Panel(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -274,7 +277,7 @@ fun BackupSection(chat: ChatService) {
                     BackupStatus.On -> "On. Your chats are backed up, encrypted with a recovery key only you have, so a new phone can read them."
                     BackupStatus.SettingUp -> "Setting up…"
                     BackupStatus.NeedsKey -> "This phone needs your recovery key to read your earlier chats."
-                    BackupStatus.Off -> "Turns on once you have a match."
+                    BackupStatus.Off -> if (hasKey) "Your recovery key is saved on this phone." else "Turns on once you have a match."
                     is BackupStatus.Failed -> s.message
                 },
                 style = MaterialTheme.typography.bodyMedium,
@@ -282,8 +285,8 @@ fun BackupSection(chat: ChatService) {
             )
             shown?.let { Text(it, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall, color = palette.text) }
             note?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = palette.textMuted) }
-            when (status) {
-                BackupStatus.On -> {
+            when {
+                status == BackupStatus.On || hasKey && status != BackupStatus.NeedsKey -> {
                     ActionButton(if (shown == null) "Show recovery key" else "Copy recovery key", {
                         scope.launch {
                             val key = chat.recoveryKey()
@@ -303,8 +306,7 @@ fun BackupSection(chat: ChatService) {
                         }
                     }, Modifier.fillMaxWidth())
                 }
-                BackupStatus.NeedsKey -> ActionButton("Restore chats", { restoring = true }, Modifier.fillMaxWidth(), prominent = true)
-                else -> Unit
+                status == BackupStatus.NeedsKey -> ActionButton("Restore chats", { restoring = true }, Modifier.fillMaxWidth(), prominent = true)
             }
         }
     }

@@ -50,11 +50,14 @@ fun SignInScreen(onBack: () -> Unit, onSignedIn: (String) -> Unit) {
     var code by rememberSaveable { mutableStateOf("") }
     var codeSent by rememberSaveable { mutableStateOf(false) }
     var devHint by rememberSaveable { mutableStateOf<String?>(null) }
-    var busy by rememberSaveable { mutableStateOf(false) }
+    // Not saved: nothing is running any more after Android closed the app in the background.
+    var busy by remember { mutableStateOf(false) }
     var error by rememberSaveable { mutableStateOf<String?>(null) }
     var notice by rememberSaveable { mutableStateOf<String?>(null) }
     // The server sends at most one code per address every 30 seconds.
     var resendAt by rememberSaveable { mutableLongStateOf(0L) }
+    /** Where the last code went. */
+    var sentTo by rememberSaveable { mutableStateOf<String?>(null) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(codeSent, resendAt) {
         while (codeSent && now < resendAt) {
@@ -73,12 +76,21 @@ fun SignInScreen(onBack: () -> Unit, onSignedIn: (String) -> Unit) {
     val emailLooksValid = Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]{2,}$").matches(email.trim())
 
     fun sendCode() {
-        busy = true
         error = null
         notice = null
+        val address = email.trim()
+        // Back from the address with the same one: the code already on its way still works.
+        if (!codeSent && sentTo == address && System.currentTimeMillis() < resendAt) {
+            code = devHint.orEmpty()
+            now = System.currentTimeMillis()
+            codeSent = true
+            return
+        }
+        busy = true
         scope.launch {
-            runCatching { api.requestEmailCode(email.trim()) }
+            runCatching { api.requestEmailCode(address) }
                 .onSuccess { r ->
+                    sentTo = address
                     devHint = r.devCode
                     if (r.devCode != null) code = r.devCode
                     if (codeSent) notice = "We sent a new code."

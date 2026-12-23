@@ -114,6 +114,9 @@ import org.vindhu.app.data.NO_MAX_AGE
 import org.vindhu.app.data.interestMessage
 import org.vindhu.app.ui.components.NoticeHost
 import org.vindhu.app.ui.components.notice
+import org.vindhu.app.data.isGone
+import org.vindhu.app.ui.ProfileSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 
 /** The people loaded in Discover and the card you were on, kept while you look at the other tabs or a chat. */
 @Stable
@@ -165,15 +168,17 @@ fun DiscoverScreen(memory: DiscoverMemory, myGender: String, openFirst: Boolean 
     // Kept across tab switches and restarts.
     var filter by remember { mutableStateOf(loadFilter(prefs)) }
     val profiles = memory.profiles
-    // Null when the people already loaded are shown again.
-    val loader = rememberLoader(filter) { if (memory.has(filter)) null else repo.discover(filter) }
+    // Remembered before the cards are drawn, so a new list starts at its first card.
+    val loader = rememberLoader(filter) {
+        if (!memory.has(filter)) repo.discover(filter).let { memory.loaded(filter, it.profiles, it.nextCursor) }
+        System.currentTimeMillis()
+    }
     var loadingMore by remember { mutableStateOf(false) }
     var showFilter by remember { mutableStateOf(false) }
     var openId by remember { mutableStateOf<String?>(null) }
-    var reporting by remember { mutableStateOf<Profile?>(null) }
+    var reporting by rememberSaveable(stateSaver = ProfileSaver) { mutableStateOf<Profile?>(null) }
 
     LaunchedEffect(loader.value) {
-        loader.value?.let { memory.loaded(filter, it.profiles, it.nextCursor) }
         if (openFirst && openId == null) openId = profiles.firstOrNull()?.id
     }
 
@@ -207,7 +212,7 @@ fun DiscoverScreen(memory: DiscoverMemory, myGender: String, openFirst: Boolean 
                         if (it.status == "matched") "It's a match. Say salaam in Chats" else "Interest sent. If they feel the same, it's a match",
                     )
                 }
-                .onFailure { snackbar.notice(it.interestMessage()) }
+                .onFailure { if (it.isGone) remove(p); snackbar.notice(it.interestMessage()) }
         }
     }
     fun favorite(p: Profile, fav: Boolean) {

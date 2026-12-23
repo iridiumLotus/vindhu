@@ -400,12 +400,15 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
                 }
                 Spacer(Modifier.height(8.dp))
             }
+            val notReady = "This chat isn't ready yet. Check your connection and try again in a moment."
             Row(verticalAlignment = Alignment.Bottom) {
                 GlassIconButton(
                     Icons.Rounded.AddPhotoAlternate, "Send a photo",
                     onClick = {
                         if (theyHaveChat == true && !keyHold && !ended && !preparingPhoto) {
                             pickPhoto.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        } else if (theyHaveChat == null && !ended) {
+                            error = notReady
                         }
                     },
                     size = 54.dp,
@@ -420,7 +423,7 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
                     onClick = {
                         val text = draft.trim()
                         if (text.isNotEmpty() && theyHaveChat == null && !ended) {
-                            error = "This chat isn't ready yet. Check your connection and try again in a moment."
+                            error = notReady
                         } else if (text.isNotEmpty() && theyHaveChat == true && !keyHold && !ended) {
                             draft = ""
                             scope.launch {
@@ -430,8 +433,10 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
                                         ended = true
                                     } else {
                                         // Nothing was queued: give the text back so it isn't lost.
-                                        if (draft.isEmpty()) draft = text
-                                        container.chat.drafts.putIfAbsent(match.id, text)
+                                        // Before anything typed since, and also when the chat was closed meanwhile.
+                                        val typed = container.chat.drafts[match.id].orEmpty()
+                                        draft = if (typed.isBlank()) text else text + "\n" + typed
+                                        container.chat.drafts[match.id] = draft
                                         error = it.userMessage("Message not sent. Check your connection and try again.")
                                     }
                                 }

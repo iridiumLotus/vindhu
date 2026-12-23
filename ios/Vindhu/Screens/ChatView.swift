@@ -599,9 +599,10 @@ struct ChatView: View {
                 chatEnded()
             } catch {
                 // Nothing was queued: give the text back so it isn't lost.
-                if draft.isEmpty { draft = text }
-                // Also when the chat was closed meanwhile.
-                if model.chat.activity.drafts[match.id] == nil { model.chat.activity.drafts[match.id] = text }
+                // Before anything typed since, and also when the chat was closed meanwhile.
+                let typed = model.chat.activity.drafts[match.id] ?? ""
+                draft = typed.isEmpty ? text : text + "\n" + typed
+                model.chat.activity.drafts[match.id] = draft
                 self.error = friendlyMessage(error, fallback: "Message not sent. Check your connection and try again.")
             }
         }

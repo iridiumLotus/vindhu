@@ -286,18 +286,20 @@ struct BackupSection: View {
     @Environment(AppModel.self) private var model
     @State private var shown: String?
     @State private var note: String?
+    /// The key is on this phone, also while chats aren't connected (offline, or no match right now).
+    @State private var hasKey = false
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         let chat = model.chat
         let status = chat.backup.status
+        let showsKey = status == .on || hasKey && status != .needsKey
         VStack(alignment: .leading, spacing: 10) {
             Label("Chat backup", systemImage: "checkmark.icloud").font(.headline)
             Text(statusText(status)).font(.subheadline).foregroundStyle(Palette.muted)
             if let shown { RecoveryKeyText(key: shown) }
             if let note { Text(note).font(.footnote.weight(.medium)).foregroundStyle(Palette.muted) }
-            switch status {
-            case .on:
+            if showsKey {
                 Button {
                     Task {
                         let key = await chat.recoveryKey()
@@ -334,17 +336,16 @@ struct BackupSection: View {
                 }
                 .buttonStyle(.bordered)
                 .buttonBorderShape(.capsule)
-            case .needsKey:
+            } else if status == .needsKey {
                 // Opens the same restore card that's shown over a chat.
                 Button { chat.backup.askRestore = true } label: { sectionLabel("Restore chats") }
                     .buttonStyle(.primary)
-            default:
-                EmptyView()
             }
         }
         .padding(20)
         .frame(maxWidth: .infinity, alignment: .leading)
         .surface(20)
+        .task(id: status) { hasKey = await chat.recoveryKey() != nil }
     }
 
     private func statusText(_ status: BackupStatus) -> String {
@@ -352,6 +353,7 @@ struct BackupSection: View {
         case .on: "On. Your chats are backed up, encrypted with a recovery key only you have, so a new phone can read them."
         case .settingUp: "Setting up…"
         case .needsKey: "This phone needs your recovery key to read your earlier chats."
+        case .off where hasKey: "Your recovery key is saved on this phone."
         case .off: "Turns on once you have a match."
         case .failed(let message): message
         }

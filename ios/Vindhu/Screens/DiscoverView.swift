@@ -30,6 +30,7 @@ struct DiscoverView: View {
     @State private var notices = Notices()
     /// What the people shown were loaded for, and when.
     @State private var loadedKey: LoadKey?
+    @State private var shownFilter: DiscoverFilter?
     @State private var loadedAt = Date.distantPast
     @State private var openId: String?
 
@@ -151,7 +152,8 @@ struct DiscoverView: View {
         // Back from another tab or a profile: the same people, at the same place.
         if key == loadedKey, !profiles.isEmpty, Date.now.timeIntervalSince(loadedAt) < 15 * 60 { return }
         loading = profiles.isEmpty
-        defer { loading = false }
+        // Cancelled by a newer load: that one is still busy.
+        defer { if !Task.isCancelled { loading = false } }
         do {
             // A filter change or refresh starts from the top.
             let page = try await model.repository.discover(filter, cursor: nil)
@@ -159,6 +161,7 @@ struct DiscoverView: View {
             nextCursor = page.nextCursor
             loadError = nil
             loadedKey = key
+            shownFilter = key.filter
             loadedAt = .now
             if openFirst && openId == nil { openId = profiles.first?.id }
         } catch {
@@ -166,6 +169,8 @@ struct DiscoverView: View {
             if Task.isCancelled { return }
             nextCursor = nil
             loadedKey = nil
+            // People from another filter would look like the answer to this one.
+            if shownFilter != key.filter { profiles = [] }
             if profiles.isEmpty { loadError = friendlyMessage(error, fallback: "Couldn't load people. Try again.") }
         }
     }
@@ -199,6 +204,7 @@ struct DiscoverView: View {
             if r.status == "matched" { onMatch() }
             notices.show(r.status == "matched" ? "It's a match. Say salaam in Chats" : "Interest sent. If they feel the same, it's a match")
         } catch {
+            if isGone(error) { remove(p) }
             notices.show(interestMessage(error))
         }
     }
@@ -346,13 +352,13 @@ struct ProfileCard: View {
     var body: some View {
         ZStack {
             ProfileArt(seed: profile.id, art: profile.art, hue: profile.artHue)
-            // A fade towards the bottom keeps the light text readable over light flowers.
-            LinearGradient(stops: [
-                .init(color: .clear, location: 0),
-                .init(color: .clear, location: 0.3),
-                .init(color: .black.opacity(0.6), location: 0.5),
-                .init(color: .black.opacity(0.85), location: 1),
-            ], startPoint: .top, endPoint: .bottom)
+            // On a small phone or with large text, the least important words go first; the profile has them all.
+            ViewThatFits(in: .vertical) {
+                details(facts: true, about: true)
+                details(facts: true, about: false)
+                details(facts: false, about: false)
+            }
+            .frame(maxHeight: .infinity, alignment: .bottom)
             VStack(spacing: 0) {
                 if onBlock != nil, onReported != nil {
                     HStack {
@@ -362,16 +368,20 @@ struct ProfileCard: View {
                             Button("Report", systemImage: "flag") { reporting = true }
                             Button("Block", systemImage: "hand.raised", role: .destructive) { confirmBlock = true }
                         } label: {
-                            Image(systemName: "ellipsis").frame(width: 44, height: 44)
+                            // Its own dark circle: glass over light flowers hides the dots.
+                            Image(systemName: "ellipsis")
+                                .font(.headline)
+                                .foregroundStyle(.white)
+                                .frame(width: 44, height: 44)
+                                .background(.black.opacity(0.5), in: .circle)
+                                .contentShape(.circle)
                         }
-                        .buttonStyle(.glass)
-                        .buttonBorderShape(.circle)
+                        .buttonStyle(.plain)
                         .accessibilityLabel("More")
                     }
                     .padding(12)
                 }
                 Spacer(minLength: 0)
-                details
             }
         }
         .clipShape(.rect(cornerRadius: 24))
@@ -384,7 +394,10 @@ struct ProfileCard: View {
         .reportSheet(profile, isPresented: $reporting) { blocked, message in onReported?(blocked, message) }
     }
 
-    private var details: some View {
+    /// How far the dark area reaches above the words.
+    private static let fade: CGFloat = 88
+
+    private func details(facts: Bool, about: Bool) -> some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(profile.displayName)
@@ -396,7 +409,7 @@ struct ProfileCard: View {
                     .monospacedDigit()
                     .foregroundStyle(Palette.muted)
             }
-            ChipFlow(spacing: 8) {
+            if facts { ChipFlow(spacing: 8) {
                 if profile.nameHidden { FactChip(icon: "eye.slash", text: "Name hidden") }
                 if !profile.place.isEmpty { FactChip(icon: "mappin", text: profile.place) }
                 if let cm = profile.heightCm { FactChip(icon: "ruler", text: "\(cm) cm") }
@@ -404,8 +417,8 @@ struct ProfileCard: View {
                 if !profile.education.isBlank { FactChip(icon: "graduationcap", text: profile.education) }
                 FactChip(icon: "person", text: profile.maritalLabel)
                 FactChip(icon: "heart", text: seekingPhrase(profile.lookingFor))
-            }
-            if !profile.about.isBlank {
+            } }
+            if about, !profile.about.isBlank {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(profile.about)
                         .lineLimit(3)
@@ -457,8 +470,16 @@ struct ProfileCard: View {
                 }
             }
         }
-        .padding(20)
+        .padding([.horizontal, .bottom], 20)
+        .padding(.top, Self.fade)
         .frame(maxWidth: .infinity, alignment: .leading)
+        // The dark area starts above the words and grows with them, so they never sit on light flowers.
+        .background {
+            VStack(spacing: 0) {
+                LinearGradient(colors: [.clear, .black.opacity(0.6)], startPoint: .top, endPoint: .bottom).frame(height: Self.fade)
+                LinearGradient(colors: [.black.opacity(0.6), .black.opacity(0.85)], startPoint: .top, endPoint: .bottom)
+            }
+        }
     }
 }
 

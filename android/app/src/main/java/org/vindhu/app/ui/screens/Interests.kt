@@ -59,6 +59,8 @@ import org.vindhu.app.data.interestMessage
 import org.vindhu.app.data.maritalLabel
 import org.vindhu.app.ui.components.NoticeHost
 import org.vindhu.app.ui.components.notice
+import org.vindhu.app.data.isGone
+import org.vindhu.app.ui.ProfileSaver
 
 private enum class InterestTab(val label: String) { Received("Received"), Sent("Sent"), Favourites("Favourites") }
 
@@ -85,7 +87,7 @@ fun InterestsScreen(
     // The loaded list, which then changes locally as people are accepted, declined or withdrawn.
     val rows = remember { mutableStateListOf<Profile>() }
     var openId by remember { mutableStateOf<String?>(null) }
-    var reporting by remember { mutableStateOf<Profile?>(null) }
+    var reporting by rememberSaveable(stateSaver = ProfileSaver) { mutableStateOf<Profile?>(null) }
     var accepting by remember { mutableStateOf<Profile?>(null) }
     val snackbar = remember { SnackbarHostState() }
 
@@ -93,25 +95,33 @@ fun InterestsScreen(
         rows.removeAll { it.id == p.id }
         if (openId == p.id) openId = null
     }
+    /** The interest was answered or withdrawn while the list was open. They may be a match now, so Chats looks again. */
+    suspend fun noLongerThere(p: Profile) {
+        // A second tap while the first was still on its way.
+        if (rows.none { it.id == p.id }) return
+        drop(p)
+        onMatch()
+        snackbar.notice("This interest is no longer waiting.")
+    }
     fun accept(p: Profile) {
         scope.launch {
             runCatching { repo.accept(p.id) }
                 .onSuccess { drop(p); onAnswered(p.id); onMatched() }
-                .onFailure { snackbar.notice(it.userMessage("Couldn't accept. Check your connection and try again.")) }
+                .onFailure { if (it.isGone) noLongerThere(p) else snackbar.notice(it.userMessage("Couldn't accept. Check your connection and try again.")) }
         }
     }
     fun decline(p: Profile) {
         scope.launch {
             runCatching { repo.decline(p.id) }
                 .onSuccess { drop(p); onAnswered(p.id) }
-                .onFailure { snackbar.notice(it.userMessage("Couldn't decline. Check your connection and try again.")) }
+                .onFailure { if (it.isGone) noLongerThere(p) else snackbar.notice(it.userMessage("Couldn't decline. Check your connection and try again.")) }
         }
     }
     fun withdraw(p: Profile) {
         scope.launch {
             runCatching { repo.withdrawInterest(p.id) }
                 .onSuccess { drop(p); onWithdrawn(); snackbar.notice("Interest withdrawn.") }
-                .onFailure { snackbar.notice(it.userMessage("Couldn't withdraw. Check your connection and try again.")) }
+                .onFailure { if (it.isGone) noLongerThere(p) else snackbar.notice(it.userMessage("Couldn't withdraw. Check your connection and try again.")) }
         }
     }
     fun interest(p: Profile) {
@@ -125,7 +135,7 @@ fun InterestsScreen(
                         if (it.status == "matched") "It's a match. Say salaam in Chats" else "Interest sent. If they feel the same, it's a match",
                     )
                 }
-                .onFailure { snackbar.notice(it.interestMessage()) }
+                .onFailure { if (it.isGone) drop(p); snackbar.notice(it.interestMessage()) }
         }
     }
     fun unfavourite(p: Profile) {

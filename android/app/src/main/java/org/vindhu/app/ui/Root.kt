@@ -93,6 +93,7 @@ import kotlinx.coroutines.delay
 import org.vindhu.app.ui.screens.BackupPrompts
 import org.vindhu.app.ui.screens.BlockedScreen
 import org.vindhu.app.ui.screens.DiscoverMemory
+import org.vindhu.app.data.Profile
 
 val LocalContainer = staticCompositionLocalOf<AppContainer> { error("No container") }
 
@@ -209,7 +210,12 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
     LaunchedEffect(chat, matchedNow) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
-                runCatching { repo.matches() }.onSuccess { chat.prepare(it) }
+                try {
+                    chat.prepare(repo.matches())
+                } catch (e: Exception) {
+                    // Tried again in a minute; the screens show what's wrong when it matters.
+                    if (e is kotlinx.coroutines.CancellationException) throw e
+                }
                 delay(60_000)
             }
         }
@@ -311,6 +317,12 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
 private val overlayJson = Json { ignoreUnknownKeys = true }
 
 /** Saves the open screen as text (a chat keeps its match), so it survives rotation and process death. */
+/** Keeps a person (a report being written about them) when Android closes the app in the background. */
+internal val ProfileSaver = Saver<Profile?, String>(
+    save = { p -> p?.let { overlayJson.encodeToString(Profile.serializer(), it) } ?: "" },
+    restore = { s -> if (s.isEmpty()) null else runCatching { overlayJson.decodeFromString(Profile.serializer(), s) }.getOrNull() },
+)
+
 private val OverlaySaver = Saver<Overlay?, String>(
     save = { o ->
         when (o) {

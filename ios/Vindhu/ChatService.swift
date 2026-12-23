@@ -322,6 +322,8 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
     /// When the newest message seen in each chat was sent. Loaded when first needed.
     private var seen: [String: Double]?
     private static let seenName = "chat_seen"
+    /// Set until the API has confirmed that this phone finished setting up chat.
+    private static let claimPendingName = "matrix_claim_pending"
     /// In the seen times: everything sent before this counts as seen, in every chat.
     private static let allChats = "*"
     /// No new setup in the background before this: the user's own tap must still get through the hourly limit.
@@ -365,7 +367,11 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         backup.offerToSave(nil)
     }
 
-    func recoveryKey() async -> String? { Keychain.get(Self.recoveryKeyName) }
+    func recoveryKey() async -> String? {
+        // Without a running backup, only a key known to be this account's (see `forgetOtherAccount`).
+        guard backup.status == .on || Keychain.get(Self.recoveryKeyOwnerName) != nil else { return nil }
+        return Keychain.get(Self.recoveryKeyName)
+    }
 
     /// iOS keeps an app's Keychain items when the app is deleted. Whoever installs it again must sign
     /// in with a code first, so the old sign-in goes, and so does the chat session, whose store is
@@ -380,7 +386,8 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         if let key = Keychain.get(recoveryKeyName), Keychain.get(recoveryKeyOwnerName) == nil, let user = savedSession()?.userId {
             saveRecoveryKey(key, owner: user)
         }
-        for item in ["api_token", "matrix_session", "matrix_device_password", "matrix_store_passphrase"] { Keychain.set(item, nil) }
+        for item in ["api_token", "matrix_session", "matrix_device_password", "matrix_store_passphrase",
+                     claimPendingName, seenName] { Keychain.set(item, nil) }
     }
 
     init(api: APIClient) {
@@ -700,10 +707,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         }
         ended.forEach { $0.cancel() }
         guard !matches.isEmpty, let c = await clientInBackground() else { return }
-        if let me = try? c.userId() {
-            let existing = !chatPins(of: me).chats.isEmpty
-            clientLock.withLockUnchecked { startSeenTimes(existingChats: existing) }
-        }
+        await finishClaim()
         if clientLock.withLockUnchecked({ keyLaterUntil.map { $0 <= Date() } ?? false }),
            backup.status == .on, backup.keyToSave == nil, Keychain.get(Self.recoveryKeyUnsavedName) != nil {
             backup.offerToSave(Keychain.get(Self.recoveryKeyName))
@@ -763,9 +767,15 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
             return
         default:
             Task { [weak self] in
-                guard let self, let sent = try? await self.theirNewestMessage(chat, match: match) else { return }
-                self.updateActivity {
-                    if self.client === c { self.noteTheirMessage(match, sent: sent) }
+                guard let self else { return }
+                do {
+                    guard let sent = try await self.theirNewestMessage(chat, match: match) else { return }
+                    self.updateActivity {
+                        if self.client === c { self.noteTheirMessage(match, sent: sent) }
+                    }
+                } catch {
+                    // No connection, for example: the next round starts over with this chat.
+                    self.clientLock.withLockUnchecked { self.client === c ? self.messageWatches.removeValue(forKey: match.id) : nil }?.cancel()
                 }
             }
         }
@@ -1093,6 +1103,8 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
                 oauthData: nil,
                 slidingSyncVersion: .native
             ))
+            // The first time seen messages are noted: what's in these chats already isn't new.
+            clientLock.withLockUnchecked { startSeenTimes(existingChats: true) }
         } else {
             let creds: MatrixCredentials
             do {
@@ -1123,17 +1135,26 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
                 try await changePassword(homeserver: s.homeserverUrl, accessToken: s.accessToken, userId: s.userId,
                                          current: creds.password, new: devicePassword)
                 Keychain.set("matrix_device_password", devicePassword)
-                try await api.matrixClaimed(token: token)
+                // Kept before telling the API: if its answer gets lost, chat still works here and the API is told again.
+                let stored = StoredMatrixSession(accessToken: s.accessToken, refreshToken: s.refreshToken, userId: s.userId,
+                                                 deviceId: s.deviceId, homeserverUrl: s.homeserverUrl)
+                let session = String(data: try JSONEncoder().encode(stored), encoding: .utf8)
+                Keychain.set(Self.claimPendingName, "1")
+                Keychain.set("matrix_session", session)
+                do {
+                    try await api.matrixClaimed(token: token)
+                    Keychain.set(Self.claimPendingName, nil)
+                } catch where isConnectionProblem(error) {}
             } catch {
+                Keychain.set("matrix_session", nil)
+                Keychain.set(Self.claimPendingName, nil)
                 try? await c.logout()
                 try? FileManager.default.removeItem(at: Self.dataDir)
                 try? FileManager.default.removeItem(at: cacheDir)
                 throw error
             }
-            let stored = StoredMatrixSession(accessToken: s.accessToken, refreshToken: s.refreshToken, userId: s.userId,
-                                             deviceId: s.deviceId, homeserverUrl: s.homeserverUrl)
-            Keychain.set("matrix_session", String(data: try JSONEncoder().encode(stored), encoding: .utf8))
             chatsElsewhere = false
+            clientLock.withLockUnchecked { startSeenTimes(existingChats: false) }
         }
         // Offline mode: when requests fail for lack of a connection, sync waits for the server to come
         // back instead of stopping. watchSync restarts it as well if it still ends up stuck.
@@ -1155,6 +1176,18 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
             startHelpers(c)
         }
         return c
+    }
+
+    /// Tells the API again that chat is set up here, if its answer was lost the first time.
+    private func finishClaim() async {
+        guard Keychain.get(Self.claimPendingName) != nil, let token = Keychain.get("api_token") else { return }
+        do {
+            try await api.matrixClaimed(token: token)
+        } catch {
+            // Any other answer is final: another sign-in has set up chat since, or it was recorded already.
+            if isConnectionProblem(error) || error is CancellationError { return }
+        }
+        Keychain.set(Self.claimPendingName, nil)
     }
 
     /// Once chat is running: listens for verification requests from matches, and sees to the backup.
@@ -1659,6 +1692,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         verification.set(.idle)
         // The session goes first, so a backup still being set up finds it gone (see `createBackup`).
         clientLock.withLockUnchecked { Keychain.set("matrix_session", nil) }
+        Keychain.set(Self.claimPendingName, nil)
         backup.reset()
         Keychain.set("matrix_device_password", nil)
         // Goes with the chat store it opens: the next one gets its own.
@@ -1700,6 +1734,13 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         // Signing out comes first: a backup still being set up could otherwise save its key after this.
         let savedUser = Self.savedSession()?.userId
         if let savedUser, savedUser != matrixUserId { await signOut() }
+        // Without a session nothing says whose chats these times are for (a move that didn't finish).
+        if savedUser == nil {
+            clientLock.withLockUnchecked {
+                seen = nil
+                Keychain.set(Self.seenName, nil)
+            }
+        }
         if let saved = ChatPins.saved(), saved.owner != matrixUserId { ChatPins.save(nil) }
         let owner = Keychain.get(Self.recoveryKeyOwnerName)
         if let key = Keychain.get(Self.recoveryKeyName) {

@@ -79,12 +79,23 @@ struct InterestsView: View {
         withAnimation { rows.removeAll { $0.id == p.id } }
     }
 
+    /// The interest was answered or withdrawn while the list was open. They may be a match now, so Chats looks again.
+    private func noLongerThere(_ p: Profile) {
+        // A second tap while the first was still on its way.
+        guard rows.contains(where: { $0.id == p.id }) else { return }
+        drop(p)
+        onMatch()
+        notices.show("This interest is no longer waiting.")
+    }
+
     private func accept(_ p: Profile) async {
         do {
             _ = try await model.repository.accept(p.id)
             drop(p)
             onAnswered(p.id)
             onMatched()
+        } catch where isGone(error) {
+            noLongerThere(p)
         } catch {
             notices.show(friendlyMessage(error, fallback: "Couldn't accept. Check your connection and try again."))
         }
@@ -95,6 +106,8 @@ struct InterestsView: View {
             try await model.repository.decline(p.id)
             drop(p)
             onAnswered(p.id)
+        } catch where isGone(error) {
+            noLongerThere(p)
         } catch {
             notices.show(friendlyMessage(error, fallback: "Couldn't decline. Check your connection and try again."))
         }
@@ -106,6 +119,8 @@ struct InterestsView: View {
             drop(p)
             onWithdrawn()
             notices.show("Interest withdrawn.")
+        } catch where isGone(error) {
+            noLongerThere(p)
         } catch {
             notices.show(friendlyMessage(error, fallback: "Couldn't withdraw. Check your connection and try again."))
         }
@@ -119,6 +134,7 @@ struct InterestsView: View {
             if r.status == "matched" { onMatch() }
             notices.show(r.status == "matched" ? "It's a match. Say salaam in Chats" : "Interest sent. If they feel the same, it's a match")
         } catch {
+            if isGone(error) { drop(p) }
             notices.show(interestMessage(error))
         }
     }
@@ -230,16 +246,21 @@ struct InterestsView: View {
     }
 
     private func load() async {
+        let list = tab
         loading = true
-        defer { loading = false }
+        // Another list was picked meanwhile: that one shows its own progress and result.
+        defer { if list == tab, !Task.isCancelled { loading = false } }
         do {
-            switch tab {
-            case "received": rows = try await model.repository.interests(.received).map(\.profile)
-            case "sent": rows = try await model.repository.interests(.sent).map(\.profile)
-            default: rows = try await model.repository.favorites()
+            let people = switch list {
+            case "received": try await model.repository.interests(.received).map(\.profile)
+            case "sent": try await model.repository.interests(.sent).map(\.profile)
+            default: try await model.repository.favorites()
             }
+            guard list == tab else { return }
+            rows = people
             loadError = nil
         } catch {
+            if list != tab || Task.isCancelled { return }
             rows = []
             loadError = friendlyMessage(error, fallback: "Couldn't load this list. Try again.")
         }

@@ -839,6 +839,15 @@ describe("not for me, declined and unblocked", () => {
     expect((await call("GET", "/v1/matches", a.token)).body.matches).toEqual([]);
   });
 
+  it("keeps a shared name in the list of blocked people", async () => {
+    const a = await person("Shaira", "female");
+    const b = await person("Naseem", "male", true);
+    const m = await match(a, b);
+    await call("POST", `/v1/matches/${m.id}/share-name`, b.token);
+    await call("POST", `/v1/blocks/${b.id}`, a.token);
+    expect((await call("GET", "/v1/blocks", a.token)).body.blocked).toMatchObject([{ id: b.id, displayName: "Naseem" }]);
+  });
+
   it("shows a blocked person as they were then, not their profile now", async () => {
     const a = await person("Zeena", "female");
     const b = await person("Waheed", "male");

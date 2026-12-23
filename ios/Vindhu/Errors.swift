@@ -50,16 +50,20 @@ func friendlyMessage(_ error: Error, fallback: String = "Something went wrong. T
     return fallback
 }
 
+/// The other person changed something meanwhile (withdrew, was matched, left), so there's nothing left to act on.
+func isGone(_ error: Error) -> Bool { (error as? APIError)?.status == 404 }
+
 /// Why an interest couldn't be sent: the daily limit isn't a connection problem.
 func interestMessage(_ error: Error) -> String {
     if let e = error as? APIError, e.status == 429 { return "You've sent a lot of interests today. You can send more tomorrow." }
+    if isGone(error) { return "This person isn't available any more." }
     return friendlyMessage(error, fallback: "Couldn't send. Check your connection and try again.")
 }
 
 /// True when the request never reached Vindhu (no connection, timeout) or the server is down.
 func isConnectionProblem(_ error: Error) -> Bool {
     if error is URLError { return true }
-    if let e = error as? APIError { return e.status >= 500 }
+    if let e = error as? APIError { return e.status >= 500 || e.status == 429 }
     return false
 }
 

@@ -20,6 +20,8 @@ struct SignInView: View {
     @State private var error: String?
     @State private var notice: String?
     @State private var resendAt = Date.distantPast
+    /// Where the last code went.
+    @State private var sentTo: String?
 
     private var trimmedEmail: String { email.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var emailLooksValid: Bool {
@@ -109,7 +111,7 @@ struct SignInView: View {
             if codeSent {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Change email", systemImage: "chevron.left") {
-                        codeSent = false; code = ""; devHint = nil; error = nil; notice = nil; verified = false
+                        codeSent = false; code = ""; error = nil; notice = nil; verified = false
                     }
                 }
             }
@@ -142,12 +144,20 @@ struct SignInView: View {
 
     /// Sends the first code, or a new one from the code step.
     private func sendCode() async {
-        busy = true
         error = nil
         notice = nil
+        // Back from the address with the same one: the code already on its way still works.
+        if !codeSent, sentTo == trimmedEmail, Date() < resendAt {
+            code = devHint ?? ""
+            codeSent = true
+            return
+        }
+        busy = true
         defer { busy = false }
+        let address = trimmedEmail
         do {
-            let r = try await model.api.requestEmailCode(email: trimmedEmail)
+            let r = try await model.api.requestEmailCode(email: address)
+            sentTo = address
             devHint = r.devCode
             if let c = r.devCode { code = c }
             // A fresh, unused code: allow verifying again.
