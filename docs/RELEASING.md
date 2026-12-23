@@ -47,7 +47,7 @@ gh secret set VINDHU_UPLOAD_KEY_ALIAS -R iridiumLotus/vindhu --body vindhu-uploa
 
 ## iOS
 
-CI signs App Store builds with **our own Apple Distribution certificate**, and Xcode creates and renews the App Store provisioning profile itself through an App Store Connect API key (`-allowProvisioningUpdates`). The key has the **App Manager** role on purpose: Apple's cloud signing would need an Admin key, which could also manage users and delete apps.
+CI signs App Store builds with **our own Apple Distribution certificate**, and a script finds or creates the App Store provisioning profile through an App Store Connect API key (`.github/scripts/asc_profile.py`). The key has the **App Manager** role on purpose: Apple's cloud signing would need an Admin key, which could also manage users and delete apps.
 
 The certificate's private key and files live **outside the repo**, in `../vindhu-signing/ios/`:
 
@@ -92,7 +92,7 @@ gh variable set APPLE_TEAM_ID -R <owner>/<repo> --body <TEAM_ID>
 
 When the certificate nears expiry, repeat step 2 and the two `IOS_DIST_P12_*` secrets.
 
-- **Manual runs** (Actions → ios → Run workflow) build a signed `.ipa` (artifact `vindhu-ios-appstore`). Pushes only build for the simulator, because each App Store archive makes Xcode create a development certificate.
+- **Manual runs** (Actions → ios → Run workflow) build a signed `.ipa` (artifact `vindhu-ios-appstore`). Pushes only build for the simulator. The archive is signed by hand (`ios/ci-signing.yml`): with automatic signing, every run would leave another development certificate in the account until it is full.
 - **Actions → ios → Run workflow** with **testflight** ticked uploads that build to TestFlight.
 
 ## Both platforms
