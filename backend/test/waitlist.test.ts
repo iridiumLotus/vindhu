@@ -106,7 +106,7 @@ describe("waitlist sign-up", () => {
     const mail = sent[0];
     expect(mail.to).toBe("aisha@example.com");
     expect(mail.subject).toBe("Confirm your email for Vindhu");
-    expect(mail.text).toContain("Android and iPhone");
+    expect(mail.text).toContain("Android and iOS");
     expect(mail.html).toContain("Confirm my email");
     expect(mail.html).toContain("cid:logo@vindhu.date");
     // The same link in the text part, and in the HTML button, the fallback link and its text.
@@ -124,7 +124,7 @@ describe("waitlist sign-up", () => {
     const post = await app.inject({ method: "POST", url: path, headers: { "content-type": "application/x-www-form-urlencoded" }, payload: "" });
     expect(post.statusCode).toBe(200);
     expect(post.body).toContain("You're on the list");
-    expect(post.body).toContain("Android and iPhone");
+    expect(post.body).toContain("Android and iOS");
     expect(await waitlistCounts(db)).toEqual({ android: 1, ios: 1, people: 1, unconfirmed: 0 });
   });
 
@@ -143,7 +143,7 @@ describe("waitlist sign-up", () => {
     const res = await app.inject({ method: "POST", url: "/notify", remoteAddress: "10.9.9.9", headers: { ...BROWSER, accept: "application/json" }, payload: { email: "j@example.com", android: true } });
     expect(res.json()).toEqual({ ok: true });
     expect(sent[0].text).toContain("on Android.");
-    expect(sent[0].text).not.toContain("iPhone");
+    expect(sent[0].text).not.toContain("iOS");
   });
 
   it("ignores bots that fill the hidden field", async () => {
@@ -185,7 +185,7 @@ describe("waitlist sign-up", () => {
     await db.query("UPDATE waitlist SET confirm_sent_at = now() - interval '3 minutes'");
     await signUpForm("email=b%40example.com&ios=on");
     expect(sent).toHaveLength(2);
-    expect(sent[1].text).toContain("Android and iPhone");
+    expect(sent[1].text).toContain("Android and iOS");
     await db.query("UPDATE waitlist SET confirmed_at = now(), confirm_sent_at = now() - interval '1 day'");
     const confirmed = await signUpForm("email=b%40example.com&ios=on");
     expect(confirmed.body).toContain("Check your email");
@@ -480,13 +480,13 @@ describe("launch emails", () => {
       expect(s.headers?.["List-Unsubscribe"]).toMatch(/^<https:\/\/vindhu\.test\/notify\/unsubscribe\?id=[0-9a-f-]+&t=[\w-]+>$/);
     }
     const both = sent.find((s) => s.to === "both@example.com")!;
-    expect(both.text).toContain("We'll email you once more when Vindhu opens on iPhone.");
+    expect(both.text).toContain("We'll email you once more when Vindhu opens on iOS.");
     expect(both.html).toContain("Remove me from the list");
     const androidOnly = sent.find((s) => s.to === "android@example.com")!;
     expect(androidOnly.text).toContain("your address is now deleted");
     expect(androidOnly.html).not.toContain("Remove me from the list");
 
-    // Android-only person is gone; the both person stays for iPhone; nobody is emailed twice.
+    // Android-only person is gone; the both person stays for iOS; nobody is emailed twice.
     const left = await db.query<{ email: string; android: boolean; ios: boolean }>("SELECT email, android, ios FROM waitlist ORDER BY email");
     expect(left).toEqual([
       { email: "both@example.com", android: false, ios: true },
@@ -499,7 +499,7 @@ describe("launch emails", () => {
 
     const ios = await notifyWaitlist({ db, config, mailer }, "ios", "https://testflight.example/x");
     expect(ios.sent).toBe(2);
-    expect(sent.every((s) => s.subject === "Vindhu is ready on iPhone" && s.text.includes("TestFlight"))).toBe(true);
+    expect(sent.every((s) => s.subject === "Vindhu is ready on iOS" && s.text.includes("TestFlight"))).toBe(true);
     expect(await db.query("SELECT email FROM waitlist")).toEqual([{ email: "unconfirmed@example.com" }]);
   });
 
@@ -522,7 +522,7 @@ describe("email content", () => {
     const c = waitlistConfirmEmail(["ios"], "https://vindhu.test/notify/confirm?id=1&t=a\"b<c");
     expect(c.html).not.toContain('a"b<c');
     expect(c.html).toContain("a&quot;b&lt;c");
-    expect(c.text).toContain("on iPhone.");
+    expect(c.text).toContain("on iOS.");
     const l = waitlistLaunchEmail("ios", "https://tf.example/?a=1&b=2", "https://u.example", null);
     expect(l.html).toContain('href="https://tf.example/?a=1&amp;b=2"');
     expect(l.text).toContain("https://tf.example/?a=1&b=2");

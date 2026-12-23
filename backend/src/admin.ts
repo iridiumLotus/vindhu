@@ -515,7 +515,7 @@ ${evidenceHtml(r)}${closed}${actions}
       const w = closed ? null : await waitlistCounts(db);
       const waiting = w
         ? `<section class="card"><div class="row"><strong>Waiting list</strong>
-<span><span class="tag">${w.android}</span> Android</span><span><span class="tag">${w.ios}</span> iPhone</span>
+<span><span class="tag">${w.android}</span> Android</span><span><span class="tag">${w.ios}</span> iOS</span>
 <span class="muted small">${w.people} ${w.people === 1 ? "person" : "people"} confirmed · ${w.unconfirmed} not confirmed yet</span></div></section>`
         : "";
       return send(reply, 200, adminPage(title, `${waiting}<h1>${title} <span class="muted">(${total > rows.length ? `${rows.length} of ${total}` : total})</span></h1>${body}`, who));

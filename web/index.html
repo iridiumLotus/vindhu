@@ -157,7 +157,7 @@
   <div class="hero">
     <div>
       <h1>A free, private marriage app</h1>
-      <p class="lede">Chat for free once you match. Messages are end-to-end encrypted, and you share only what you want. The Android beta is open; iPhone is coming soon.</p>
+      <p class="lede">Chat for free once you match. Messages are end-to-end encrypted, and you share only what you want. The Android beta is open; iOS is coming soon.</p>
       <div class="join">
         <p class="ask">Android beta: join in two steps</p>
         <div class="row">
@@ -167,14 +167,14 @@
         <p class="note">Use the same Google account as on your phone. After joining the group, the Play link can take a few minutes to work.</p>
       </div>
       <form class="notify" action="/notify" method="post" novalidate>
-        <label class="ask" for="notify-email">iPhone: get one email when it opens</label>
+        <label class="ask" for="notify-email">iOS: get one email when it opens</label>
         <div class="row">
           <input id="notify-email" type="email" name="email" required autocomplete="email" inputmode="email" maxlength="254" placeholder="you@example.com">
           <button type="submit">Notify me</button>
         </div>
         <div class="plats" role="group" aria-label="Which phone" hidden>
           <label><input type="checkbox" name="android"> Android</label>
-          <label><input type="checkbox" name="ios" checked> iPhone</label>
+          <label><input type="checkbox" name="ios" checked> iOS</label>
         </div>
         <input class="hp" type="text" name="website" tabindex="-1" autocomplete="off" aria-hidden="true">
         <div class="cf-turnstile" data-sitekey="0x4AAAAAAGvi57ChaEeNYxVX" data-theme="auto" data-size="flexible" data-appearance="interaction-only"></div>
@@ -248,7 +248,7 @@
   const show = (text, ok) => { status.textContent = text; status.classList.toggle("ok", !!ok); };
   const messages = {
     invalid_email: "That doesn't look like an email address",
-    no_platform: "Pick Android, iPhone or both",
+    no_platform: "Pick Android, iOS or both",
     try_later: "Too many tries. Please try again a bit later.",
     email_failed: "We couldn't send the email. Please try again later.",
     check_failed: "We couldn't check that you're a person. Please reload the page and try again.",

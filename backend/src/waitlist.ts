@@ -162,7 +162,7 @@ export function registerWaitlist(app: FastifyInstance, deps: { db: Db; config: C
     }
     const email = normalizeEmail(body.email);
     if (!email) return fail(400, "invalid_email", "That doesn't look like an email address.");
-    if (!body.android && !body.ios) return fail(400, "no_platform", "Pick Android, iPhone or both.");
+    if (!body.android && !body.ios) return fail(400, "no_platform", "Pick Android, iOS or both.");
 
     await deleteExpiredSignUps(db);
     await db.query("DELETE FROM waitlist_uses WHERE at <= now() - interval '1 hour'");

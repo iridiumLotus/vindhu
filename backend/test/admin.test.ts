@@ -284,7 +284,7 @@ describe("waiting list on the dashboard", () => {
     const page = (await inject("GET", "/admin", { cookie })).body;
     expect(page).toContain("Waiting list");
     expect(page).toContain(`<span class="tag">2</span> Android`);
-    expect(page).toContain(`<span class="tag">1</span> iPhone`);
+    expect(page).toContain(`<span class="tag">1</span> iOS`);
     expect(page).toContain("2 people confirmed · 1 not confirmed yet");
     expect(page).not.toContain("@example.com");
     expect((await inject("GET", "/admin?status=closed", { cookie })).body).not.toContain("Waiting list");

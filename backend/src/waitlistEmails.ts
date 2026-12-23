@@ -5,13 +5,13 @@ import { LOGO_CID, type EmailContent } from "./emails.js";
 export type Platform = "android" | "ios";
 
 export const PLATFORMS: readonly Platform[] = ["android", "ios"];
-export const PLATFORM_NAMES: Record<Platform, string> = { android: "Android", ios: "iPhone" };
+export const PLATFORM_NAMES: Record<Platform, string> = { android: "Android", ios: "iOS" };
 
 function escapeHtml(s: string): string {
   return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 }
 
-/** "Android", "iPhone" or "Android and iPhone". */
+/** "Android", "iOS" or "Android and iOS". */
 export function platformList(platforms: readonly Platform[]): string {
   return PLATFORMS.filter((p) => platforms.includes(p)).map((p) => PLATFORM_NAMES[p]).join(" and ");
 }
