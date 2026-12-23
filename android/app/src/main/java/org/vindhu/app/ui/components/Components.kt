@@ -40,6 +40,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.vindhu.app.VindhuApplication
 import org.vindhu.app.ui.theme.LocalPalette
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 
 @Composable
 fun Avatar(seed: String, art: Int? = null, hue: Int? = null, size: Dp = 52.dp) {
@@ -117,4 +121,16 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> null
+}
+
+/** Short messages at the top of the screen, clear of the buttons and the tab bar at the bottom. */
+@Composable
+fun NoticeHost(state: SnackbarHostState, modifier: Modifier = Modifier) {
+    SnackbarHost(state, modifier.statusBarsPadding().padding(top = 4.dp))
+}
+
+/** Shows [text] now, replacing any message still up. True if [action] was tapped. */
+suspend fun SnackbarHostState.notice(text: String, action: String? = null): Boolean {
+    currentSnackbarData?.dismiss()
+    return showSnackbar(text, action, duration = if (action == null) SnackbarDuration.Short else SnackbarDuration.Long) == SnackbarResult.ActionPerformed
 }

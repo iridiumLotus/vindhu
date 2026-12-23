@@ -79,9 +79,13 @@ data class InterestResult(val status: String, val matchId: String? = null)
 @Serializable
 data class MatrixCredentials(val homeserverUrl: String, val userId: String, val username: String, val password: String)
 
+/** The oldest age the API filters on: sending it means no upper limit. */
+const val NO_MAX_AGE = 100
+
 data class DiscoverFilter(
     val minAge: Int = 18,
-    val maxAge: Int = 60,
+    /** No upper limit unless one is chosen. */
+    val maxAge: Int = NO_MAX_AGE,
     val atoll: String? = null,
     /** Any of these; empty means everyone. */
     val maritalStatus: Set<String> = emptySet(),
@@ -101,12 +105,7 @@ enum class ReportReason(val wire: String, val label: String) {
     Inappropriate("inappropriate", "Inappropriate content"),
     Scam("scam", "Scam or money request"),
     Underage("underage", "Under 18"),
-    Other("other", "Something else");
-
-    companion object {
-        /** The ones offered on a profile's menu; the chat's report form has them all. */
-        val onProfile = listOf(FakeProfile, HidesMarriage, Harassment, Inappropriate, Scam)
-    }
+    Other("other", "Something else"),
 }
 
 data class ChatMessage(

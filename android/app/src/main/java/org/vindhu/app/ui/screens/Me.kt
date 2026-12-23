@@ -58,9 +58,10 @@ import org.vindhu.app.ui.LocalContainer
 import org.vindhu.app.ui.components.ScreenHeader
 import org.vindhu.app.ui.glass.Panel
 import org.vindhu.app.ui.theme.LocalPalette
+import androidx.compose.material.icons.rounded.Block
 
 @Composable
-fun MeScreen(me: Profile, onEdit: () -> Unit, onSecurity: () -> Unit, onSignOut: () -> Unit, onDelete: () -> Unit) {
+fun MeScreen(me: Profile, onEdit: () -> Unit, onSecurity: () -> Unit, onBlocked: () -> Unit, onSignOut: () -> Unit, onDelete: () -> Unit) {
     val palette = LocalPalette.current
     val container = LocalContainer.current
     val demo = container.demo
@@ -96,6 +97,7 @@ fun MeScreen(me: Profile, onEdit: () -> Unit, onSecurity: () -> Unit, onSignOut:
                 if (me.details.isEmpty() && me.interests.isEmpty()) MenuRow(Icons.Rounded.AddCircleOutline, "Add more about you", onClick = onEdit)
                 MenuRow(Icons.Rounded.Edit, "Edit profile", onClick = onEdit)
                 MenuRow(Icons.Rounded.Shield, "Privacy & security", onClick = onSecurity)
+                MenuRow(Icons.Rounded.Block, "Blocked people", onClick = onBlocked)
                 MenuRow(Icons.AutoMirrored.Rounded.Logout, if (demo) "Leave demo" else "Sign out", onClick = onSignOut)
                 if (!demo) MenuRow(Icons.Rounded.DeleteForever, "Delete account", tint = palette.danger) { confirmDelete = true }
             }
@@ -185,7 +187,7 @@ internal fun DeleteAccountPage(onCancel: () -> Unit, onDelete: () -> Unit) {
                 modifier = Modifier.padding(start = 6.dp, bottom = 8.dp),
             )
             TextInput(
-                typed, { typed = it }, "DELETE",
+                typed, { typed = it }, "DELETE", label = "Type DELETE to confirm",
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters, autoCorrectEnabled = false),
             )
             Spacer(Modifier.height(20.dp))

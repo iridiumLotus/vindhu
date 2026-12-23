@@ -36,6 +36,7 @@ import org.vindhu.app.ui.glass.ActionButton
 import org.vindhu.app.ui.glass.GlassIconButton
 import org.vindhu.app.ui.glass.TextInput
 import org.vindhu.app.ui.theme.LocalPalette
+import androidx.activity.compose.BackHandler
 
 /** The server sends at most one code per address every 30 seconds. */
 private const val RESEND_WAIT_MS = 30_000L
@@ -97,13 +98,15 @@ fun SignInScreen(onBack: () -> Unit, onSignedIn: (String) -> Unit) {
         }
     }
 
-    Column(
-        Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding().padding(horizontal = 24.dp),
-    ) {
+    // From the code back to the address (a typo), as the arrow does; from there back to the start.
+    fun back() {
+        if (codeSent) { codeSent = false; code = ""; error = null; notice = null } else onBack()
+    }
+    BackHandler(onBack = ::back)
+
+    ScrollingPage {
         Spacer(Modifier.height(8.dp))
-        GlassIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", onClick = {
-            if (codeSent) { codeSent = false; code = ""; error = null; notice = null } else onBack()
-        })
+        GlassIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", onClick = ::back)
         Spacer(Modifier.height(28.dp))
         Text(
             if (codeSent) "Enter your code" else "Your email",
@@ -123,6 +126,7 @@ fun SignInScreen(onBack: () -> Unit, onSignedIn: (String) -> Unit) {
                 value = email,
                 onValueChange = { email = it.filterNot(Char::isWhitespace).take(254) },
                 placeholder = "you@example.com",
+                label = "Email address",
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
             )
         } else {
@@ -130,6 +134,7 @@ fun SignInScreen(onBack: () -> Unit, onSignedIn: (String) -> Unit) {
                 value = code,
                 onValueChange = { code = it.filter(Char::isDigit).take(6) },
                 placeholder = "000000",
+                label = "6-digit code",
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                 textStyle = MaterialTheme.typography.headlineSmall,
             )
@@ -156,6 +161,7 @@ fun SignInScreen(onBack: () -> Unit, onSignedIn: (String) -> Unit) {
             Text(it, color = palette.danger, style = MaterialTheme.typography.bodyMedium)
         }
         Spacer(Modifier.weight(1f))
+        Spacer(Modifier.height(16.dp))
         ActionButton(
             text = when {
                 busy -> "Please wait…"

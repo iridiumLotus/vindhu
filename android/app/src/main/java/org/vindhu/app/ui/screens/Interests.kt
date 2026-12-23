@@ -6,10 +6,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material3.Icon
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.ui.semantics.Role
-import org.vindhu.app.data.ReportReason
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -55,11 +53,17 @@ import org.vindhu.app.ui.components.ScreenHeader
 import org.vindhu.app.ui.glass.Panel
 import org.vindhu.app.ui.glass.CircleButton
 import org.vindhu.app.ui.theme.LocalPalette
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
+import org.vindhu.app.data.interestMessage
+import org.vindhu.app.data.maritalLabel
+import org.vindhu.app.ui.components.NoticeHost
+import org.vindhu.app.ui.components.notice
 
 private enum class InterestTab(val label: String) { Received("Received"), Sent("Sent"), Favourites("Favourites") }
 
 @Composable
-fun InterestsScreen(onMatched: () -> Unit) {
+fun InterestsScreen(onMatched: () -> Unit, onAnswered: (String) -> Unit = {}, onMatch: () -> Unit = onMatched) {
     val repo = LocalContainer.current.repository
     val palette = LocalPalette.current
     val scope = rememberCoroutineScope()
@@ -74,6 +78,8 @@ fun InterestsScreen(onMatched: () -> Unit) {
     // The loaded list, which then changes locally as people are accepted, declined or withdrawn.
     val rows = remember { mutableStateListOf<Profile>() }
     var openId by remember { mutableStateOf<String?>(null) }
+    var reporting by remember { mutableStateOf<Profile?>(null) }
+    var accepting by remember { mutableStateOf<Profile?>(null) }
     val snackbar = remember { SnackbarHostState() }
 
     fun drop(p: Profile) {
@@ -81,16 +87,24 @@ fun InterestsScreen(onMatched: () -> Unit) {
         if (openId == p.id) openId = null
     }
     fun accept(p: Profile) {
-        scope.launch { runCatching { repo.accept(p.id) }.onSuccess { drop(p); onMatched() } }
+        scope.launch {
+            runCatching { repo.accept(p.id) }
+                .onSuccess { drop(p); onAnswered(p.id); onMatched() }
+                .onFailure { snackbar.notice(it.userMessage("Couldn't accept. Check your connection and try again.")) }
+        }
     }
     fun decline(p: Profile) {
-        scope.launch { runCatching { repo.decline(p.id) }.onSuccess { drop(p) } }
+        scope.launch {
+            runCatching { repo.decline(p.id) }
+                .onSuccess { drop(p); onAnswered(p.id) }
+                .onFailure { snackbar.notice(it.userMessage("Couldn't decline. Check your connection and try again.")) }
+        }
     }
     fun withdraw(p: Profile) {
         scope.launch {
             runCatching { repo.withdrawInterest(p.id) }
-                .onSuccess { drop(p); snackbar.showSnackbar("Interest withdrawn.") }
-                .onFailure { snackbar.showSnackbar("Couldn't withdraw. Check your connection and try again.") }
+                .onSuccess { drop(p); snackbar.notice("Interest withdrawn.") }
+                .onFailure { snackbar.notice(it.userMessage("Couldn't withdraw. Check your connection and try again.")) }
         }
     }
     fun interest(p: Profile) {
@@ -98,31 +112,29 @@ fun InterestsScreen(onMatched: () -> Unit) {
             runCatching { repo.sendInterest(p.id) }
                 .onSuccess {
                     openId = null
-                    snackbar.showSnackbar(
+                    onAnswered(p.id)
+                    if (it.status == "matched") onMatch()
+                    snackbar.notice(
                         if (it.status == "matched") "It's a match. Say salaam in Chats" else "Interest sent. If they feel the same, it's a match",
                     )
                 }
-                .onFailure { snackbar.showSnackbar("Couldn't send. Check your connection and try again.") }
+                .onFailure { snackbar.notice(it.interestMessage()) }
         }
     }
     fun unfavourite(p: Profile) {
-        scope.launch { runCatching { repo.setFavorite(p.id, false) }.onSuccess { drop(p) } }
+        scope.launch {
+            runCatching { repo.setFavorite(p.id, false) }
+                .onSuccess { drop(p) }
+                .onFailure { snackbar.notice(it.userMessage("Couldn't save that. Check your connection and try again.")) }
+        }
     }
     fun block(p: Profile) {
         scope.launch {
             runCatching { repo.block(p.id) }
-                .onSuccess { drop(p) }
-                .onFailure { snackbar.showSnackbar(it.userMessage("Couldn't block. Try again.")) }
+                .onSuccess { drop(p); onAnswered(p.id) }
+                .onFailure { snackbar.notice(it.userMessage("Couldn't block. Try again.")) }
         }
     }
-    fun report(p: Profile, reason: ReportReason) {
-        scope.launch {
-            runCatching { repo.report(p.id, reason, "", emptyList()) }
-                .onSuccess { snackbar.showSnackbar("Thanks. Our team will review this profile.") }
-                .onFailure { snackbar.showSnackbar(it.userMessage("Couldn't send your report. Try again.")) }
-        }
-    }
-
     LaunchedEffect(loader.value) {
         loader.value?.let { rows.clear(); rows.addAll(it) }
     }
@@ -166,15 +178,18 @@ fun InterestsScreen(onMatched: () -> Unit) {
                             Column(Modifier.weight(1f)) {
                                 Text(p.displayName, style = MaterialTheme.typography.titleMedium.merge(ContentDirection), color = palette.text)
                                 Text(listOf("${p.age}", p.place()).filter { it.isNotBlank() }.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = palette.textMuted)
+                                if (tab == InterestTab.Received) {
+                                    Text(p.statusLine(), style = MaterialTheme.typography.bodySmall, color = palette.textMuted)
+                                }
                                 if (p.job.isNotBlank()) {
                                     Text(p.job, style = MaterialTheme.typography.bodySmall.merge(ContentDirection), color = palette.textMuted,
                                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                             if (tab == InterestTab.Received) {
-                                CircleButton(Icons.Rounded.Close, "Decline", { decline(p) }, size = 44.dp)
+                                CircleButton(Icons.Rounded.Close, "Decline ${p.displayName}", { decline(p) })
                                 Spacer(Modifier.width(8.dp))
-                                CircleButton(Icons.Rounded.Check, "Accept", { accept(p) }, size = 44.dp, prominent = true)
+                                CircleButton(Icons.Rounded.Check, "Accept ${p.displayName}", { accepting = p }, prominent = true)
                             } else {
                                 Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = palette.textMuted)
                             }
@@ -185,7 +200,7 @@ fun InterestsScreen(onMatched: () -> Unit) {
         }
     }
     Box(Modifier.fillMaxSize()) {
-        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp))
+        if (openId == null) NoticeHost(snackbar, Modifier.align(Alignment.TopCenter))
     }
 
     rows.firstOrNull { it.id == openId }?.let { p ->
@@ -193,18 +208,47 @@ fun InterestsScreen(onMatched: () -> Unit) {
             InterestTab.Received -> ProfileDetail(
                 p, onDismiss = { openId = null },
                 onAccept = { accept(p) }, onDecline = { decline(p) },
-                onReport = { report(p, it) }, onBlock = { block(p) },
+                onReport = { reporting = p }, onBlock = { block(p) }, notices = snackbar,
             )
             InterestTab.Sent -> ProfileDetail(
                 p, onDismiss = { openId = null },
                 onWithdraw = { withdraw(p) },
-                onReport = { report(p, it) }, onBlock = { block(p) },
+                onReport = { reporting = p }, onBlock = { block(p) }, notices = snackbar,
             )
             InterestTab.Favourites -> ProfileDetail(
                 p.copy(favorite = true), onDismiss = { openId = null },
                 onInterest = { interest(p) }, onFavorite = { if (!it) unfavourite(p) },
-                onReport = { report(p, it) }, onBlock = { block(p) },
+                onReport = { reporting = p }, onBlock = { block(p) }, notices = snackbar,
             )
         }
     }
+
+    // One tap makes a match, so say who it is and what they're looking for first.
+    accepting?.let { p ->
+        AlertDialog(
+            onDismissRequest = { accepting = null },
+            title = { Text("Accept ${p.displayName}'s interest?") },
+            text = {
+                val who = listOf("${p.age}", p.place()).filter { it.isNotBlank() }.joinToString(", ")
+                Text("$who. ${p.maritalLabel()}. ${seeking(p.lookingFor)}. You'll be matched and can chat.")
+            },
+            confirmButton = { TextButton({ accepting = null; accept(p) }) { Text("Accept") } },
+            dismissButton = {
+                TextButton({ accepting = null; openId = p.id }) { Text("See profile") }
+                TextButton({ accepting = null }) { Text("Cancel") }
+            },
+        )
+    }
+
+    reporting?.let { p ->
+        ReportDialog(p, onDismiss = { reporting = null }) { blocked, message ->
+            reporting = null
+            if (blocked) { drop(p); onAnswered(p.id) }
+            scope.launch { snackbar.notice(message) }
+        }
+    }
 }
+
+/** Their status, and that they're looking for another wife when they are: worth knowing before accepting. */
+private fun Profile.statusLine(): String =
+    if (lookingFor in setOf("second_wife", "third_wife", "fourth_wife")) "${maritalLabel()} · ${seeking(lookingFor)}" else maritalLabel()

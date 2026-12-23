@@ -23,6 +23,11 @@ interface VindhuRepository {
     /** Share my real name with this match (shown once they've shared theirs, or never hid it). */
     suspend fun shareName(matchId: String)
     suspend fun block(userId: String)
+    /** People I've blocked. */
+    suspend fun blocked(): List<Profile>
+    suspend fun unblock(userId: String)
+    /** "Not for me": leaves them out of Discover for a while (or takes that back). They aren't told. */
+    suspend fun setHidden(userId: String, hidden: Boolean)
     suspend fun report(userId: String, reason: ReportReason, details: String, evidence: List<ChatMessage>)
     suspend fun deleteAccount()
 }
@@ -43,6 +48,9 @@ class RemoteRepository(private val api: ApiClient) : VindhuRepository {
     override suspend fun unmatch(matchId: String) = api.unmatch(matchId)
     override suspend fun shareName(matchId: String) = api.shareName(matchId)
     override suspend fun block(userId: String) = api.block(userId)
+    override suspend fun blocked() = api.blocked()
+    override suspend fun unblock(userId: String) = api.unblock(userId)
+    override suspend fun setHidden(userId: String, hidden: Boolean) = api.setHidden(userId, hidden)
     override suspend fun report(userId: String, reason: ReportReason, details: String, evidence: List<ChatMessage>) =
         api.report(
             userId, reason, details,
@@ -60,6 +68,8 @@ class DemoRepository : VindhuRepository {
     private val sent = mutableSetOf<String>()
     private val received = DemoData.received.toMutableList()
     private val matches = DemoData.matches.toMutableList()
+    private val hidden = mutableSetOf<String>()
+    private val blockedPeople = mutableListOf<Profile>()
 
     private suspend fun pause() = delay(250)
 
@@ -86,7 +96,7 @@ class DemoRepository : VindhuRepository {
         val matched = matches.map { it.profile.id }.toSet()
         return DiscoverPage(
             profiles
-                .filter { it.id !in sent && it.id !in matched && it.age in filter.minAge..filter.maxAge }
+                .filter { it.id !in sent && it.id !in matched && it.id !in hidden && it.age in filter.minAge..filter.maxAge }
                 .filter { filter.atoll == null || it.atoll == filter.atoll }
                 .filter { filter.maritalStatus.isEmpty() || it.maritalStatus in filter.maritalStatus }
                 .filter { filter.lookingFor.isEmpty() || it.lookingFor in filter.lookingFor }
@@ -137,7 +147,20 @@ class DemoRepository : VindhuRepository {
         if (i >= 0) matches[i] = matches[i].copy(nameSharedByMe = true)
     }
 
+    override suspend fun blocked(): List<Profile> { pause(); return blockedPeople.toList() }
+
+    override suspend fun unblock(userId: String) {
+        val p = blockedPeople.firstOrNull { it.id == userId } ?: return
+        blockedPeople.remove(p)
+        profiles += p
+    }
+
+    override suspend fun setHidden(userId: String, hidden: Boolean) {
+        if (hidden) this.hidden += userId else this.hidden -= userId
+    }
+
     override suspend fun block(userId: String) {
+        (profiles + received.map { it.profile } + matches.map { it.profile }).firstOrNull { it.id == userId }?.let { blockedPeople.add(0, it) }
         matches.removeAll { it.profile.id == userId }
         profiles.removeAll { it.id == userId }
         received.removeAll { it.profile.id == userId }

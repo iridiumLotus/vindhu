@@ -69,7 +69,6 @@ import androidx.compose.ui.window.DialogProperties
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import org.vindhu.app.data.Profile
-import org.vindhu.app.data.ReportReason
 import org.vindhu.app.data.maritalLabel
 import org.vindhu.app.data.place
 import org.vindhu.app.ui.detailFacts
@@ -81,6 +80,8 @@ import org.vindhu.app.ui.glass.ActionButton
 import org.vindhu.app.ui.glass.GlassIconButton
 import org.vindhu.app.ui.glass.LocalHazeState
 import org.vindhu.app.ui.theme.LocalPalette
+import androidx.compose.material3.SnackbarHostState
+import org.vindhu.app.ui.components.NoticeHost
 
 /** For people's own words (names, bios, jobs): direction follows the text, so Dhivehi reads right to left. */
 val ContentDirection = TextStyle(textDirection = TextDirection.Content)
@@ -140,7 +141,7 @@ fun BlockConfirm(name: String, onConfirm: () -> Unit, onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Block $name?") },
-        text = { Text("You won't see each other in Vindhu again, and any chat between you closes. This can't be undone.") },
+        text = { Text("You won't see each other in Vindhu, and any chat between you closes for good. You can unblock them later in Me.") },
         confirmButton = { TextButton({ onDismiss(); onConfirm() }) { Text("Block", color = palette.danger) } },
         dismissButton = { TextButton(onDismiss) { Text("Cancel") } },
     )
@@ -160,8 +161,11 @@ fun ProfileDetail(
     onAccept: (() -> Unit)? = null,
     onDecline: (() -> Unit)? = null,
     onFavorite: ((Boolean) -> Unit)? = null,
-    onReport: ((ReportReason) -> Unit)? = null,
+    onHide: (() -> Unit)? = null,
+    onReport: (() -> Unit)? = null,
     onBlock: (() -> Unit)? = null,
+    /** Messages about what was tapped here: the page covers the ones on the screen below. */
+    notices: SnackbarHostState? = null,
 ) {
     FullScreenPage(onDismiss) {
         val palette = LocalPalette.current
@@ -175,11 +179,8 @@ fun ProfileDetail(
                     Box {
                         GlassIconButton(Icons.Rounded.MoreHoriz, "More", { menu = true })
                         DropdownMenu(menu, { menu = false }) {
-                            if (onReport != null) {
-                                ReportReason.onProfile.forEach { r ->
-                                    DropdownMenuItem(text = { Text("Report: ${r.label}") }, onClick = { menu = false; onReport(r) })
-                                }
-                            }
+                            if (onHide != null) DropdownMenuItem(text = { Text("Not for me") }, onClick = { menu = false; onHide() })
+                            if (onReport != null) DropdownMenuItem(text = { Text("Report") }, onClick = { menu = false; onReport() })
                             if (onBlock != null) {
                                 DropdownMenuItem(text = { Text("Block", color = palette.danger) }, onClick = { menu = false; confirmBlock = true })
                             }
@@ -268,6 +269,7 @@ fun ProfileDetail(
                 }
             }
         }
+        if (notices != null) NoticeHost(notices)
         if (confirmBlock && onBlock != null) {
             BlockConfirm(profile.displayName, onConfirm = onBlock, onDismiss = { confirmBlock = false })
         }

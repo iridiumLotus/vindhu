@@ -96,7 +96,7 @@ fun VerificationOverlay(chat: ChatService) {
                     when (s) {
                         is Requesting -> Waiting(
                             "Waiting for ${s.name}",
-                            "Ask ${s.name} to open Vindhu and accept. Do this on a call or in person, so you can compare what you both see.",
+                            "Ask ${s.name} to open Vindhu and accept. Do this on a call or in person, so you can compare what you both see. $NOT_WHO",
                             note = SKIP_LINE,
                         ) { scope.launch { chat.cancelVerification() } }
                         is Incoming -> {
@@ -106,8 +106,8 @@ fun VerificationOverlay(chat: ChatService) {
                                 Body("Only accept if you are signing in on your other phone right now.")
                                 Note("If you aren't, tap Not now. Someone else may be trying to read your chats.")
                             } else {
-                                Header(Icons.Rounded.Shield, "${s.name} wants to verify your chat")
-                                Body("You'll both see 7 emoji. Compare them on a call or in person. If they match, nobody is listening in between you.")
+                                Header(Icons.Rounded.Shield, "${s.name} wants to check your chat's security")
+                                Body("You'll both see 7 emoji. Compare them on a call or in person. If they match, nobody is listening in. $NOT_WHO")
                                 Note(SKIP_LINE)
                             }
                             Spacer(Modifier.height(18.dp))
@@ -132,8 +132,8 @@ fun VerificationOverlay(chat: ChatService) {
                         is WaitingForThem -> Waiting("Waiting for ${s.name} to confirm", "They need to tap \"They match\" too.") {
                             scope.launch { chat.cancelVerification() }
                         }
-                        is Verified -> Done(Icons.Rounded.VerifiedUser, "${s.name.replaceFirstChar { it.uppercase() }} is verified",
-                            "Nobody, not even Vindhu's server, is in the middle of this chat. If their security key ever changes, Vindhu will warn you.",
+                        is Verified -> Done(Icons.Rounded.VerifiedUser, "Chat checked",
+                            "Nobody, not even Vindhu's server, is in the middle of this chat. If ${s.name}'s security key ever changes, Vindhu will warn you. $NOT_WHO",
                         ) { chat.dismissVerification() }
                         is Cancelled -> if (s.mismatch) {
                             Done(Icons.Rounded.GppBad, "The emoji didn't match",
@@ -141,24 +141,27 @@ fun VerificationOverlay(chat: ChatService) {
                                 danger = true,
                             ) { chat.dismissVerification() }
                         } else {
-                            Done(Icons.Rounded.Shield, "Verification stopped", "You can try again any time from the chat menu.") {
+                            Done(Icons.Rounded.Shield, "Check stopped", "You can try again any time from the chat menu.") {
                                 chat.dismissVerification()
                             }
                         }
-                        is Failed -> Done(Icons.Rounded.GppBad, "Couldn't verify", "Check your connection and try again from the chat menu.") {
+                        is Failed -> Done(Icons.Rounded.GppBad, "Couldn't finish the check", "Check your connection and try again from the chat menu.") {
                             chat.dismissVerification()
                         }
                         Idle -> Unit
                     }
                 }
             }
-            if (!finished) VerifyInfoButton(Modifier.align(Alignment.TopEnd).padding(12.dp), size = 40.dp)
+            if (!finished) VerifyInfoButton(Modifier.align(Alignment.TopEnd).padding(8.dp), size = 48.dp)
           }
         }
     }
 }
 
-/** Shown on the first card either way: verifying is optional. */
+/** The emoji check phones, not people: said wherever the check is explained. */
+private const val NOT_WHO = "This doesn't confirm who someone is."
+
+/** Shown on the first card either way: the check is optional. */
 private const val SKIP_LINE = "Can't call or meet? You can skip this. Your chat is still end-to-end encrypted."
 
 
@@ -224,7 +227,7 @@ private fun EmojiGrid(emoji: List<VerificationEmoji>) {
     }
 }
 
-/** The (i) button that explains verifying; opens [VerifyInfoDialog]. */
+/** The (i) button that explains the check; opens [VerifyInfoDialog]. */
 @Composable
 fun VerifyInfoButton(modifier: Modifier = Modifier, size: androidx.compose.ui.unit.Dp = 28.dp) {
     var open by remember { mutableStateOf(false) }
@@ -233,7 +236,7 @@ fun VerifyInfoButton(modifier: Modifier = Modifier, size: androidx.compose.ui.un
             .size(size)
             .clip(CircleShape)
             .clickable(role = Role.Button) { open = true }
-            .semantics { contentDescription = "What is verifying?" },
+            .semantics { contentDescription = "What is this check?" },
         contentAlignment = Alignment.Center,
     ) {
         Icon(Icons.Outlined.Info, contentDescription = null, tint = LocalPalette.current.textMuted, modifier = Modifier.size(size * 0.55f))
@@ -241,13 +244,13 @@ fun VerifyInfoButton(modifier: Modifier = Modifier, size: androidx.compose.ui.un
     if (open) VerifyInfoDialog { open = false }
 }
 
-/** "What is verifying?": what the 7 emoji check, and why to compare them outside the chat. */
+/** What the check is: what the 7 emoji check, and why to compare them outside the chat. */
 @Composable
 fun VerifyInfoDialog(onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         icon = { Icon(Icons.Rounded.Shield, contentDescription = null) },
-        title = { Text("What is verifying?") },
+        title = { Text("Checking chat security") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
@@ -256,14 +259,14 @@ fun VerifyInfoDialog(onDismiss: () -> Unit) {
                         "their own and read along without either of you noticing.",
                 )
                 Text(
-                    "Verifying checks for that. Both phones turn the locks they actually have into 7 emoji. If you see the " +
+                    "This check looks for that. Both phones turn the locks they actually have into 7 emoji. If you see the " +
                         "same 7 emoji, nobody is in between. If anyone were, the emoji wouldn't match.",
                 )
                 Text(
                     "Compare them on a call or in person, not in the Vindhu chat, so the check can't be faked through the " +
                         "same server. You only need to do it once. If your match's security key ever changes later, Vindhu warns you.",
                 )
-                Text("It's optional. Without it your chat is still end-to-end encrypted.")
+                Text("It's optional. Without it your chat is still end-to-end encrypted. $NOT_WHO")
                 Text("Tip: every emoji has a name, so you can read them aloud on a call.", style = MaterialTheme.typography.labelLarge)
             }
         },
@@ -271,7 +274,7 @@ fun VerifyInfoDialog(onDismiss: () -> Unit) {
     )
 }
 
-/** Header badge: "Verified" once compared, "Encrypted" otherwise, with an (i) that explains verifying. */
+/** Header badge: "Chat checked" once compared, "Encrypted" otherwise. The (i) hints that tapping the header explains it. */
 @Composable
 fun VerifiedBadge(verified: Boolean) {
     val palette = LocalPalette.current
@@ -284,10 +287,11 @@ fun VerifiedBadge(verified: Boolean) {
         )
         Spacer(Modifier.width(4.dp))
         Text(
-            if (verified) "Verified" else "Encrypted · not verified",
+            if (verified) "Chat checked" else "Encrypted",
             style = MaterialTheme.typography.labelMedium,
             color = if (verified) palette.accent else palette.textMuted,
         )
-        VerifyInfoButton(size = 26.dp)
+        Spacer(Modifier.width(4.dp))
+        Icon(Icons.Outlined.Info, contentDescription = null, tint = palette.textMuted, modifier = Modifier.size(14.dp))
     }
 }

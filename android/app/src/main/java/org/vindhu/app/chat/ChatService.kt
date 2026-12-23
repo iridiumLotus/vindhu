@@ -104,6 +104,7 @@ import org.matrix.rustcomponents.sdk.Encryption
 import org.matrix.rustcomponents.sdk.RecoveryState
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import org.matrix.rustcomponents.sdk.LatestEventValue
 
 /** One chat per match. Messages are end-to-end encrypted by the Matrix SDK on this device. */
 interface ChatService {
@@ -131,6 +132,8 @@ interface ChatService {
     /** A new recovery key the user should be offered to save; cleared with [recoveryKeySaveHandled]. */
     val recoveryKeyToSave: StateFlow<String?>
     fun recoveryKeySaveHandled()
+    /** Not now: asks again the next time the app is opened. */
+    fun recoveryKeyLater()
     suspend fun recoveryKey(): String?
     /** The signed-in chat account, or null if chat isn't set up on this phone. */
     suspend fun myUserId(): String?
@@ -145,6 +148,22 @@ interface ChatService {
      * Null while it can't be told yet (chat is still being set up on this phone, or no connection).
      */
     suspend fun matchHasChat(match: Match): Boolean?
+
+    // ---- Between opening chats ----
+    /**
+     * Gets this phone ready for the user's matches without opening a chat: sets chat up the first
+     * time (never moving it from another phone), so the other person can already write, and keeps
+     * [waiting] and [unread] current. Fails quietly; opening a chat shows what's wrong.
+     */
+    suspend fun prepare(matches: List<Match>)
+    /** Matches whose phone has no chat yet, by match id: nothing can be sent to them (see [matchHasChat]). */
+    val waiting: StateFlow<Set<String>>
+    /** Matches with a message that hasn't been seen on this phone, by match id. */
+    val unread: StateFlow<Set<String>>
+    /** The open chat's newest message from the match was on screen. Only this phone keeps track. */
+    suspend fun markSeen(match: Match, timestamp: Long)
+    /** Text typed but not sent, by match id. Only in memory, until signing out. */
+    val drafts: MutableMap<String, String>
 
     // ---- Emoji verification (see Verification.kt) ----
     val verification: StateFlow<VerificationState>
@@ -177,7 +196,7 @@ class UntrustedChatException : FriendlyException("Something is wrong with this c
 /** The chat server the API pointed at isn't Vindhu's own. */
 class WrongChatServerException : FriendlyException("Couldn't connect to Vindhu's chat server safely.")
 
-/** Chat isn't set up on this phone yet, and the caller doesn't set it up (only opening a chat does). */
+/** Chat isn't set up on this phone yet, and the caller doesn't set it up (opening a chat does, and [ChatService.prepare]). */
 private class NoChatYetException : Exception("Chat isn't set up on this phone yet.")
 
 /** Signed out in the meantime: chat stays off until the next sign-in. */
@@ -229,10 +248,16 @@ class DemoChatService : ChatService {
     override suspend fun moveChatsToThisPhone() = Unit
     override suspend fun signOut() = Unit
     override suspend fun matchHasChat(match: Match) = true
+    override suspend fun prepare(matches: List<Match>) = Unit
+    override val waiting: StateFlow<Set<String>> = MutableStateFlow(emptySet())
+    override val unread: StateFlow<Set<String>> = MutableStateFlow(emptySet())
+    override suspend fun markSeen(match: Match, timestamp: Long) = Unit
+    override val drafts: MutableMap<String, String> = ConcurrentHashMap()
 
     override val backup: StateFlow<BackupStatus> = MutableStateFlow(BackupStatus.On)
     override val recoveryKeyToSave: StateFlow<String?> = MutableStateFlow(null)
     override fun recoveryKeySaveHandled() = Unit
+    override fun recoveryKeyLater() = Unit
     override suspend fun recoveryKey(): String = "EsTb Qa7s 3kVp Xm2N 8rHd Lw4G yT6c Jz9F Bn5K Pq1V Rf3M Ud8S"
     override suspend fun myUserId(): String? = null
     override suspend fun restoreBackup(recoveryKey: String) = Unit
@@ -548,7 +573,16 @@ class MatrixChatService(
     override val backup: StateFlow<BackupStatus> = backupState
     private val keyToSave = MutableStateFlow<String?>(null)
     override val recoveryKeyToSave: StateFlow<String?> = keyToSave
-    override fun recoveryKeySaveHandled() { keyToSave.value = null }
+    override fun recoveryKeySaveHandled() {
+        keyToSave.value = null
+        scope.launch { store.setRecoveryKeyUnsaved(false) }
+    }
+    /** "Later" holds until the app is opened again. */
+    @Volatile private var keyLater = false
+    override fun recoveryKeyLater() {
+        keyLater = true
+        keyToSave.value = null
+    }
     override suspend fun recoveryKey(): String? = store.recoveryKey()
     override suspend fun myUserId(): String? = store.matrixSession()?.userId
 
@@ -636,6 +670,127 @@ class MatrixChatService(
         val c = existingClient() ?: return null
         return runCatching { c.encryption().userIdentity(match.matrixUserId, true) != null }.getOrNull()
     }
+
+    // ---- Between opening chats ----
+    private val waitingIds = MutableStateFlow<Set<String>>(emptySet())
+    override val waiting: StateFlow<Set<String>> = waitingIds
+    private val unreadIds = MutableStateFlow<Set<String>>(emptySet())
+    override val unread: StateFlow<Set<String>> = unreadIds
+    override val drafts: MutableMap<String, String> = ConcurrentHashMap()
+    private val prepareLock = Mutex()
+    /** No new setup in the background before this: the user's own tap must still get through the hourly limit. */
+    @Volatile private var nextSetupAt = 0L
+    /** Matches known to have chat, by match id: that doesn't change back, so it's asked once. */
+    private val haveChat: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val messageWatches = ConcurrentHashMap<String, TaskHandle>()
+    private val seenLock = Mutex()
+    private var seen: Map<String, Long>? = null
+
+    override suspend fun prepare(matches: List<Match>) {
+        if (!prepareLock.tryLock()) return
+        try {
+            val ids = matches.map { it.id }.toSet()
+            waitingIds.update { it intersect ids }
+            unreadIds.update { it intersect ids }
+            messageWatches.keys.filter { it !in ids }.forEach { messageWatches.remove(it)?.cancel() }
+            if (matches.isEmpty()) return
+            val c = clientInBackground() ?: return
+            for (match in matches) {
+                try {
+                    if (match.id !in haveChat) {
+                        val has = matchHasChat(match)
+                        if (has == true) haveChat += match.id
+                        if (has != null) waitingIds.update { if (has) it - match.id else it + match.id }
+                    }
+                    watchForMessages(c, match)
+                } catch (e: Exception) {
+                    // Tried again in a minute; opening the chat shows what's wrong.
+                    if (e is kotlinx.coroutines.CancellationException) throw e
+                }
+            }
+        } finally {
+            prepareLock.unlock()
+        }
+    }
+
+    /** The chat client, set up first if this account has never used chat. Null if that's not possible now. */
+    private suspend fun clientInBackground(): Client? {
+        existingClient()?.let { return it }
+        // Set up already, but it couldn't be opened just now.
+        if (store.matrixSession() != null) return null
+        if (chatsElsewhere || !online.value || System.currentTimeMillis() < nextSetupAt) return null
+        return try {
+            client()
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            nextSetupAt = System.currentTimeMillis() + SETUP_RETRY_MS
+            null
+        }
+    }
+
+    /** Joins the match's chat if they started one (after the same checks as opening it) and looks out for new messages. */
+    private suspend fun watchForMessages(c: Client, match: Match) {
+        if (messageWatches.containsKey(match.id)) return
+        // Never creates a chat: only one that's known already.
+        val roomId = match.roomId ?: roomIds[match.id] ?: chatPins(c.userId()).chats[match.id]?.roomId ?: return
+        var room = c.getRoom(roomId) ?: return
+        if (room.membership() == Membership.INVITED) {
+            room = roomFor(match.copy(roomId = roomId))
+        }
+        if (room.membership() != Membership.JOINED) return
+        val watched = room
+        val handle = watched.subscribeToRoomInfoUpdates(object : RoomInfoListener {
+            override fun call(roomInfo: RoomInfo) {
+                scope.launch { checkUnread(watched, match) }
+            }
+        })
+        messageWatches.put(match.id, handle)?.cancel()
+        // This chat account was removed from the phone just now: don't keep listening to it.
+        if (client !== c) {
+            if (messageWatches.remove(match.id, handle)) handle.cancel()
+            return
+        }
+        checkUnread(watched, match)
+    }
+
+    private suspend fun checkUnread(room: Room, match: Match) {
+        val latest = runCatching { room.latestEvent() }.getOrNull() ?: return
+        // My own newest message means I've read what came before it.
+        if (latest is LatestEventValue.Local || latest is LatestEventValue.Remote && latest.isOwn) {
+            unreadIds.update { it - match.id }
+            return
+        }
+        if (latest !is LatestEventValue.Remote || latest.sender != match.matrixUserId) return
+        // The same messages the chat shows: not a request to check the chat's security, for example.
+        when (val kind = (latest.content as? TimelineItemContent.MsgLike)?.content?.kind) {
+            is MsgLikeKind.Message -> if (kind.content.msgType is MessageType.Other) return
+            is MsgLikeKind.UnableToDecrypt -> Unit
+            else -> return
+        }
+        seenLock.withLock {
+            val isNew = latest.timestamp.toLong() > (seenTimes()[match.id] ?: 0L)
+            unreadIds.update { if (isNew) it + match.id else it - match.id }
+        }
+    }
+
+    override suspend fun markSeen(match: Match, timestamp: Long) {
+        // Also what the chat doesn't show (a message the server could have written), so the dot can't get stuck.
+        val room = (roomIds[match.id] ?: match.roomId)?.let { existingClient()?.getRoom(it) }
+        val newest = (runCatching { room?.latestEvent() }.getOrNull() as? LatestEventValue.Remote)?.timestamp?.toLong() ?: 0L
+        seenLock.withLock {
+            val times = seenTimes()
+            val at = maxOf(timestamp, newest)
+            if (at > (times[match.id] ?: 0L)) {
+                val now = times + (match.id to at)
+                seen = now
+                store.setChatSeen(now)
+            }
+            unreadIds.update { it - match.id }
+        }
+    }
+
+    /** Call with [seenLock] held. */
+    private suspend fun seenTimes(): Map<String, Long> = seen ?: store.chatSeen().also { seen = it }
 
     /** The chat client if chat is already set up on this phone; never asks the API for credentials. */
     private suspend fun existingClient(): Client? = try {
@@ -824,7 +979,10 @@ class MatrixChatService(
     private suspend fun ensureBackup(enc: Encryption, owner: String, attempt: Int = 0) {
         runCatching { enc.waitForE2eeInitializationTasks() }
         when (enc.recoveryState()) {
-            RecoveryState.ENABLED -> showBackup(BackupStatus.On, owner)
+            RecoveryState.ENABLED -> {
+                // The app was closed before the user saved the key: ask again.
+                if (showBackup(BackupStatus.On, owner) && !keyLater && store.recoveryKeyUnsaved()) keyToSave.value = store.recoveryKey()
+            }
             RecoveryState.DISABLED -> createBackup(enc, owner)
             RecoveryState.INCOMPLETE -> {
                 // After moving chats, this phone still has the key it saved before.
@@ -861,7 +1019,7 @@ class MatrixChatService(
             // Not while signing out: that clears all of this, and must not be overtaken.
             lock.withLock {
                 if (store.matrixSession()?.userId != owner) return
-                store.setRecoveryKey(key, owner)
+                store.setRecoveryKey(key, owner, unsaved = true)
                 keyToSave.value = key
                 backupState.value = BackupStatus.On
             }
@@ -1223,6 +1381,18 @@ class MatrixChatService(
             heldSends.clear()
             keyChangedIds.value = emptySet()
             identityChecked.value = emptySet()
+            messageWatches.values.forEach { it.cancel() }
+            messageWatches.clear()
+            haveChat.clear()
+            waitingIds.value = emptySet()
+            unreadIds.value = emptySet()
+            drafts.clear()
+            nextSetupAt = 0L
+            keyLater = false
+            seenLock.withLock {
+                seen = null
+                store.setChatSeen(null)
+            }
             verifier = null
             verificationState.value = VerificationState.Idle
             backupState.value = BackupStatus.Off
@@ -1245,6 +1415,7 @@ class MatrixChatService(
      * stay on this phone, so signing in again brings everything back.
      */
     suspend fun pause() {
+        drafts.clear()
         lock.withLock {
             if (client != null && !paused) {
                 paused = true
@@ -1263,6 +1434,7 @@ class MatrixChatService(
             lock.withLock { }
             chatsElsewhere = false
             rateLimitedUntil = 0L
+            nextSetupAt = 0L
             signedInMatrixUser = matrixUserId
         }
         // The recovery key outlives the session (moving chats keeps it), so it's checked on its own:
@@ -1276,7 +1448,7 @@ class MatrixChatService(
         val owner = store.recoveryKeyOwner()
         val key = store.recoveryKey()
         if (key != null && owner == null && saved?.userId == matrixUserId) {
-            store.setRecoveryKey(key, matrixUserId)
+            store.setRecoveryKey(key, matrixUserId, unsaved = store.recoveryKeyUnsaved())
         } else if (key != null && (if (owner != null) owner != matrixUserId else saved != null && saved.userId != matrixUserId)) {
             store.setRecoveryKey(null, null)
         }
@@ -1325,6 +1497,8 @@ class MatrixChatService(
         const val RESTART_MAX_MS = 60_000L
         /** After a 429 from the credentials endpoint, no new request for this long. */
         const val RATE_LIMIT_PAUSE_MS = 5 * 60_000L
+        /** After a background setup failed, it isn't tried again by itself for this long. */
+        const val SETUP_RETRY_MS = 15 * 60_000L
     }
 }
 

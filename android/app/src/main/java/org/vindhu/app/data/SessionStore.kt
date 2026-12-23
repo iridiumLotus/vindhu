@@ -79,10 +79,27 @@ class SessionStore(private val context: Context) {
     /** The chat account the recovery key belongs to (null for keys saved before this was recorded). */
     suspend fun recoveryKeyOwner(): String? = read(recoveryKeyOwnerKey)
 
-    suspend fun setRecoveryKey(key: String?, owner: String?) {
+    /** [unsaved]: a new key the user hasn't been able to save anywhere yet (see [recoveryKeyUnsaved]). */
+    suspend fun setRecoveryKey(key: String?, owner: String?, unsaved: Boolean = false) {
         write(recoveryKeyKey, key)
         write(recoveryKeyOwnerKey, key?.let { owner })
+        setRecoveryKeyUnsaved(unsaved && key != null)
     }
+
+    private val recoveryKeyUnsavedKey = stringPreferencesKey("matrix_recovery_key_unsaved")
+
+    /** The user still has to be asked to save the key, also after the app was closed in between. */
+    suspend fun recoveryKeyUnsaved(): Boolean = read(recoveryKeyUnsavedKey) != null
+
+    suspend fun setRecoveryKeyUnsaved(unsaved: Boolean) = write(recoveryKeyUnsavedKey, if (unsaved) "yes" else null)
+
+    private val chatSeenKey = stringPreferencesKey("chat_seen")
+
+    /** When the newest message seen in each chat was sent, by match id. Only kept here: nobody is told. */
+    suspend fun chatSeen(): Map<String, Long> =
+        read(chatSeenKey)?.let { runCatching { json.decodeFromString<Map<String, Long>>(it) }.getOrNull() }.orEmpty()
+
+    suspend fun setChatSeen(seen: Map<String, Long>?) = write(chatSeenKey, seen?.let { json.encodeToString(it) })
 
     private val chatPinsKey = stringPreferencesKey("chat_pins")
 

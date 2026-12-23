@@ -35,11 +35,18 @@ import org.vindhu.app.R
 import org.vindhu.app.ui.Dv
 import org.vindhu.app.ui.glass.ActionButton
 import org.vindhu.app.ui.theme.LocalPalette
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 
 @Composable
 fun WelcomeScreen(onPhone: () -> Unit) {
     val palette = LocalPalette.current
-    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(horizontal = 24.dp)) {
+    ScrollingPage {
         Spacer(Modifier.weight(1f))
         // The app icon's half heart with blossoms, in the accent.
         Image(
@@ -85,5 +92,17 @@ private fun Promise(icon: ImageVector, title: String, body: String) {
             Text(title, style = MaterialTheme.typography.titleSmall, color = palette.text)
             Text(body, style = MaterialTheme.typography.bodySmall, color = palette.textMuted)
         }
+    }
+}
+
+/** Fills the screen like a plain column, and scrolls when large text makes the content taller than it. */
+@Composable
+internal fun ScrollingPage(content: @Composable ColumnScope.() -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()) {
+        Column(
+            // The least height is the screen's, measured to the content's own height, so weights still push the button down.
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = maxHeight).height(IntrinsicSize.Max).padding(horizontal = 24.dp),
+            content = content,
+        )
     }
 }

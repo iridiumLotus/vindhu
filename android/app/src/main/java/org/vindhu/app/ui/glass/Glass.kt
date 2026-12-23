@@ -42,6 +42,9 @@ import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.glass.GlassStyle
 import dev.chrisbanes.haze.glass.hazeGlass
 import org.vindhu.app.ui.theme.LocalPalette
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 
 /** The backdrop every glass surface refracts. Set once at the root. */
 val LocalHazeState = staticCompositionLocalOf<HazeState> { error("Glass used outside a haze source") }
@@ -137,7 +140,7 @@ fun CircleButton(
     contentDescription: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    size: Dp = 40.dp,
+    size: Dp = 48.dp,
     prominent: Boolean = false,
 ) {
     val palette = LocalPalette.current
@@ -152,7 +155,7 @@ fun CircleButton(
             .clickable(role = Role.Button, onClickLabel = contentDescription, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, contentDescription, tint = if (prominent) palette.onAccent else palette.textMuted, modifier = Modifier.size(size * 0.5f))
+        Icon(icon, contentDescription, tint = if (prominent) palette.onAccent else palette.textMuted, modifier = Modifier.size(22.dp))
     }
 }
 
@@ -165,13 +168,18 @@ fun GlassIconButton(
     size: Dp = 48.dp,
     iconTint: Color? = null,
     selected: Boolean = false,
+    enabled: Boolean = true,
+    /** On top of a picture: a dark round background, so the icon shows on any colour. */
+    onArt: Boolean = false,
 ) {
     val palette = LocalPalette.current
     val source = remember { MutableInteractionSource() }
     Panel(
         modifier = modifier
             .size(size)
-            .clickable(interactionSource = source, indication = null, role = Role.Button, onClick = onClick),
+            .alpha(if (enabled) 1f else 0.4f)
+            .then(if (onArt) Modifier.background(Color.Black.copy(alpha = 0.5f), CircleShape) else Modifier)
+            .clickable(interactionSource = source, indication = null, enabled = enabled, role = Role.Button, onClick = onClick),
         shape = CircleShape,
         tint = if (selected) palette.accentSoft else null,
         glass = true,
@@ -181,6 +189,9 @@ fun GlassIconButton(
         Icon(icon, contentDescription, tint = iconTint ?: palette.text, modifier = Modifier.size(size * 0.46f))
     }
 }
+
+/** The label of the form field around a control, read out with it by screen readers. */
+val LocalFieldLabel = compositionLocalOf<String?> { null }
 
 /** A text field on a solid surface; [glass] = true for the chat composer. */
 @Composable
@@ -198,6 +209,8 @@ fun TextInput(
     leading: (@Composable () -> Unit)? = null,
     textStyle: TextStyle = MaterialTheme.typography.bodyLarge,
     glass: Boolean = false,
+    /** What the field is for, for screen readers. */
+    label: String? = LocalFieldLabel.current,
 ) {
     val palette = LocalPalette.current
     Panel(modifier.fillMaxWidth(), shape = RoundedCornerShape(if (glass) 24.dp else 12.dp), glass = glass) {
@@ -218,7 +231,11 @@ fun TextInput(
                     visualTransformation = visualTransformation,
                     textStyle = textStyle.copy(color = palette.text),
                     cursorBrush = SolidColor(palette.accent),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().then(
+                        // With a value, both: the description is read instead of the text.
+                        if (label == null) Modifier
+                        else Modifier.semantics { contentDescription = if (value.isEmpty()) label else "$label, $value" },
+                    ),
                 )
             }
         }

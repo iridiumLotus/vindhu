@@ -92,10 +92,33 @@ import org.vindhu.app.ui.theme.LocalPalette
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextAlign
+import java.time.Period
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import org.vindhu.app.ui.glass.LocalFieldLabel
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-fun ProfileEditScreen(existing: Profile?, onSaved: (Profile) -> Unit, onBack: (() -> Unit)?) {
+fun ProfileEditScreen(
+    existing: Profile?,
+    onSaved: (Profile) -> Unit,
+    onBack: (() -> Unit)?,
+    /** While signing up there's no Me tab yet, so leaving is offered here. */
+    onSignOut: (() -> Unit)? = null,
+    onDeleteAccount: (() -> Unit)? = null,
+) {
     val palette = LocalPalette.current
     val repo = LocalContainer.current.repository
     val scope = rememberCoroutineScope()
@@ -127,6 +150,25 @@ fun ProfileEditScreen(existing: Profile?, onSaved: (Profile) -> Unit, onBack: ((
     val lookingForChoices = lookingForOptions(gender)
     if (lookingForChoices.none { it.first == lookingFor }) lookingFor = "marriage"
 
+    // Everything on the form, to tell whether leaving would lose something.
+    val answers = listOf(
+        name, gender, birthDate, atoll, island, job, education, if (heightSet) height.toInt() else null, marital, lookingFor,
+        nameHidden, art, artHue, about, details.toSortedMap(), interests.sorted(),
+    ).toString()
+    val loadedAnswers = rememberSaveable { answers }
+    var confirmDiscard by remember { mutableStateOf(false) }
+    var deleting by rememberSaveable { mutableStateOf(false) }
+    val activity = LocalActivity.current
+    fun leave() {
+        when {
+            // Signing up: out of the app without closing it, so what's typed is still here afterwards.
+            onBack == null -> activity?.moveTaskToBack(true)
+            answers != loadedAnswers -> confirmDiscard = true
+            else -> onBack()
+        }
+    }
+    BackHandler(onBack = ::leave)
+
     fun save() {
         busy = true
         error = null
@@ -152,7 +194,7 @@ fun ProfileEditScreen(existing: Profile?, onSaved: (Profile) -> Unit, onBack: ((
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (onBack != null) {
-                GlassIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", onBack)
+                GlassIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", ::leave)
                 Spacer(Modifier.padding(6.dp))
             }
             Column {
@@ -205,7 +247,7 @@ fun ProfileEditScreen(existing: Profile?, onSaved: (Profile) -> Unit, onBack: ((
             }
         }
         Field("Birth date", Dv.BIRTH_DATE) {
-            PickerRow(if (birthDate.isEmpty()) "Choose date" else birthDate) { showDate = true }
+            PickerRow(if (birthDate.isEmpty()) "Choose date" else birthDateLabel(birthDate)) { showDate = true }
             Text("Private. Only your age is shown to others.", style = MaterialTheme.typography.labelSmall,
                 color = palette.textMuted, modifier = Modifier.padding(start = 6.dp, top = 6.dp))
         }
@@ -241,6 +283,10 @@ fun ProfileEditScreen(existing: Profile?, onSaved: (Profile) -> Unit, onBack: ((
                     }
                     Slider(
                         value = height, onValueChange = { height = it; heightSet = true }, valueRange = 140f..200f,
+                        modifier = Modifier.semantics {
+                            contentDescription = "Height"
+                            stateDescription = if (heightSet) "${height.toInt()} centimetres" else "Not set"
+                        },
                         // Greyed out until the person actually picks a height.
                         colors = if (heightSet) {
                             SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent)
@@ -282,7 +328,7 @@ fun ProfileEditScreen(existing: Profile?, onSaved: (Profile) -> Unit, onBack: ((
                 }
             }
             Field("Interests (up to $MAX_INTERESTS)", "") {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     InterestOptions.forEach { (key, label) ->
                         val on = key in interests
                         InterestChip(label, on, enabled = on || interests.size < MAX_INTERESTS) {
@@ -306,7 +352,38 @@ fun ProfileEditScreen(existing: Profile?, onSaved: (Profile) -> Unit, onBack: ((
                 if (mismatch == null) save()
             },
         )
+        val missing = listOfNotNull(
+            "name".takeIf { name.isBlank() }, "gender".takeIf { gender.isEmpty() },
+            "birth date".takeIf { birthDate.isEmpty() }, "status".takeIf { marital.isEmpty() },
+        )
+        if (missing.isNotEmpty()) {
+            Text(
+                "Still needed: ${missing.joinToString(", ")}",
+                style = MaterialTheme.typography.bodyMedium, color = palette.textMuted, textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+            )
+        }
+        if (onSignOut != null || onDeleteAccount != null) {
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.Center) {
+                if (onSignOut != null) TextButton(onSignOut) { Text("Sign out", color = palette.textMuted) }
+                if (onDeleteAccount != null) TextButton({ deleting = true }) { Text("Delete account", color = palette.textMuted) }
+            }
+        }
         Spacer(Modifier.height(32.dp))
+    }
+
+    if (deleting && onDeleteAccount != null) {
+        DeleteAccountPage(onCancel = { deleting = false }, onDelete = { deleting = false; onDeleteAccount() })
+    }
+
+    if (confirmDiscard) {
+        AlertDialog(
+            onDismissRequest = { confirmDiscard = false },
+            title = { Text("Discard changes?") },
+            text = { Text("Your changes haven't been saved.") },
+            confirmButton = { TextButton({ confirmDiscard = false; onBack?.invoke() }) { Text("Discard") } },
+            dismissButton = { TextButton({ confirmDiscard = false }) { Text("Keep editing") } },
+        )
     }
 
     mismatch?.let { question ->
@@ -319,31 +396,57 @@ fun ProfileEditScreen(existing: Profile?, onSaved: (Profile) -> Unit, onBack: ((
         )
     }
 
-    if (showDate) {
-        val maxDate = LocalDate.now().minusYears(18)
-        val state = rememberDatePickerState(
-            initialSelectedDateMillis = (birthDate.takeIf { it.isNotEmpty() }?.let(LocalDate::parse) ?: maxDate.minusYears(7))
-                .atStartOfDay().toInstant(ZoneOffset.UTC).toEpochMilli(),
-            yearRange = 1930..maxDate.year,
-            // Nobody under 18: later days can't be picked, by tapping or by typing.
-            selectableDates = remember(maxDate) {
-                object : SelectableDates {
-                    override fun isSelectableDate(utcTimeMillis: Long) = !utcDay(utcTimeMillis).isAfter(maxDate)
+    if (showDate) BirthDatePicker(birthDate, onPick = { birthDate = it; showDate = false }, onDismiss = { showDate = false })
+}
+
+/** "23 December 2001 (age 25)", so a slip in the year is easy to spot. */
+internal fun birthDateLabel(iso: String, today: LocalDate = LocalDate.now()): String {
+    val day = runCatching { LocalDate.parse(iso) }.getOrNull() ?: return iso
+    return "${day.format(DateTimeFormatter.ofPattern("d MMMM yyyy", Locale.ENGLISH))} (age ${Period.between(day, today).years})"
+}
+
+/** The year first, from a list, then the day: nothing is filled in, so a wrong date can't slip through. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun BirthDatePicker(current: String, onPick: (String) -> Unit, onDismiss: () -> Unit) {
+    val palette = LocalPalette.current
+    val maxDate = remember { LocalDate.now().minusYears(18) }
+    val existing = current.takeIf { it.isNotEmpty() }?.let(LocalDate::parse)
+    var year by rememberSaveable { mutableStateOf(existing?.year) }
+    val chosen = year
+    if (chosen == null) {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text("Which year were you born?") },
+            text = {
+                LazyVerticalGrid(GridCells.Adaptive(80.dp), Modifier.heightIn(max = 360.dp)) {
+                    items((maxDate.year downTo 1930).toList()) { y ->
+                        TextButton({ year = y }) { Text("$y", color = palette.text, style = MaterialTheme.typography.bodyLarge) }
+                    }
                 }
             },
+            confirmButton = {},
+            dismissButton = { TextButton(onDismiss) { Text("Cancel") } },
         )
-        val picked = state.selectedDateMillis?.let(::utcDay)?.takeIf { !it.isAfter(maxDate) }
-        DatePickerDialog(
-            onDismissRequest = { showDate = false },
-            confirmButton = {
-                TextButton(enabled = picked != null, onClick = {
-                    picked?.let { birthDate = it.toString() }
-                    showDate = false
-                }) { Text("OK") }
-            },
-            dismissButton = { TextButton(onClick = { showDate = false }) { Text("Cancel") } },
-        ) { DatePicker(state) }
+        return
     }
+    val state = rememberDatePickerState(
+        initialSelectedDateMillis = existing?.atStartOfDay()?.toInstant(ZoneOffset.UTC)?.toEpochMilli(),
+        initialDisplayedMonthMillis = (existing ?: LocalDate.of(chosen, 1, 1)).atStartOfDay().toInstant(ZoneOffset.UTC).toEpochMilli(),
+        yearRange = 1930..maxDate.year,
+        // Nobody under 18: later days can't be picked, by tapping or by typing.
+        selectableDates = remember(maxDate) {
+            object : SelectableDates {
+                override fun isSelectableDate(utcTimeMillis: Long) = !utcDay(utcTimeMillis).isAfter(maxDate)
+            }
+        },
+    )
+    val picked = state.selectedDateMillis?.let(::utcDay)?.takeIf { !it.isAfter(maxDate) }
+    DatePickerDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = { TextButton(enabled = picked != null, onClick = { picked?.let { onPick(it.toString()) } }) { Text("OK") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    ) { DatePicker(state) }
 }
 
 private fun utcDay(millis: Long): LocalDate = Instant.ofEpochMilli(millis).atZone(ZoneOffset.UTC).toLocalDate()
@@ -351,7 +454,7 @@ private fun utcDay(millis: Long): LocalDate = Instant.ofEpochMilli(millis).atZon
 @Composable
 private fun Field(english: String, dhivehi: String, content: @Composable () -> Unit) {
     BilingualLabel(english, dhivehi, Modifier.padding(horizontal = 6.dp, vertical = 6.dp))
-    content()
+    CompositionLocalProvider(LocalFieldLabel provides english) { content() }
     Spacer(Modifier.height(14.dp))
 }
 
@@ -429,9 +532,11 @@ private fun HuePicker(seed: String, art: Int?, selected: Int?, onSelect: (Int?) 
 @Composable
 private fun PickerRow(text: String, onClick: () -> Unit) {
     val palette = LocalPalette.current
+    val label = LocalFieldLabel.current
     val source = remember { MutableInteractionSource() }
     Panel(
-        Modifier.fillMaxWidth().clickable(source, indication = null, role = Role.Button, onClick = onClick),
+        Modifier.fillMaxWidth().clickable(source, indication = null, role = Role.Button, onClick = onClick)
+            .semantics(mergeDescendants = true) { if (label != null) contentDescription = "$label, $text" },
         shape = RoundedCornerShape(12.dp),
         interactionSource = source,
     ) {
@@ -451,6 +556,7 @@ internal fun InterestChip(label: String, selected: Boolean = false, enabled: Boo
         style = MaterialTheme.typography.labelLarge,
         color = if (selected) palette.accent else palette.text,
         modifier = Modifier
+            .then(if (onToggle != null) Modifier.minimumInteractiveComponentSize() else Modifier)
             .alpha(if (enabled) 1f else 0.4f)
             .clip(CircleShape)
             .background(if (selected) palette.accentSoft else palette.surface)
@@ -462,10 +568,12 @@ internal fun InterestChip(label: String, selected: Boolean = false, enabled: Boo
 
 @Composable
 fun Choices(options: List<Pair<String, String>>, selected: String, onSelect: (String) -> Unit) {
-    // Up to three fit on one line; longer lists wrap into rows of two.
-    val rows = if (options.size <= 3) listOf(options) else options.chunked(2)
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        rows.forEach { row -> ChoiceRow(row, selected, onSelect, slots = if (rows.size > 1) 2 else row.size) }
+    // Up to three fit on one line; longer lists wrap into rows of two. Fewer with large text, so words aren't broken up.
+    val scale = LocalDensity.current.fontScale
+    val usual = if (options.size <= 3) options.size else 2
+    val slots = (if (scale > 1.6f) 1 else if (scale > 1.2f) 2 else 3).coerceAtMost(usual).coerceAtLeast(1)
+    Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        options.chunked(slots).forEach { row -> ChoiceRow(row, selected, onSelect, slots) }
     }
 }
 
@@ -480,18 +588,19 @@ private fun ChoiceRow(options: List<Pair<String, String>>, selected: String, onS
             Box(
                 Modifier
                     .weight(1f)
-                    .heightIn(min = 40.dp)
+                    .heightIn(min = 48.dp)
                     .clip(shape)
                     .background(if (active) palette.accentSoft else palette.surface)
                     .border(1.dp, if (active) palette.accent.copy(alpha = 0.5f) else palette.line, shape)
-                    .clickable(source, indication = null, role = Role.RadioButton) { onSelect(value) },
+                    .selectable(active, source, indication = null, role = Role.RadioButton) { onSelect(value) },
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     label,
                     color = if (active) palette.accent else palette.text,
                     style = MaterialTheme.typography.labelLarge,
-                    modifier = Modifier.padding(vertical = 10.dp),
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 10.dp),
                 )
             }
         }

@@ -14,7 +14,6 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -81,6 +80,19 @@ import org.vindhu.app.ui.screens.SecurityScreen
 import org.vindhu.app.ui.screens.SignInScreen
 import org.vindhu.app.ui.screens.WelcomeScreen
 import org.vindhu.app.ui.theme.LocalPalette
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
+import org.vindhu.app.ui.screens.BackupPrompts
+import org.vindhu.app.ui.screens.BlockedScreen
+import org.vindhu.app.ui.screens.DiscoverMemory
 
 val LocalContainer = staticCompositionLocalOf<AppContainer> { error("No container") }
 
@@ -95,6 +107,7 @@ private sealed interface Overlay {
     data class Chat(val match: Match) : Overlay
     data object EditProfile : Overlay
     data object Security : Overlay
+    data object Blocked : Overlay
 }
 
 @Composable
@@ -121,13 +134,14 @@ fun VindhuRoot(vm: AppViewModel) {
                     onSignOut = { vm.signOut() },
                     onDeleteAccount = vm::deleteAccount,
                 )
-                AppState.NeedsProfile -> ProfileEditScreen(existing = null, onSaved = vm::onProfileSaved, onBack = null)
+                AppState.NeedsProfile -> ProfileEditScreen(
+                    existing = null, onSaved = vm::onProfileSaved, onBack = null,
+                    onSignOut = { vm.signOut() }, onDeleteAccount = vm::deleteAccount,
+                )
                 is AppState.Ready -> {
                     MainScaffold(vm, s)
                     // Over every screen, so a match's verification request shows wherever you are.
                     org.vindhu.app.ui.screens.VerificationOverlay(vm.container.chat)
-                    // Offer to save a new recovery key, or ask for it on a new phone.
-                    org.vindhu.app.ui.screens.BackupPrompts(vm.container.chat)
                 }
             }
 
@@ -187,6 +201,26 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
     var openFirstChat by rememberSaveable { mutableStateOf(vm.demoStart == DemoStart.Chat || vm.demoStart == DemoStart.Verify) }
     var confirmSignOut by rememberSaveable { mutableStateOf(false) }
 
+    val chat = vm.container.chat
+    val repo = vm.container.repository
+    // Chat gets ready on its own while the app is open, so the other person can write before a chat is opened here.
+    var matchedNow by remember { mutableIntStateOf(0) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(chat, matchedNow) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                runCatching { repo.matches() }.onSuccess { chat.prepare(it) }
+                delay(60_000)
+            }
+        }
+    }
+    val unread by chat.unread.collectAsState()
+    val discover = remember { DiscoverMemory() }
+    // Asked once each time the app is opened, not in every chat.
+    var restoreDismissed by rememberSaveable { mutableStateOf(false) }
+
+    // Back goes to Discover before it leaves the app.
+    BackHandler(overlay == null && tab != Tab.Discover) { tab = Tab.Discover }
     BackHandler(overlay != null) { overlay = null }
 
     when (val o = overlay) {
@@ -197,6 +231,8 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
                 autoVerify = vm.demoStart == DemoStart.Verify,
                 onSignInAgain = vm::signInAgain,
             )
+            // Offer to save a new recovery key, or ask for it on a new phone.
+            BackupPrompts(chat, restoreDismissed, onRestoreDismissed = { restoreDismissed = true })
             return
         }
         Overlay.EditProfile -> {
@@ -207,6 +243,10 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
             SecurityScreen(onBack = { overlay = null })
             return
         }
+        Overlay.Blocked -> {
+            BlockedScreen(onBack = { overlay = null }, onUnblocked = discover::reset)
+            return
+        }
         null -> Unit
     }
 
@@ -214,8 +254,15 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
         Box(Modifier.fillMaxSize()) {
             AnimatedContent(tab, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "tab") { t ->
                 when (t) {
-                    Tab.Discover -> DiscoverScreen(myGender = me.gender, openFirst = vm.demoStart == DemoStart.Detail)
-                    Tab.Interests -> InterestsScreen(onMatched = { tab = Tab.Chats })
+                    Tab.Discover -> DiscoverScreen(
+                        discover, myGender = me.gender, openFirst = vm.demoStart == DemoStart.Detail,
+                        onMatch = { matchedNow++ },
+                    )
+                    Tab.Interests -> InterestsScreen(
+                        onMatched = { matchedNow++; tab = Tab.Chats },
+                        onAnswered = discover::remove,
+                        onMatch = { matchedNow++ },
+                    )
                     Tab.Chats -> ChatsScreen(
                         onOpen = { overlay = Overlay.Chat(it) },
                         autoOpenFirst = openFirstChat,
@@ -225,6 +272,7 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
                         me = me,
                         onEdit = { overlay = Overlay.EditProfile },
                         onSecurity = { overlay = Overlay.Security },
+                        onBlocked = { overlay = Overlay.Blocked },
                         // Leaving the demo loses nothing; a real sign-out asks first.
                         onSignOut = { if (vm.container.demo) vm.signOut() else confirmSignOut = true },
                         onDelete = vm::deleteAccount,
@@ -240,6 +288,7 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
         TabBar(
             selected = tab,
             onSelect = { tab = it },
+            newMessages = unread.isNotEmpty(),
             modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 10.dp),
         )
     }
@@ -248,7 +297,7 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
         AlertDialog(
             onDismissRequest = { confirmSignOut = false },
             title = { Text("Sign out?") },
-            text = { Text("Your chats stay on this phone if you sign in again with the same email.") },
+            text = { Text("Your chats stay on this phone if you sign in again with the same email. If someone else signs in here, they're removed.") },
             confirmButton = { TextButton({ confirmSignOut = false; vm.signOut() }) { Text("Sign out") } },
             dismissButton = { TextButton({ confirmSignOut = false }) { Text("Cancel") } },
         )
@@ -264,6 +313,7 @@ private val OverlaySaver = Saver<Overlay?, String>(
             is Overlay.Chat -> "chat:" + overlayJson.encodeToString(Match.serializer(), o.match)
             Overlay.EditProfile -> "edit"
             Overlay.Security -> "security"
+            Overlay.Blocked -> "blocked"
             null -> ""
         }
     },
@@ -272,6 +322,7 @@ private val OverlaySaver = Saver<Overlay?, String>(
             s.startsWith("chat:") -> runCatching { Overlay.Chat(overlayJson.decodeFromString(Match.serializer(), s.removePrefix("chat:"))) }.getOrNull()
             s == "edit" -> Overlay.EditProfile
             s == "security" -> Overlay.Security
+            s == "blocked" -> Overlay.Blocked
             else -> null
         }
     },
@@ -282,7 +333,7 @@ private val OverlaySaver = Saver<Overlay?, String>(
  * refracts more than it blurs, so text scrolling underneath stayed readable through it.
  */
 @Composable
-private fun TabBar(selected: Tab, onSelect: (Tab) -> Unit, modifier: Modifier = Modifier) {
+private fun TabBar(selected: Tab, onSelect: (Tab) -> Unit, newMessages: Boolean, modifier: Modifier = Modifier) {
     val palette = LocalPalette.current
     val itemWidth = 82.dp
     // The tabs have a fixed width: with very large text the labels stop growing before they're cut off.
@@ -303,27 +354,33 @@ private fun TabBar(selected: Tab, onSelect: (Tab) -> Unit, modifier: Modifier = 
     ) {
         BoxWithConstraints(Modifier.padding(5.dp).fillMaxHeight()) {
             Box(Modifier.offset(x = lensX).width(itemWidth).fillMaxHeight().background(palette.accentSoft, CircleShape))
-            Row {
+            Row(Modifier.selectableGroup()) {
                 Tab.entries.forEach { t ->
                     val active = t == selected
+                    val dot = t == Tab.Chats && newMessages
                     Column(
                         Modifier
                             .width(itemWidth)
                             .fillMaxHeight()
-                            .clickable(
+                            .selectable(
+                                selected = active,
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
                                 role = Role.Tab,
-                            ) { onSelect(t) },
+                            ) { onSelect(t) }
+                            .semantics { if (dot) contentDescription = "${t.label}, new messages" },
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
                     ) {
-                        Icon(
-                            t.icon,
-                            contentDescription = null,
-                            tint = if (active) palette.accent else palette.textMuted,
-                            modifier = Modifier.size(22.dp),
-                        )
+                        Box {
+                            Icon(
+                                t.icon,
+                                contentDescription = null,
+                                tint = if (active) palette.accent else palette.textMuted,
+                                modifier = Modifier.size(22.dp),
+                            )
+                            if (dot) Box(Modifier.align(Alignment.TopEnd).offset(x = 4.dp, y = (-2).dp).size(9.dp).background(palette.accent, CircleShape))
+                        }
                         CompositionLocalProvider(LocalDensity provides labelDensity) {
                             Text(
                                 t.label,

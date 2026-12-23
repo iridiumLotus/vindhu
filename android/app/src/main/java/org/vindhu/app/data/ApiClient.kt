@@ -117,6 +117,9 @@ class ApiClient(
     suspend fun unmatch(matchId: String) { raw("DELETE", "/v1/matches/$matchId") }
     suspend fun shareName(matchId: String) { raw("POST", "/v1/matches/$matchId/share-name") }
     suspend fun block(userId: String) { raw("POST", "/v1/blocks/$userId") }
+    suspend fun blocked(): List<Profile> = get<ProfilesResponse>("/v1/blocks").profiles
+    suspend fun unblock(userId: String) { raw("DELETE", "/v1/blocks/$userId") }
+    suspend fun setHidden(userId: String, hidden: Boolean) { raw(if (hidden) "POST" else "DELETE", "/v1/hides/$userId") }
     suspend fun report(userId: String, reason: ReportReason, details: String, evidence: List<Evidence>?) {
         raw("POST", "/v1/reports", json.encodeToString(ReportBody(userId, reason.wire, details, evidence)))
     }

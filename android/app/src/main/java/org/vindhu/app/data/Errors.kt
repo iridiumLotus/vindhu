@@ -43,6 +43,11 @@ fun Throwable.userMessage(fallback: String = "Something went wrong. Try again.")
     else -> fallback
 }
 
+/** Why an interest couldn't be sent: the daily limit isn't a connection problem. */
+fun Throwable.interestMessage(): String =
+    if (this is ApiException && status == 429) "You've sent a lot of interests today. You can send more tomorrow."
+    else userMessage("Couldn't send. Check your connection and try again.")
+
 /** True when the request never reached Vindhu (no connection, timeout) or the server is down. */
 val Throwable.isConnectionProblem: Boolean
     get() = this is IOException || (this is ApiException && status >= 500)

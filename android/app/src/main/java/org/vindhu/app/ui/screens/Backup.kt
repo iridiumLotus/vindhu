@@ -53,6 +53,8 @@ import org.vindhu.app.ui.glass.Panel
 import org.vindhu.app.ui.glass.ActionButton
 import org.vindhu.app.ui.glass.TextInput
 import org.vindhu.app.ui.theme.LocalPalette
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 
 /** Keeps the recovery key in Google Password Manager, which syncs it to the user's new phone. */
 object RecoveryKeyVault {
@@ -101,51 +103,62 @@ private fun copyKey(context: Context, key: String) {
 /** Dialogs get their own window, so they need FLAG_SECURE separately from the screen. */
 internal val SecureDialog = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn)
 
-/** Shown over every screen: offer to save a new recovery key, or ask for it on a new phone. */
+/**
+ * Shown over a chat: offer to save a new recovery key, or ask for it on a new phone. Not over the rest
+ * of the app, where chat may have been set up in the background and the question would come from nowhere.
+ */
 @Composable
-fun BackupPrompts(chat: ChatService) {
+fun BackupPrompts(chat: ChatService, restoreDismissed: Boolean, onRestoreDismissed: () -> Unit) {
     val keyToSave by chat.recoveryKeyToSave.collectAsState()
     val status by chat.backup.collectAsState()
-    var restoreDismissed by remember { mutableStateOf(false) }
 
-    keyToSave?.let { key -> SaveKeyDialog(chat, key, onDone = chat::recoveryKeySaveHandled) }
+    keyToSave?.let { key -> SaveKeyDialog(chat, key) }
     if (status == BackupStatus.NeedsKey && !restoreDismissed) {
-        RestoreDialog(chat, onDismiss = { restoreDismissed = true })
+        RestoreDialog(chat, onDismiss = onRestoreDismissed)
     }
 }
 
 @Composable
-private fun SaveKeyDialog(chat: ChatService, key: String, onDone: () -> Unit) {
+private fun SaveKeyDialog(chat: ChatService, key: String) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var note by remember { mutableStateOf<String?>(null) }
+    // Copying alone doesn't save it: the question stays until they say they've put it somewhere.
+    var copied by remember { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = {},
         properties = SecureDialog,
-        title = { Text("Your chats are backed up") },
+        title = { Text("Save your recovery key") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    "Vindhu keeps an encrypted backup of your chats so a new phone can read them. " +
-                        "Only your recovery key unlocks it. Save it to Google Password Manager and Vindhu will find it for you on a new phone.",
-                )
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Without this key you can't read your old chats on a new phone. We can't recover it for you.")
                 Text(key, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
                 note?.let { Text(it, style = MaterialTheme.typography.labelMedium) }
+                Text("You can find it any time in Me > Privacy & security.", style = MaterialTheme.typography.bodySmall)
             }
         },
         confirmButton = {
-            TextButton(onClick = {
-                scope.launch {
-                    if (RecoveryKeyVault.save(context, key, chat.myUserId())) {
-                        onDone()
-                    } else {
-                        note = "Couldn't save it to Google. Tap Copy key and keep it somewhere safe."
+            if (copied) {
+                TextButton(onClick = chat::recoveryKeySaveHandled) { Text("I've saved it") }
+            } else {
+                TextButton(onClick = {
+                    scope.launch {
+                        if (RecoveryKeyVault.save(context, key, chat.myUserId())) {
+                            chat.recoveryKeySaveHandled()
+                        } else {
+                            note = "Couldn't save it to Google. Tap Copy key and keep it somewhere safe."
+                        }
                     }
-                }
-            }) { Text("Save to Google Password Manager") }
+                }) { Text("Save to Google Password Manager") }
+            }
         },
         dismissButton = {
-            TextButton(onClick = { copyKey(context, key); onDone() }) { Text("Copy key") }
+            TextButton(onClick = {
+                copyKey(context, key)
+                copied = true
+                note = "Copied. Paste it somewhere safe within a minute, then it's cleared."
+            }) { Text(if (copied) "Copy again" else "Copy key") }
+            TextButton(onClick = chat::recoveryKeyLater) { Text("Later") }
         },
     )
 }
@@ -206,7 +219,7 @@ fun RestoreDialog(chat: ChatService, onDismiss: () -> Unit) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("This phone needs your recovery key to read your earlier chats and to show your matches it's still you.")
                 if (typing) {
-                    TextInput(typed, { typed = it }, "Recovery key", singleLine = false, minLines = 2,
+                    TextInput(typed, { typed = it }, "Recovery key", singleLine = false, minLines = 2, label = "Recovery key",
                         // Keyboards don't learn or suggest what's typed in a password field.
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
                     )
@@ -261,7 +274,7 @@ fun BackupSection(chat: ChatService) {
                     BackupStatus.On -> "On. Your chats are backed up, encrypted with a recovery key only you have, so a new phone can read them."
                     BackupStatus.SettingUp -> "Setting up…"
                     BackupStatus.NeedsKey -> "This phone needs your recovery key to read your earlier chats."
-                    BackupStatus.Off -> "Turns on the first time you open a chat."
+                    BackupStatus.Off -> "Turns on once you have a match."
                     is BackupStatus.Failed -> s.message
                 },
                 style = MaterialTheme.typography.bodyMedium,
@@ -276,7 +289,7 @@ fun BackupSection(chat: ChatService) {
                             val key = chat.recoveryKey()
                             if (key == null) note = "This phone doesn't have the key. Use the copy you saved."
                             else if (shown == null) shown = key
-                            else { copyKey(context, key); note = "Copied." }
+                            else { copyKey(context, key); note = "Copied. Paste it somewhere safe within a minute, then it's cleared." }
                         }
                     }, Modifier.fillMaxWidth())
                     ActionButton("Save to Google Password Manager", {

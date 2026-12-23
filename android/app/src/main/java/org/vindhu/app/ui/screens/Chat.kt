@@ -47,20 +47,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -82,7 +77,6 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontStyle
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
@@ -95,7 +89,6 @@ import org.vindhu.app.chat.UntrustedChatException
 import org.vindhu.app.chat.FreshSignInRequiredException
 import org.vindhu.app.data.ChatMessage
 import org.vindhu.app.data.Match
-import org.vindhu.app.data.ReportReason
 import org.vindhu.app.data.userMessage
 import org.vindhu.app.ui.LocalContainer
 import org.vindhu.app.ui.components.Avatar
@@ -109,9 +102,17 @@ import org.vindhu.app.ui.glass.GlassIconButton
 import org.vindhu.app.ui.glass.TextInput
 import org.vindhu.app.ui.glass.LocalHazeState
 import org.vindhu.app.ui.theme.LocalPalette
-
-/** Longest report description the API accepts. */
-private const val REPORT_DETAILS_MAX = 2000
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Date
+import java.util.Locale
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.clearAndSetSemantics
 
 @Composable
 fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, onSignInAgain: () -> Unit = {}) {
@@ -181,12 +182,17 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
     var confirmUnmatch by remember { mutableStateOf(false) }
     LaunchedEffect(autoVerify) { if (autoVerify) container.chat.startVerification(match) }
     // Kept through rotation.
-    var draft by rememberSaveable(match.id) { mutableStateOf("") }
+    var draft by rememberSaveable(match.id) { mutableStateOf(container.chat.drafts[match.id].orEmpty()) }
+    // And while the app runs, so leaving the chat doesn't lose it.
+    LaunchedEffect(draft) { if (draft.isBlank()) container.chat.drafts.remove(match.id) else container.chat.drafts[match.id] = draft }
+    LaunchedEffect(messages.lastOrNull { !it.isOwn }) {
+        messages.lastOrNull { !it.isOwn }?.let { container.chat.markSeen(match, it.timestamp) }
+    }
     var menu by remember { mutableStateOf(false) }
     var reporting by rememberSaveable { mutableStateOf(false) }
-    var reportBusy by remember { mutableStateOf(false) }
-    var reportError by remember { mutableStateOf<String?>(null) }
-    var reportThanks by remember { mutableStateOf(false) }
+    var reportThanks by remember { mutableStateOf<String?>(null) }
+    var reportBlocked by remember { mutableStateOf(false) }
+    var aboutCheck by remember { mutableStateOf(false) }
     // Hidden names: either person can share theirs; a hidden name shows once both have shared.
     var sharedByMe by remember(match.id) { mutableStateOf(match.nameSharedByMe) }
     // The match as the server sees it now: the other person can share their name while this chat is open.
@@ -236,7 +242,7 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
     val topPad = if (headerPx == 0) 84.dp else with(density) { headerPx.toDp() } + 20.dp
     val bottomPad = if (composerPx == 0) 110.dp else with(density) { composerPx.toDp() } + 8.dp
 
-    LaunchedEffect(messages.size, composerPx) { if (messages.isNotEmpty()) listState.animateScrollToItem(messages.lastIndex) }
+    LaunchedEffect(messages.size, composerPx) { if (messages.isNotEmpty()) listState.animateScrollToItem(messages.size) }
 
     Box(Modifier.fillMaxSize()) {
         AppBackground(Modifier.fillMaxSize().hazeSource(bubbleHaze).hazeSource(chromeHaze, zIndex = 0f))
@@ -252,9 +258,9 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
                     Column(Modifier.fillMaxWidth().padding(bottom = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         EncryptedBadge("Messages are end-to-end encrypted. Vindhu can't read them.")
                         // Encryption only keeps others out if this really is the match's phone.
-                        if (!verified && !ended) {
+                        if (!verified && !ended && theyHaveChat == true) {
                             Text(
-                                "To be sure it's really ${live.profile.displayName}'s phone, verify them from the menu and compare emojis.",
+                                "To be sure nobody is listening in, tap Check chat security in the ⋮ menu and compare emoji with ${live.profile.displayName}.",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = palette.textMuted,
                                 textAlign = TextAlign.Center,
@@ -274,12 +280,16 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
                 itemsIndexed(messages, key = { _, m -> m.id }) { i, m ->
                     // One note under each run of restored messages, not one per message.
                     val backupNote = m.fromBackup && messages.getOrNull(i + 1)?.fromBackup != true
-                    Bubble(m, backupNote, onOpenPhoto = { viewing = it }, onRetry = {
-                        scope.launch {
-                            runCatching { container.chat.retrySend(match, m.id) }
-                                .onFailure { error = it.userMessage("Couldn't send it. Check your connection and try again.") }
-                        }
-                    })
+                    val day = m.day()
+                    Column {
+                        if (messages.getOrNull(i - 1)?.day() != day) DayHeading(day)
+                        Bubble(m, live.profile.displayName, backupNote, onOpenPhoto = { viewing = it }, onRetry = {
+                            scope.launch {
+                                runCatching { container.chat.retrySend(match, m.id) }
+                                    .onFailure { error = it.userMessage("Couldn't send it. Check your connection and try again.") }
+                            }
+                        })
+                    }
                 }
                 if (preparingPhoto) {
                     item {
@@ -305,19 +315,24 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
                 glass = true,
             ) {
                 Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    GlassIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", onBack, size = 44.dp)
+                    GlassIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", onBack)
                     Spacer(Modifier.width(10.dp))
                     Avatar(match.profile.id, art = match.profile.art, hue = match.profile.artHue, size = 40.dp)
                     Spacer(Modifier.width(10.dp))
-                    Column(Modifier.weight(1f)) {
+                    Column(
+                        Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
+                            .clickable(role = Role.Button, onClickLabel = "What this means") { aboutCheck = true },
+                        verticalArrangement = Arrangement.Center,
+                    ) {
                         Text(live.profile.displayName, style = MaterialTheme.typography.titleMedium, color = palette.text)
                         VerifiedBadge(verified)
                     }
                     Box {
-                        GlassIconButton(Icons.Rounded.MoreVert, "Options", { menu = true }, size = 44.dp)
+                        GlassIconButton(Icons.Rounded.MoreVert, "Options", { menu = true })
                         DropdownMenu(menu, { menu = false }) {
-                            if (!verified && !ended) {
-                                DropdownMenuItem(text = { Text("Verify ${match.profile.displayName}") }, onClick = {
+                            // Their phone has nothing to compare before they've opened their chats.
+                            if (!verified && !ended && theyHaveChat != false) {
+                                DropdownMenuItem(text = { Text("Check chat security") }, onClick = {
                                     menu = false
                                     scope.launch { container.chat.startVerification(match) }
                                 })
@@ -333,7 +348,7 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
                                     }
                                 })
                             }
-                            DropdownMenuItem(text = { Text("Report") }, onClick = { menu = false; reportError = null; reporting = true })
+                            DropdownMenuItem(text = { Text("Report") }, onClick = { menu = false; reporting = true })
                             if (!ended) {
                                 DropdownMenuItem(text = { Text("Unmatch") }, onClick = { menu = false; confirmUnmatch = true })
                             }
@@ -393,10 +408,11 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
                         }
                     },
                     size = 54.dp,
+                    enabled = theyHaveChat != false && !keyHold,
                 )
                 Spacer(Modifier.width(8.dp))
                 // Grows to about six lines, then scrolls, so it never covers the header.
-                TextInput(draft, { draft = it }, "Message", Modifier.weight(1f), singleLine = false, maxLines = 6, glass = true)
+                TextInput(draft, { draft = it }, "Message", Modifier.weight(1f), singleLine = false, maxLines = 6, glass = true, label = "Message")
                 Spacer(Modifier.width(8.dp))
                 GlassIconButton(
                     Icons.AutoMirrored.Rounded.Send, "Send",
@@ -422,6 +438,7 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
                     size = 54.dp,
                     iconTint = palette.accent,
                     selected = draft.isNotBlank() && theyHaveChat == true && !keyHold,
+                    enabled = theyHaveChat != false && !keyHold,
                 )
             }
             }
@@ -497,11 +514,11 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
         )
     }
 
-    if (untrusted && !reporting && !reportThanks) {
+    if (untrusted && !reporting && reportThanks == null) {
         AlertDialog(
             onDismissRequest = onBack,
             text = { Text("Something is wrong with this chat, so Vindhu won't use it. Please report it.") },
-            confirmButton = { TextButton({ reportError = null; reporting = true }) { Text("Report") } },
+            confirmButton = { TextButton({ reporting = true }) { Text("Report") } },
             dismissButton = { TextButton(onBack) { Text("Back") } },
         )
     }
@@ -518,7 +535,7 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
         AlertDialog(
             onDismissRequest = { confirmUnmatch = false },
             title = { Text("Unmatch ${match.profile.displayName}?") },
-            text = { Text("This chat closes for both of you and can't be reopened. You can still see each other in Discover.") },
+            text = { Text("This chat closes for both of you and can't be reopened. You can still see each other in Discover. To stop that, block them instead.") },
             confirmButton = {
                 TextButton({
                     confirmUnmatch = false
@@ -534,21 +551,16 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
     }
 
     if (confirmBlock) {
-        AlertDialog(
-            onDismissRequest = { confirmBlock = false },
-            title = { Text("Block ${match.profile.displayName}?") },
-            text = { Text("The chat closes, and you won't see each other in Vindhu again. This can't be undone.") },
-            confirmButton = {
-                TextButton({
-                    confirmBlock = false
-                    scope.launch {
-                        runCatching { container.repository.block(match.profile.id) }
-                            .onSuccess { onBack() }
-                            .onFailure { error = it.userMessage("Couldn't block. Try again.") }
-                    }
-                }) { Text("Block", color = palette.danger) }
+        BlockConfirm(
+            match.profile.displayName,
+            onConfirm = {
+                scope.launch {
+                    runCatching { container.repository.block(match.profile.id) }
+                        .onSuccess { onBack() }
+                        .onFailure { error = it.userMessage("Couldn't block. Try again.") }
+                }
             },
-            dismissButton = { TextButton({ confirmBlock = false }) { Text("Cancel") } },
+            onDismiss = { confirmBlock = false },
         )
     }
 
@@ -573,32 +585,28 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
 
     if (reporting) {
         ReportDialog(
+            match.profile,
             // Only real, readable messages can be shared, and nothing is shared unless picked.
-            candidates = messages.filter { !it.pending && !it.failed && !it.undecryptable && !it.identityChanged }.takeLast(20),
-            theirName = match.profile.displayName,
-            busy = reportBusy,
-            error = reportError,
-            onDismiss = { if (!reportBusy) reporting = false },
-            onSubmit = { reason, details, picked ->
-                reportBusy = true
-                reportError = null
-                scope.launch {
-                    runCatching { container.repository.report(match.profile.id, reason, details, picked) }
-                        .onSuccess { reporting = false; reportThanks = true }
-                        .onFailure { reportError = it.userMessage("Couldn't send your report. Check your connection and try again.") }
-                    reportBusy = false
-                }
-            },
+            messages = messages.filter { !it.pending && !it.failed && !it.undecryptable && !it.identityChanged }.takeLast(20),
+            onDismiss = { reporting = false },
+        ) { blocked, message ->
+            reporting = false
+            reportBlocked = blocked
+            reportThanks = message
+        }
+    }
+
+    reportThanks?.let { message ->
+        // Blocking closed the chat, and one that can't be trusted has nothing to go back to.
+        fun close() { if (untrusted || reportBlocked) onBack() else reportThanks = null }
+        AlertDialog(
+            onDismissRequest = ::close,
+            text = { Text(message) },
+            confirmButton = { TextButton(::close) { Text("OK") } },
         )
     }
 
-    if (reportThanks) {
-        AlertDialog(
-            onDismissRequest = { if (untrusted) onBack() else reportThanks = false },
-            text = { Text("Thanks. We'll review this report.") },
-            confirmButton = { TextButton({ if (untrusted) onBack() else reportThanks = false }) { Text("OK") } },
-        )
-    }
+    if (aboutCheck) VerifyInfoDialog { aboutCheck = false }
 }
 
 /** The line under "end-to-end encrypted" about hidden names, or null when nobody hides theirs. */
@@ -639,12 +647,46 @@ private fun IdentityChangedBanner(name: String, onTrust: () -> Unit) {
     }
 }
 
+private fun ChatMessage.day(): LocalDate = Instant.ofEpochMilli(timestamp).atZone(ZoneId.systemDefault()).toLocalDate()
+
+/** "Today", "Yesterday", "Monday 21 December", with the year when it isn't this one. */
+internal fun dayLabel(day: LocalDate, today: LocalDate = LocalDate.now()): String = when {
+    day == today -> "Today"
+    day == today.minusDays(1) -> "Yesterday"
+    else -> day.format(DateTimeFormatter.ofPattern(if (day.year == today.year) "EEEE d MMMM" else "EEEE d MMMM yyyy", Locale.ENGLISH))
+}
+
 @Composable
-private fun Bubble(m: ChatMessage, backupNote: Boolean, onOpenPhoto: (ChatPhoto) -> Unit, onRetry: () -> Unit) {
-    if (!m.unconfirmedSender && !backupNote) return BubbleBody(m, onOpenPhoto, onRetry)
+private fun DayHeading(day: LocalDate) {
+    Text(
+        dayLabel(day),
+        style = MaterialTheme.typography.labelMedium,
+        color = LocalPalette.current.textMuted,
+        textAlign = TextAlign.Center,
+        modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp).semantics { heading() },
+    )
+}
+
+@Composable
+private fun Bubble(m: ChatMessage, theirName: String, backupNote: Boolean, onOpenPhoto: (ChatPhoto) -> Unit, onRetry: () -> Unit) {
+    val context = LocalContext.current
+    // 12 or 24 hours, as set on the phone.
+    val time = remember(m.timestamp) { android.text.format.DateFormat.getTimeFormat(context).format(Date(m.timestamp)) }
+    // Screen readers hear who wrote it, the message and when, in one go.
+    val spoken = listOfNotNull(
+        "${if (m.isOwn) "You" else theirName}: ${if (m.undecryptable) "waiting for this message's key" else m.body}",
+        sendStatus(m),
+        time,
+    ).joinToString(". ")
     Column(Modifier.fillMaxWidth(), horizontalAlignment = if (m.isOwn) Alignment.End else Alignment.Start) {
-        BubbleBody(m, onOpenPhoto, onRetry)
+        Box(Modifier.semantics(mergeDescendants = true) { contentDescription = spoken }) { BubbleBody(m, onOpenPhoto, onRetry) }
         Text(
+            time,
+            style = MaterialTheme.typography.labelSmall,
+            color = LocalPalette.current.textMuted,
+            modifier = Modifier.padding(start = 6.dp, end = 6.dp, top = 2.dp).clearAndSetSemantics {},
+        )
+        if (m.unconfirmedSender || backupNote) Text(
             if (m.unconfirmedSender && m.isOwn) "⚠ Couldn't confirm this came from your phone. If you didn't write it, tell them."
             else if (m.unconfirmedSender) "⚠ Couldn't confirm this came from their phone. Check with them before you trust it."
             else "Restored from your chat backup, so the sender can't be confirmed.",
@@ -833,87 +875,6 @@ private fun PhotoViewer(photo: ChatPhoto, onClose: () -> Unit) {
         GlassIconButton(
             Icons.Rounded.Close, "Close", onClose,
             Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(12.dp),
-            size = 44.dp,
         )
     }
-}
-
-@Composable
-private fun ReportDialog(
-    candidates: List<ChatMessage>,
-    theirName: String,
-    busy: Boolean,
-    error: String?,
-    onDismiss: () -> Unit,
-    onSubmit: (ReportReason, String, List<ChatMessage>) -> Unit,
-) {
-    val muted = MaterialTheme.colorScheme.onSurfaceVariant
-    var reason by rememberSaveable { mutableStateOf(ReportReason.Harassment) }
-    var details by rememberSaveable { mutableStateOf("") }
-    // Evidence is opt-in: nothing is ticked until the user picks it.
-    var picked by remember { mutableStateOf(setOf<String>()) }
-    val detailsRequired = reason == ReportReason.Other
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        // It lists decrypted messages: no screenshots, like the chat itself.
-        properties = SecureDialog,
-        title = { Text("Report") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                ReportReason.entries.forEach { r ->
-                    Row(Modifier.fillMaxWidth().clickable { reason = r }, verticalAlignment = Alignment.CenterVertically) {
-                        RadioButton(r == reason, { reason = r })
-                        Text(r.label)
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = details,
-                    onValueChange = { details = it.take(REPORT_DETAILS_MAX) },
-                    label = { Text(if (detailsRequired) "What happened" else "Details (optional)") },
-                    minLines = 2,
-                    maxLines = 6,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Spacer(Modifier.height(12.dp))
-                Text("Share messages (optional)", style = MaterialTheme.typography.titleSmall)
-                Text(
-                    "Chats are encrypted, so moderators only see the messages you tick here.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = muted,
-                )
-                if (candidates.isEmpty()) {
-                    Text("No messages to share.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
-                }
-                candidates.asReversed().forEach { m ->
-                    val on = m.id in picked
-                    fun toggle() { picked = if (on) picked - m.id else picked + m.id }
-                    Row(Modifier.fillMaxWidth().clickable { toggle() }, verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(on, { toggle() })
-                        Column(Modifier.weight(1f)) {
-                            Text(if (m.isOwn) "You" else theirName, style = MaterialTheme.typography.labelMedium, color = muted)
-                            // A photo itself is never shared with moderators, only the fact that one was sent.
-                            Text(
-                                if (m.photo != null) "📷 Photo" else m.body,
-                                style = MaterialTheme.typography.bodyMedium, maxLines = 3, overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
-                if (error != null) {
-                    Spacer(Modifier.height(10.dp))
-                    Text(error, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(
-                { onSubmit(reason, details.trim(), candidates.filter { it.id in picked }) },
-                enabled = !busy && (!detailsRequired || details.isNotBlank()),
-            ) {
-                Text(if (busy) "Sending…" else "Send report")
-            }
-        },
-        dismissButton = { TextButton(onDismiss, enabled = !busy) { Text("Cancel") } },
-    )
 }

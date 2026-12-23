@@ -41,12 +41,24 @@ import org.vindhu.app.ui.components.rememberLoader
 import org.vindhu.app.ui.components.ScreenHeader
 import org.vindhu.app.ui.glass.Panel
 import org.vindhu.app.ui.theme.LocalPalette
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.foundation.layout.Box
 
 @Composable
 fun ChatsScreen(onOpen: (Match) -> Unit, autoOpenFirst: Boolean, onAutoOpened: () -> Unit) {
     val repo = LocalContainer.current.repository
     val palette = LocalPalette.current
     val matches = rememberLoader { repo.matches() }
+
+    val waiting by LocalContainer.current.chat.waiting.collectAsState()
+    val unread by LocalContainer.current.chat.unread.collectAsState()
+    // A new message can be the first in a chat that had none: load the list again.
+    val shownWith = remember { unread }
+    LaunchedEffect(unread) { if (unread != shownWith) matches.retry() }
 
     LaunchedEffect(matches.state) {
         val loaded = matches.state as? Loadable.Loaded ?: return@LaunchedEffect
@@ -81,11 +93,22 @@ fun ChatsScreen(onOpen: (Match) -> Unit, autoOpenFirst: Boolean, onAutoOpened: (
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(m.profile.displayName, style = MaterialTheme.typography.titleMedium, color = palette.text)
+                                val isNew = m.id in unread
                                 Text(
-                                    if (m.roomId == null) "New match · say salaam" else listOf("${m.profile.age}", m.profile.island).filter { it.isNotBlank() }.joinToString(" · "),
+                                    when {
+                                        m.id in waiting -> "Waiting for ${m.profile.displayName} to open their chats"
+                                        isNew -> "New message"
+                                        m.roomId == null -> "New match · say salaam"
+                                        else -> listOf("${m.profile.age}", m.profile.island).filter { it.isNotBlank() }.joinToString(" · ")
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = palette.textMuted,
+                                    fontWeight = if (isNew) FontWeight.SemiBold else null,
+                                    color = if (isNew) palette.accent else palette.textMuted,
                                 )
+                            }
+                            if (m.id in unread) {
+                                Box(Modifier.size(10.dp).background(palette.accent, CircleShape))
+                                Spacer(Modifier.width(8.dp))
                             }
                             Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = palette.textMuted)
                         }

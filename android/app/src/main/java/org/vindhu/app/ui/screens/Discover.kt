@@ -87,7 +87,6 @@ import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.launch
 import org.vindhu.app.data.DiscoverFilter
 import org.vindhu.app.data.Profile
-import org.vindhu.app.data.ReportReason
 import org.vindhu.app.data.maritalLabel
 import org.vindhu.app.ui.Atolls
 import org.vindhu.app.ui.islandAddress
@@ -104,48 +103,89 @@ import org.vindhu.app.ui.glass.ActionButton
 import org.vindhu.app.ui.glass.GlassIconButton
 import org.vindhu.app.ui.glass.LocalHazeState
 import org.vindhu.app.ui.theme.LocalPalette
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.Stable
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import org.vindhu.app.data.NO_MAX_AGE
+import org.vindhu.app.data.interestMessage
+import org.vindhu.app.ui.components.NoticeHost
+import org.vindhu.app.ui.components.notice
+
+/** The people loaded in Discover and the card you were on, kept while you look at the other tabs or a chat. */
+@Stable
+class DiscoverMemory {
+    /** Changes locally as people are sent interests, hidden, blocked or starred. */
+    val profiles = mutableStateListOf<Profile>()
+    /** Where the next page starts; null once everything is loaded. */
+    var nextCursor by mutableStateOf<String?>(null)
+    var page by mutableIntStateOf(0)
+    private var loadedFor: DiscoverFilter? = null
+    private var loadedAt = 0L
+
+    fun loaded(filter: DiscoverFilter, people: List<Profile>, cursor: String?) {
+        profiles.clear()
+        profiles.addAll(people)
+        nextCursor = cursor
+        page = 0
+        loadedFor = filter
+        loadedAt = System.currentTimeMillis()
+    }
+
+    /** Still good to show; after a while (or with nobody left) it's loaded again when Discover opens. */
+    fun has(filter: DiscoverFilter) =
+        loadedFor == filter && profiles.isNotEmpty() && System.currentTimeMillis() - loadedAt < 15 * 60_000L
+
+    /** Someone who no longer belongs in Discover (accepted, declined or blocked elsewhere). */
+    fun remove(id: String) { profiles.removeAll { it.id == id } }
+
+    /** Loads again the next time Discover opens. */
+    fun reset() { loadedFor = null }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun DiscoverScreen(myGender: String, openFirst: Boolean = false) {
+fun DiscoverScreen(memory: DiscoverMemory, myGender: String, openFirst: Boolean = false, onMatch: () -> Unit = {}) {
     val repo = LocalContainer.current.repository
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
     val prefs = LocalContext.current.let { remember { it.getSharedPreferences("discover", Context.MODE_PRIVATE) } }
     // Kept across tab switches and restarts.
     var filter by remember { mutableStateOf(loadFilter(prefs)) }
-    val loader = rememberLoader(filter) { repo.discover(filter) }
-    // The loaded list, which then changes locally as people are sent interests, blocked, starred.
-    val profiles = remember { mutableStateListOf<Profile>() }
-    // Where the next page starts; null once everything is loaded.
-    var nextCursor by remember { mutableStateOf<String?>(null) }
+    val profiles = memory.profiles
+    // Null when the people already loaded are shown again.
+    val loader = rememberLoader(filter) { if (memory.has(filter)) null else repo.discover(filter) }
     var loadingMore by remember { mutableStateOf(false) }
     var showFilter by remember { mutableStateOf(false) }
     var openId by remember { mutableStateOf<String?>(null) }
+    var reporting by remember { mutableStateOf<Profile?>(null) }
 
     LaunchedEffect(loader.value) {
-        loader.value?.let { profiles.clear(); profiles.addAll(it.profiles); nextCursor = it.nextCursor }
+        loader.value?.let { memory.loaded(filter, it.profiles, it.nextCursor) }
         if (openFirst && openId == null) openId = profiles.firstOrNull()?.id
     }
 
     fun loadMore() {
-        val cursor = nextCursor ?: return
+        val cursor = memory.nextCursor ?: return
         if (loadingMore) return
         loadingMore = true
         val f = filter
         scope.launch {
             runCatching { repo.discover(f, cursor) }.onSuccess { page ->
                 // A filter change or refresh started over meanwhile.
-                if (nextCursor != cursor || filter != f) return@onSuccess
+                if (memory.nextCursor != cursor || filter != f) return@onSuccess
                 profiles.addAll(page.profiles.filter { p -> profiles.none { it.id == p.id } })
-                nextCursor = page.nextCursor
+                memory.nextCursor = page.nextCursor
             }
             loadingMore = false
         }
     }
 
     fun remove(p: Profile) {
-        profiles.removeAll { it.id == p.id }
+        memory.remove(p.id)
         if (openId == p.id) openId = null
     }
     fun interest(p: Profile) {
@@ -153,57 +193,70 @@ fun DiscoverScreen(myGender: String, openFirst: Boolean = false) {
             runCatching { repo.sendInterest(p.id) }
                 .onSuccess {
                     remove(p)
-                    snackbar.showSnackbar(
+                    if (it.status == "matched") onMatch()
+                    snackbar.notice(
                         if (it.status == "matched") "It's a match. Say salaam in Chats" else "Interest sent. If they feel the same, it's a match",
                     )
                 }
-                .onFailure { snackbar.showSnackbar("Couldn't send. Check your connection and try again.") }
+                .onFailure { snackbar.notice(it.interestMessage()) }
         }
     }
     fun favorite(p: Profile, fav: Boolean) {
         scope.launch {
-            runCatching { repo.setFavorite(p.id, fav) }.onSuccess {
-                val i = profiles.indexOfFirst { it.id == p.id }
-                if (i >= 0) profiles[i] = profiles[i].copy(favorite = fav)
-            }
+            runCatching { repo.setFavorite(p.id, fav) }
+                .onSuccess {
+                    val i = profiles.indexOfFirst { it.id == p.id }
+                    if (i >= 0) profiles[i] = profiles[i].copy(favorite = fav)
+                }
+                .onFailure { snackbar.notice(it.userMessage("Couldn't save that. Check your connection and try again.")) }
+        }
+    }
+    fun hide(p: Profile) {
+        scope.launch {
+            runCatching { repo.setHidden(p.id, true) }
+                .onSuccess {
+                    val at = profiles.indexOfFirst { it.id == p.id }
+                    remove(p)
+                    if (!snackbar.notice("You won't see ${p.displayName} for a while.", "Undo")) return@onSuccess
+                    runCatching { repo.setHidden(p.id, false) }
+                        .onSuccess { if (at >= 0 && profiles.none { it.id == p.id }) profiles.add(at.coerceAtMost(profiles.size), p) }
+                        .onFailure { snackbar.notice(it.userMessage("Couldn't save that. Check your connection and try again.")) }
+                }
+                .onFailure { snackbar.notice(it.userMessage("Couldn't save that. Check your connection and try again.")) }
         }
     }
     fun block(p: Profile) {
         scope.launch {
             runCatching { repo.block(p.id) }
                 .onSuccess { remove(p) }
-                .onFailure { snackbar.showSnackbar(it.userMessage("Couldn't block. Try again.")) }
-        }
-    }
-    fun report(p: Profile, reason: ReportReason) {
-        scope.launch {
-            runCatching { repo.report(p.id, reason, "", emptyList()) }
-                .onSuccess { snackbar.showSnackbar("Thanks. Our team will review this profile.") }
-                .onFailure { snackbar.showSnackbar(it.userMessage("Couldn't send your report. Try again.")) }
+                .onFailure { snackbar.notice(it.userMessage("Couldn't block. Try again.")) }
         }
     }
 
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
-            ScreenHeader("Discover", if (profiles.isEmpty()) null else "${profiles.size} ${if (profiles.size == 1) "person" else "people"} ${if (profiles.size == 1) "matches" else "match"} your filters") {
+            val state = loader.state
+            // Only a real total: with more to load, the number here would just be the first page.
+            val count = profiles.size.takeIf { it > 0 && memory.nextCursor == null && state is Loadable.Loaded }
+            ScreenHeader("Discover", count?.let { if (it == 1) "1 person matches your filters" else "$it people match your filters" }) {
                 GlassIconButton(Icons.Rounded.Tune, "Filters", { showFilter = true })
             }
-            val state = loader.state
             when {
-                state is Loadable.Loading -> Loading()
+                state is Loadable.Loading && !memory.has(filter) -> Loading()
                 state is Loadable.Failed -> ErrorRetry(state.message, onRetry = loader::retry)
-                profiles.isEmpty() && nextCursor == null ->
+                profiles.isEmpty() && memory.nextCursor == null ->
                     CenteredMessage("That's everyone for now", "Try widening your filters, or check back later.")
                 else -> {
-                    val pager = rememberPagerState { profiles.size }
+                    val pager = rememberPagerState(memory.page) { profiles.size }
+                    LaunchedEffect(pager.currentPage) { memory.page = pager.currentPage }
                     // On the last card (or none left here), fetch the next page.
-                    LaunchedEffect(pager.currentPage, profiles.size, nextCursor) {
+                    LaunchedEffect(pager.currentPage, profiles.size, memory.nextCursor) {
                         if (pager.currentPage >= profiles.lastIndex) loadMore()
                     }
                     VerticalPager(
                         state = pager,
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 100.dp),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 100.dp),
                         // Wide enough that the next card starts below the screen instead of under the tab bar.
                         pageSpacing = 120.dp,
                         key = { profiles[it].id },
@@ -213,8 +266,9 @@ fun DiscoverScreen(myGender: String, openFirst: Boolean = false) {
                             profile = p,
                             onInterest = { interest(p) },
                             onFavorite = { favorite(p, it) },
+                            onHide = { hide(p) },
                             onBlock = { block(p) },
-                            onReport = { report(p, it) },
+                            onReport = { reporting = p },
                             onOpen = { openId = p.id },
                             modifier = Modifier.fillMaxSize(),
                         )
@@ -222,7 +276,7 @@ fun DiscoverScreen(myGender: String, openFirst: Boolean = false) {
                 }
             }
         }
-        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp))
+        if (openId == null) NoticeHost(snackbar, Modifier.align(Alignment.TopCenter))
     }
 
     profiles.firstOrNull { it.id == openId }?.let { p ->
@@ -231,9 +285,19 @@ fun DiscoverScreen(myGender: String, openFirst: Boolean = false) {
             onDismiss = { openId = null },
             onInterest = { interest(p) },
             onFavorite = { favorite(p, it) },
-            onReport = { report(p, it) },
+            onHide = { hide(p) },
+            onReport = { reporting = p },
             onBlock = { block(p) },
+            notices = snackbar,
         )
+    }
+
+    reporting?.let { p ->
+        ReportDialog(p, onDismiss = { reporting = null }) { blocked, message ->
+            reporting = null
+            if (blocked) remove(p)
+            scope.launch { snackbar.notice(message) }
+        }
     }
 
     if (showFilter) {
@@ -254,7 +318,8 @@ fun DiscoverScreen(myGender: String, openFirst: Boolean = false) {
 
 private fun loadFilter(prefs: SharedPreferences) = DiscoverFilter(
     prefs.getInt("minAge", DiscoverFilter().minAge),
-    prefs.getInt("maxAge", DiscoverFilter().maxAge),
+    // The top of the slider means no upper limit. 60 was the limit nobody had chosen before that.
+    prefs.getInt("maxAge", NO_MAX_AGE).let { if (it >= MAX_AGE.toInt() || it == 60 && !prefs.contains("noMaxAge")) NO_MAX_AGE else it },
     prefs.getString("atoll", null),
     // Only answers still offered, so a hidden one can't keep filtering.
     prefs.getStringSet("maritalStatus", null).orEmpty().filter { v -> MaritalOptions.any { it.first == v } }.toSet(),
@@ -262,7 +327,7 @@ private fun loadFilter(prefs: SharedPreferences) = DiscoverFilter(
 )
 
 private fun saveFilter(prefs: SharedPreferences, f: DiscoverFilter) {
-    prefs.edit().putInt("minAge", f.minAge).putInt("maxAge", f.maxAge).putString("atoll", f.atoll)
+    prefs.edit().putBoolean("noMaxAge", true).putInt("minAge", f.minAge).putInt("maxAge", f.maxAge).putString("atoll", f.atoll)
         .putStringSet("maritalStatus", f.maritalStatus).putStringSet("lookingFor", f.lookingFor).apply()
 }
 
@@ -281,7 +346,8 @@ private fun FilterChoices(title: String, options: List<Pair<String, String>>, se
             if (selected.isEmpty()) Text("Any", style = MaterialTheme.typography.titleMedium, color = palette.accent)
         }
         Spacer(Modifier.height(8.dp))
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        // No extra space between rows: each chip's touch area is already taller than the chip.
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             options.forEach { (value, label) ->
                 InterestChip(label, value in selected) { onChange(if (value in selected) selected - value else selected + value) }
             }
@@ -294,7 +360,7 @@ private fun FilterChoices(title: String, options: List<Pair<String, String>>, se
 private fun FilterSheet(current: DiscoverFilter, seekingOptions: List<Pair<String, String>>, onApply: (DiscoverFilter) -> Unit) {
     val palette = LocalPalette.current
     val ages = remember {
-        RangeSliderState(current.minAge.toFloat(), current.maxAge.toFloat(), (MAX_AGE - MIN_AGE).toInt() - 1, MIN_AGE..MAX_AGE)
+        RangeSliderState(current.minAge.toFloat(), current.maxAge.toFloat().coerceAtMost(MAX_AGE), (MAX_AGE - MIN_AGE).toInt() - 1, MIN_AGE..MAX_AGE)
     }
     var atoll by remember { mutableStateOf(current.atoll) }
     var marital by remember { mutableStateOf(current.maritalStatus) }
@@ -345,6 +411,8 @@ private fun FilterSheet(current: DiscoverFilter, seekingOptions: List<Pair<Strin
             )
         }
         Spacer(Modifier.height(16.dp))
+        Text("Atoll", style = MaterialTheme.typography.titleMedium, color = palette.text, modifier = side)
+        Spacer(Modifier.height(8.dp))
         Box(side) {
             ActionButton(atoll ?: "Any atoll", { open = true }, Modifier.fillMaxWidth())
             DropdownMenu(open, { open = false }) {
@@ -358,7 +426,8 @@ private fun FilterSheet(current: DiscoverFilter, seekingOptions: List<Pair<Strin
         FilterChoices("Looking for", seekingOptions, seeking, side) { seeking = it }
         Spacer(Modifier.height(20.dp))
         ActionButton("Show people", {
-            onApply(DiscoverFilter(ages.startValue.roundToInt(), ages.endValue.roundToInt(), atoll, marital, seeking))
+            val top = ages.endValue.roundToInt()
+            onApply(DiscoverFilter(ages.startValue.roundToInt(), if (top >= MAX_AGE.toInt()) NO_MAX_AGE else top, atoll, marital, seeking))
         }, side.fillMaxWidth(), prominent = true)
     }
 }
@@ -389,8 +458,9 @@ fun ProfileCard(
     onInterest: (() -> Unit)?,
     onFavorite: ((Boolean) -> Unit)?,
     modifier: Modifier = Modifier,
+    onHide: (() -> Unit)? = null,
     onBlock: (() -> Unit)? = null,
-    onReport: ((ReportReason) -> Unit)? = null,
+    onReport: (() -> Unit)? = null,
     /** Opens the full profile; tapping anywhere on the card that isn't a button. */
     onOpen: (() -> Unit)? = null,
 ) {
@@ -407,33 +477,34 @@ fun ProfileCard(
         // The art is the haze source for the small glass buttons on the card.
         Box(Modifier.fillMaxSize().hazeSource(cardHaze)) {
             ProfileArt(profile.id, profile.art, profile.artHue, Modifier.fillMaxSize())
-            Box(
-                Modifier.fillMaxSize().background(
-                    Brush.verticalGradient(
-                        0f to Color.Transparent,
-                        0.3f to Color.Transparent,
-                        0.5f to Color.Black.copy(alpha = 0.6f),
-                        1f to Color.Black.copy(alpha = 0.85f),
-                    ),
-                ),
-            )
         }
         CompositionLocalProvider(LocalHazeState provides cardHaze, LocalPalette provides DarkPalette) {
             Column(Modifier.fillMaxSize()) {
                 if (onBlock != null && onReport != null) {
                     var menu by remember { mutableStateOf(false) }
                     Box(Modifier.align(Alignment.End).padding(12.dp)) {
-                        GlassIconButton(Icons.Rounded.MoreHoriz, "More", { menu = true }, size = 40.dp)
+                        GlassIconButton(Icons.Rounded.MoreHoriz, "More", { menu = true }, onArt = true)
                         DropdownMenu(menu, { menu = false }) {
-                            ReportReason.onProfile.forEach { r ->
-                                DropdownMenuItem(text = { Text("Report: ${r.label}") }, onClick = { menu = false; onReport(r) })
-                            }
+                            if (onHide != null) DropdownMenuItem(text = { Text("Not for me") }, onClick = { menu = false; onHide() })
+                            DropdownMenuItem(text = { Text("Report") }, onClick = { menu = false; onReport() })
                             DropdownMenuItem(text = { Text("Block", color = palette.danger) }, onClick = { menu = false; confirmBlock = true })
                         }
                     }
                 }
                 Spacer(Modifier.weight(1f))
-                Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                // The dark area starts above the words and grows with them, so large text never sits on bright art.
+                Column(
+                    Modifier.fillMaxWidth().drawBehind {
+                        val fade = CardFade.toPx().coerceAtMost(size.height)
+                        val dark = Color.Black.copy(alpha = 0.6f)
+                        drawRect(Brush.verticalGradient(listOf(Color.Transparent, dark), 0f, fade), size = Size(size.width, fade))
+                        drawRect(
+                            Brush.verticalGradient(listOf(dark, Color.Black.copy(alpha = 0.85f)), fade, size.height),
+                            topLeft = Offset(0f, fade), size = Size(size.width, size.height - fade),
+                        )
+                    }.padding(start = 20.dp, end = 20.dp, top = CardFade, bottom = 20.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
                     Row(verticalAlignment = Alignment.Bottom) {
                         Text(
                             profile.displayName,
@@ -492,6 +563,7 @@ fun ProfileCard(
                                     size = 48.dp,
                                     iconTint = if (fav) palette.accent else null,
                                     selected = fav,
+                                    onArt = true,
                                 )
                             }
                         }
@@ -501,6 +573,9 @@ fun ProfileCard(
         }
     }
 }
+
+/** How far above the words the card's dark area starts to show. */
+private val CardFade = 88.dp
 
 /** A person's quick facts as quiet icon-and-text items that wrap. */
 @OptIn(ExperimentalLayoutApi::class)
