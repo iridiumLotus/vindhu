@@ -107,6 +107,7 @@ import java.util.concurrent.ConcurrentHashMap
 import org.matrix.rustcomponents.sdk.LatestEventValue
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
+import kotlinx.coroutines.CompletableDeferred
 
 /** One chat per match. Messages are end-to-end encrypted by the Matrix SDK on this device. */
 interface ChatService {
@@ -763,18 +764,36 @@ class MatrixChatService(
         }
         checkUnread(watched, match)
         // A chat joined just now starts with my own joining, after what they already wrote: look further back.
-        if (noNewestMessage(watched)) {
-            watched.timeline().use { it.paginateBackwards(20u) }
-            repeat(3) {
-                checkUnread(watched, match)
-                if (!noNewestMessage(watched)) return
-                delay(1000)
+        val newest = watched.latestEvent()
+        if (newest !is LatestEventValue.Remote && newest !is LatestEventValue.Local) {
+            scope.launch {
+                val sent = runCatching { theirNewestMessage(watched, match) }.getOrNull()
+                if (sent != null && client === c) noteTheirMessage(match, sent)
             }
         }
     }
 
-    private suspend fun noNewestMessage(room: Room): Boolean =
-        room.latestEvent().let { it !is LatestEventValue.Remote && it !is LatestEventValue.Local }
+    /** When their newest message in the chat's recent history was sent; null if there is none. */
+    private suspend fun theirNewestMessage(room: Room, match: Match): Long? {
+        val allowed = setOf(room.ownUserId(), match.matrixUserId)
+        val found = CompletableDeferred<Long>()
+        val items = mutableListOf<TimelineItem>()
+        val timeline = room.timeline()
+        val handle = timeline.addListener(object : TimelineListener {
+            override fun onUpdate(diff: List<TimelineDiff>) {
+                synchronized(items) {
+                    diff.forEach { items.apply(it) }
+                    items.mapNotNull { it.toMessage(allowed) }.lastOrNull { !it.isOwn }?.let { found.complete(it.timestamp) }
+                }
+            }
+        })
+        return try {
+            timeline.paginateBackwards(20u)
+            withTimeoutOrNull(5000) { found.await() }
+        } finally {
+            handle.cancel()
+        }
+    }
 
     private suspend fun checkUnread(room: Room, match: Match) {
         val latest = runCatching { room.latestEvent() }.getOrNull() ?: return
@@ -790,11 +809,16 @@ class MatrixChatService(
             is MsgLikeKind.UnableToDecrypt -> Unit
             else -> return
         }
+        noteTheirMessage(match, latest.timestamp.toLong())
+    }
+
+    /** Their newest message, sent at [timestamp]: new unless it has been seen. */
+    private suspend fun noteTheirMessage(match: Match, timestamp: Long) {
         // They wrote, so they have chat, whatever the last check said.
         theyHaveChat(match, true)
         seenLock.withLock {
             val times = seenTimes()
-            val isNew = latest.timestamp.toLong() > maxOf(times[match.id] ?: 0L, times[ALL_CHATS] ?: 0L)
+            val isNew = timestamp > maxOf(times[match.id] ?: 0L, times[ALL_CHATS] ?: 0L)
             unreadIds.update { if (isNew) it + match.id else it - match.id }
         }
     }

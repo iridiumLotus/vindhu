@@ -758,21 +758,36 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         guard kept else { return handle.cancel() }
         await checkUnread(chat, match: match)
         // A chat joined just now starts with my own joining, after what they already wrote: look further back.
-        if await noNewestMessage(chat) {
-            _ = try await chat.timeline().paginateBackwards(numEvents: 20)
-            for _ in 0..<3 {
-                await checkUnread(chat, match: match)
-                guard await noNewestMessage(chat) else { return }
-                try await Task.sleep(for: .seconds(1))
+        switch await chat.latestEvent() {
+        case .remote, .local:
+            return
+        default:
+            Task { [weak self] in
+                guard let self, let sent = try? await self.theirNewestMessage(chat, match: match) else { return }
+                self.updateActivity {
+                    if self.client === c { self.noteTheirMessage(match, sent: sent) }
+                }
             }
         }
     }
 
-    private func noNewestMessage(_ room: Room) async -> Bool {
-        switch await room.latestEvent() {
-        case .remote, .local: false
-        default: true
+    /// When their newest message in the chat's recent history was sent (in milliseconds); nil if there is none.
+    private func theirNewestMessage(_ room: Room, match: Match) async throws -> Double? {
+        let (updates, feed) = AsyncStream.makeStream(of: [ChatMessage].self)
+        let timeline = try await room.timeline()
+        let handle = await timeline.addListener(listener: TimelineCollector(allowedSenders: [room.ownUserId(), match.matrixUserId]) { feed.yield($0) })
+        defer { handle.cancel() }
+        _ = try await timeline.paginateBackwards(numEvents: 20)
+        // What was loaded arrives in a moment, or there is nothing from them.
+        let timeout = Task {
+            try? await Task.sleep(for: .seconds(5))
+            feed.finish()
         }
+        defer { timeout.cancel() }
+        for await messages in updates {
+            if let last = messages.last(where: { !$0.isOwn }) { return last.timestamp.timeIntervalSince1970 * 1000 }
+        }
+        return nil
     }
 
     private func checkUnread(_ room: Room, match: Match) async {
@@ -791,18 +806,21 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
             default:
                 return
             }
-            updateActivity {
-                // They wrote, so they have chat, whatever the last check said.
-                theyHaveChat(match, true)
-                let times = seenTimes()
-                if Double(timestamp) > max(times[match.id] ?? 0, times[Self.allChats] ?? 0) {
-                    unreadIds.insert(match.id)
-                } else {
-                    unreadIds.remove(match.id)
-                }
-            }
+            updateActivity { noteTheirMessage(match, sent: Double(timestamp)) }
         default:
             return
+        }
+    }
+
+    /// Their newest message: new unless it has been seen. Call inside `updateActivity`.
+    private func noteTheirMessage(_ match: Match, sent: Double) {
+        // They wrote, so they have chat, whatever the last check said.
+        theyHaveChat(match, true)
+        let times = seenTimes()
+        if sent > max(times[match.id] ?? 0, times[Self.allChats] ?? 0) {
+            unreadIds.insert(match.id)
+        } else {
+            unreadIds.remove(match.id)
         }
     }
 
