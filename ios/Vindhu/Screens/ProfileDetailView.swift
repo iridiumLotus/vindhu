@@ -82,7 +82,7 @@ struct AgeRangeSlider: View {
                 knob.offset(x: x(upper))
                     .accessibilityElement()
                     .accessibilityLabel("Oldest age")
-                    .accessibilityValue("\(upper)")
+                    .accessibilityValue(upper >= bounds.upperBound ? "\(upper) or older" : "\(upper)")
                     .accessibilityAdjustableAction { d in
                         upper = d == .increment ? min(upper + 1, bounds.upperBound) : max(upper - 1, lower + 1)
                     }

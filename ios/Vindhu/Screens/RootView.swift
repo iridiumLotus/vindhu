@@ -68,9 +68,11 @@ struct MainTabs: View {
     @Environment(AppModel.self) private var model
     @State private var tab: MainTab = .discover
     @State private var me: Profile
-    /// People answered or blocked outside Discover, and how often someone was unblocked: Discover keeps up with both.
+    /// What happened outside Discover, which keeps up with it: people answered or blocked, stars taken away,
+    /// and how often someone may have come back (unblocked, withdrawn, unmatched).
     @State private var answered: [String] = []
-    @State private var unblocks = 0
+    @State private var unstarred: [String] = []
+    @State private var comebacks = 0
     /// Goes up on a new match, so chat is made ready for it at once.
     @State private var matchedNow = 0
     @Environment(\.scenePhase) private var scenePhase
@@ -80,18 +82,20 @@ struct MainTabs: View {
     var body: some View {
         TabView(selection: $tab) {
             Tab("Discover", systemImage: "sparkles", value: MainTab.discover) {
-                NavigationStack { DiscoverView(myGender: me.gender, openFirst: model.demoStart == .detail, answered: answered, reload: unblocks,
+                NavigationStack { DiscoverView(myGender: me.gender, openFirst: model.demoStart == .detail, answered: answered,
+                                               unstarred: unstarred, reload: comebacks,
                                                onMatch: { matchedNow += 1 }) }
             }
             Tab("Interests", systemImage: "heart.fill", value: MainTab.interests) {
-                NavigationStack { InterestsView(onMatched: { matchedNow += 1; tab = .chats }, onAnswered: { answered.append($0) }, onMatch: { matchedNow += 1 }) }
+                NavigationStack { InterestsView(onMatched: { matchedNow += 1; tab = .chats }, onAnswered: { answered.append($0) }, onMatch: { matchedNow += 1 },
+                                                onUnstarred: { unstarred.append($0) }, onWithdrawn: { comebacks += 1 }) }
             }
             Tab("Chats", systemImage: "bubble.left.and.bubble.right.fill", value: MainTab.chats) {
-                NavigationStack { ChatsView(autoOpenFirst: model.demoStart == .chat || model.demoStart == .verify) }
+                NavigationStack { ChatsView(autoOpenFirst: model.demoStart == .chat || model.demoStart == .verify, onLeftMatch: { comebacks += 1 }) }
             }
             .badge(model.chat.activity.unread.count)
             Tab("Me", systemImage: "person.crop.circle", value: MainTab.me) {
-                NavigationStack { MeView(me: $me, onUnblocked: { unblocks += 1 }) }
+                NavigationStack { MeView(me: $me, onUnblocked: { comebacks += 1 }) }
             }
         }
         .tabBarMinimizeBehavior(.onScrollDown)

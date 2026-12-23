@@ -145,6 +145,14 @@ struct DiscoverPage: Decodable {
 
 enum InterestBox: String { case received, sent }
 
+/// Someone I've blocked, as they were shown at the time.
+struct BlockedPerson: Codable, Identifiable, Equatable {
+    var id: String
+    var displayName: String
+    var art: Int?
+    var artHue: Int?
+}
+
 enum ReportReason: String, CaseIterable, Identifiable {
     case fakeProfile = "fake_profile"
     case hidesMarriage = "hides_marriage"

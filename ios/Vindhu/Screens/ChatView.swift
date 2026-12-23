@@ -7,6 +7,8 @@ struct ChatView: View {
     @Environment(\.dismiss) private var dismiss
     var match: Match
     var autoVerify = false
+    /// The match is over (unmatched or blocked here).
+    var onLeftMatch: () -> Void = {}
 
     @State private var verified = false
     @State private var messages: [ChatMessage] = []
@@ -22,6 +24,8 @@ struct ChatView: View {
     @State private var reportThanks: String?
     @State private var reportBlocked = false
     @State private var aboutCheck = false
+    /// The report form is up, until it has gone completely.
+    @State private var reportOpen = false
     @State private var askMove = false
     @State private var moving = false
     @State private var needsSignIn = false
@@ -273,6 +277,11 @@ struct ChatView: View {
         Binding(get: { error != nil }, set: { if !$0 { error = nil } })
     }
 
+    /// Not over the report form or its thanks: blocking ends the chat too.
+    private var endedShown: Binding<Bool> {
+        Binding(get: { showEnded && !reportOpen && reportThanks == nil && !reportBlocked }, set: { if !$0 { showEnded = false } })
+    }
+
     private var thanksShown: Binding<Bool> {
         Binding(get: { reportThanks != nil }, set: { if !$0 { reportThanks = nil } })
     }
@@ -296,7 +305,7 @@ struct ChatView: View {
         } message: {
             Text("For your safety, moving chats needs a recent sign-in. Sign in again with your email, then open this chat and tap Move here. Nothing on this phone is deleted.")
         }
-        .alert("This chat has ended", isPresented: $showEnded) {
+        .alert("This chat has ended", isPresented: endedShown) {
             Button("OK") { dismiss() }
         } message: {
             Text("\(match.profile.displayName) is no longer your match, so the chat is closed.")
@@ -306,6 +315,7 @@ struct ChatView: View {
                 Task {
                     do {
                         try await model.repository.unmatch(match.id)
+                        onLeftMatch()
                         dismiss()
                     } catch {
                         self.error = friendlyMessage(error, fallback: "Couldn't unmatch. Try again.")
@@ -320,6 +330,7 @@ struct ChatView: View {
             Task {
                 do {
                     try await model.repository.block(match.profile.id)
+                    onLeftMatch()
                     dismiss()
                 } catch {
                     self.error = friendlyMessage(error, fallback: "Couldn't block. Try again.")
@@ -353,10 +364,15 @@ struct ChatView: View {
         } message: { Text(error ?? "") }
         // Only real, readable messages can be shared, and nothing is shared unless picked.
         .reportSheet(match.profile, isPresented: $reporting, candidates: reportCandidates,
-                     onDismiss: { if untrusted && reportThanks == nil { untrustedShown = true } }) { blocked, message in
+                     onDismiss: {
+                         reportOpen = false
+                         if untrusted && reportThanks == nil { untrustedShown = true }
+                     }) { blocked, message in
             reportBlocked = blocked
+            if blocked { onLeftMatch() }
             reportThanks = message
         }
+        .onChange(of: reporting) { _, open in if open { reportOpen = true } }
         .sheet(isPresented: $aboutCheck) {
             VerifyInfoSheet().presentationDetents([.medium, .large])
         }
@@ -584,6 +600,8 @@ struct ChatView: View {
             } catch {
                 // Nothing was queued: give the text back so it isn't lost.
                 if draft.isEmpty { draft = text }
+                // Also when the chat was closed meanwhile.
+                if model.chat.activity.drafts[match.id] == nil { model.chat.activity.drafts[match.id] = text }
                 self.error = friendlyMessage(error, fallback: "Message not sent. Check your connection and try again.")
             }
         }

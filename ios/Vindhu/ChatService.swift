@@ -148,6 +148,7 @@ enum ChatRoomError: FriendlyError {
 }
 
 final class DemoChatService: ChatService {
+    let activity = ChatActivity()
     private var conversations = DemoData.conversations
     private var continuations: [String: AsyncThrowingStream<[ChatMessage], Error>.Continuation] = [:]
 
@@ -321,6 +322,8 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
     /// When the newest message seen in each chat was sent. Loaded when first needed.
     private var seen: [String: Double]?
     private static let seenName = "chat_seen"
+    /// In the seen times: everything sent before this counts as seen, in every chat.
+    private static let allChats = "*"
     /// No new setup in the background before this: the user's own tap must still get through the hourly limit.
     private var nextSetupAt = Date.distantPast
 
@@ -349,8 +352,8 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         Keychain.set(recoveryKeyUnsavedName, key != nil && unsaved ? "yes" : nil)
     }
 
-    /// "Later" holds until the app is opened again. Only touch it inside `clientLock`.
-    private var keyLater = false
+    /// "Later" holds until the app is started again, or for a day when it stays open. Only touch it inside `clientLock`.
+    private var keyLaterUntil: Date?
 
     func recoveryKeySaveHandled() {
         Keychain.set(Self.recoveryKeyUnsavedName, nil)
@@ -358,7 +361,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
     }
 
     func recoveryKeyLater() {
-        clientLock.withLockUnchecked { keyLater = true }
+        clientLock.withLockUnchecked { keyLaterUntil = Date().addingTimeInterval(24 * 60 * 60) }
         backup.offerToSave(nil)
     }
 
@@ -643,10 +646,21 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
     /// A cross-signing identity is created the first time someone opens chat.
     func matchHasChat(_ match: Match) async -> Bool? {
         guard let c = try? await getClient(provision: false) else { return nil }
-        do {
-            return try await c.encryption().userIdentity(userId: match.matrixUserId, fallbackToServer: true) != nil
-        } catch {
-            return nil
+        guard let identity = try? await c.encryption().userIdentity(userId: match.matrixUserId, fallbackToServer: true) != nil else { return nil }
+        updateActivity {
+            // Not if this chat account was removed from the phone meanwhile.
+            if client === c { theyHaveChat(match, identity) }
+        }
+        return identity
+    }
+
+    /// Call inside `updateActivity`.
+    private func theyHaveChat(_ match: Match, _ has: Bool) {
+        if has {
+            haveChat.insert(match.id)
+            waitingIds.remove(match.id)
+        } else {
+            waitingIds.insert(match.id)
         }
     }
 
@@ -661,12 +675,17 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
     }
 
     func prepare(_ matches: [Match]) async {
-        let mayStart = clientLock.withLockUnchecked { () -> Bool in
-            guard !preparing else { return false }
-            preparing = true
-            return true
+        func mayStart() -> Bool {
+            clientLock.withLockUnchecked {
+                guard !preparing else { return false }
+                preparing = true
+                return true
+            }
         }
-        guard mayStart else { return }
+        // One at a time: the run before may still be finishing.
+        while !mayStart() {
+            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+        }
         defer { clientLock.withLockUnchecked { preparing = false } }
 
         let ids = Set(matches.map(\.id))
@@ -681,18 +700,17 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         }
         ended.forEach { $0.cancel() }
         guard !matches.isEmpty, let c = await clientInBackground() else { return }
+        if let me = try? c.userId() {
+            let existing = !chatPins(of: me).chats.isEmpty
+            clientLock.withLockUnchecked { startSeenTimes(existingChats: existing) }
+        }
+        if clientLock.withLockUnchecked({ keyLaterUntil.map { $0 <= Date() } ?? false }),
+           backup.status == .on, backup.keyToSave == nil, Keychain.get(Self.recoveryKeyUnsavedName) != nil {
+            backup.offerToSave(Keychain.get(Self.recoveryKeyName))
+        }
         for match in matches {
             guard !Task.isCancelled else { return }
-            if !clientLock.withLockUnchecked({ haveChat.contains(match.id) }), let has = await matchHasChat(match) {
-                updateActivity {
-                    if has {
-                        haveChat.insert(match.id)
-                        waitingIds.remove(match.id)
-                    } else {
-                        waitingIds.insert(match.id)
-                    }
-                }
-            }
+            if !clientLock.withLockUnchecked({ haveChat.contains(match.id) }) { _ = await matchHasChat(match) }
             // A failure is tried again in a minute; opening the chat shows what's wrong.
             try? await watchForMessages(c, match: match)
         }
@@ -709,7 +727,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         do {
             return try await getClient()
         } catch {
-            clientLock.withLockUnchecked { nextSetupAt = Date().addingTimeInterval(15 * 60) }
+            clientLock.withLockUnchecked { nextSetupAt = Date().addingTimeInterval(5 * 60) }
             return nil
         }
     }
@@ -758,7 +776,10 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
                 return
             }
             updateActivity {
-                if Double(timestamp) > (seenTimes()[match.id] ?? 0) {
+                // They wrote, so they have chat, whatever the last check said.
+                theyHaveChat(match, true)
+                let times = seenTimes()
+                if Double(timestamp) > max(times[match.id] ?? 0, times[Self.allChats] ?? 0) {
                     unreadIds.insert(match.id)
                 } else {
                     unreadIds.remove(match.id)
@@ -781,11 +802,25 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
             var times = seenTimes()
             if newest > times[match.id] ?? 0 {
                 times[match.id] = newest
-                seen = times
-                Keychain.set(Self.seenName, (try? JSONEncoder().encode(times)).flatMap { String(data: $0, encoding: .utf8) })
+                saveSeenTimes(times)
             }
             unreadIds.remove(match.id)
         }
+    }
+
+    /// Call inside `clientLock`.
+    private func saveSeenTimes(_ times: [String: Double]) {
+        seen = times
+        Keychain.set(Self.seenName, (try? JSONEncoder().encode(times)).flatMap { String(data: $0, encoding: .utf8) })
+    }
+
+    /// The first time seen messages are noted on this phone. Chats from before that (an older version
+    /// of the app, or moved from another phone) count as read up to now. Call inside `clientLock`.
+    private func startSeenTimes(existingChats: Bool) {
+        guard Keychain.get(Self.seenName) == nil else { return }
+        var times = seenTimes()
+        if existingChats { times[Self.allChats] = Date().timeIntervalSince1970 * 1000 }
+        saveSeenTimes(times)
     }
 
     /// Call inside `clientLock`.
@@ -1104,7 +1139,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         switch enc.recoveryState() {
         case .enabled:
             // The app was closed before the user saved the key: ask again.
-            if showBackup(.on, owner: owner), !clientLock.withLockUnchecked({ keyLater }),
+            if showBackup(.on, owner: owner), clientLock.withLockUnchecked({ keyLaterUntil == nil }),
                Keychain.get(Self.recoveryKeyUnsavedName) != nil {
                 backup.offerToSave(Keychain.get(Self.recoveryKeyName))
             }
@@ -1507,6 +1542,8 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
     /// One request with reset: the "Move here" tap is the only thing that asks for it.
     func moveChatsToThisPhone() async throws {
         await tearDown()
+        // The chats come along with their old messages: those aren't new.
+        clientLock.withLockUnchecked { startSeenTimes(existingChats: true) }
         _ = try await getClient(reset: true)
     }
 
@@ -1550,7 +1587,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
             seen = nil
             Keychain.set(Self.seenName, nil)
             nextSetupAt = .distantPast
-            keyLater = false
+            keyLaterUntil = nil
         }
         chats.forEach { $0.cancel() }
         activity.forgetDrafts()

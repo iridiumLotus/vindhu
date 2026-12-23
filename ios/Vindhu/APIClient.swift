@@ -69,6 +69,7 @@ final class APIClient: @unchecked Sendable {
     struct CodeRequested: Decodable { var sent: Bool; var devCode: String? }
     struct CodeVerified: Decodable { var token: String; var userId: String; var hasProfile: Bool }
     private struct ProfilesResponse: Decodable { var profiles: [Profile] }
+    private struct BlockedResponse: Decodable { var blocked: [BlockedPerson] }
     private struct InterestsResponse: Decodable { var interests: [Interest] }
     private struct MatchesResponse: Decodable { var matches: [Match] }
     private struct RoomResponse: Decodable { var roomId: String? }
@@ -145,9 +146,9 @@ final class APIClient: @unchecked Sendable {
     func shareName(_ matchId: String) async throws { try await raw("POST", "/v1/matches/\(matchId)/share-name") }
     func block(_ userId: String) async throws { try await raw("POST", "/v1/blocks/\(userId)") }
     /// People I've blocked.
-    func blocked() async throws -> [Profile] {
-        let r: ProfilesResponse = try await get("/v1/blocks")
-        return r.profiles
+    func blocked() async throws -> [BlockedPerson] {
+        let r: BlockedResponse = try await get("/v1/blocks")
+        return r.blocked
     }
     func unblock(_ userId: String) async throws { try await raw("DELETE", "/v1/blocks/\(userId)") }
     /// "Not for me": leaves them out of Discover for a while.

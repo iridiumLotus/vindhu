@@ -5,7 +5,7 @@ struct BlockedView: View {
     @Environment(AppModel.self) private var model
     var onUnblocked: () -> Void
 
-    @State private var people: [Profile]?
+    @State private var people: [BlockedPerson]?
     @State private var loadError: String?
     @State private var busy: String?
     @State private var error: String?
@@ -36,16 +36,11 @@ struct BlockedView: View {
         .task { await load() }
     }
 
-    private func row(_ p: Profile) -> some View {
+    private func row(_ p: BlockedPerson) -> some View {
         CardRow {
             HStack(spacing: 12) {
                 Avatar(seed: p.id, art: p.art, hue: p.artHue)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(p.displayName).font(.headline).environment(\.layoutDirection, p.displayName.contentDirection)
-                    Text([String(p.age), p.place].filter { !$0.isEmpty }.joined(separator: " · "))
-                        .font(.caption)
-                        .foregroundStyle(Palette.muted)
-                }
+                Text(p.displayName).font(.headline).environment(\.layoutDirection, p.displayName.contentDirection)
                 Spacer()
                 Button("Unblock") { Task { await unblock(p) } }
                     .buttonStyle(.bordered)
@@ -65,7 +60,7 @@ struct BlockedView: View {
         }
     }
 
-    private func unblock(_ p: Profile) async {
+    private func unblock(_ p: BlockedPerson) async {
         busy = p.id
         error = nil
         defer { busy = nil }

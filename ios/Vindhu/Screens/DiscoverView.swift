@@ -7,7 +7,9 @@ struct DiscoverView: View {
     var openFirst = false
     /// People accepted, declined or blocked on other screens: they no longer belong here.
     var answered: [String] = []
-    /// Goes up when the list should be loaded again (someone was unblocked).
+    /// People whose star was taken away on the Interests screen.
+    var unstarred: [String] = []
+    /// Goes up when the list should be loaded again (someone may be back: unblocked, withdrawn, unmatched).
     var reload = 0
     var onMatch: () -> Void = {}
     // Filters are kept between launches.
@@ -120,6 +122,10 @@ struct DiscoverView: View {
         .onChange(of: answered) { old, new in
             let gone = Set(new.dropFirst(old.count))
             profiles.removeAll { gone.contains($0.id) }
+        }
+        .onChange(of: unstarred) { old, new in
+            let gone = Set(new.dropFirst(old.count))
+            for i in profiles.indices where gone.contains(profiles[i].id) { profiles[i].favorite = false }
         }
         .onChange(of: NetworkMonitor.shared.isOnline) { _, online in
             if online && loadError != nil { attempt += 1 }

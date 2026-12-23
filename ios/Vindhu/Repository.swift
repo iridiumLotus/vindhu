@@ -23,7 +23,7 @@ protocol VindhuRepository: AnyObject {
     func shareName(_ matchId: String) async throws
     func block(_ userId: String) async throws
     /// People I've blocked.
-    func blocked() async throws -> [Profile]
+    func blocked() async throws -> [BlockedPerson]
     func unblock(_ userId: String) async throws
     /// "Not for me": leaves them out of Discover for a while.
     func setHidden(_ userId: String, _ on: Bool) async throws
@@ -52,7 +52,7 @@ final class RemoteRepository: VindhuRepository {
     func unmatch(_ matchId: String) async throws { try await api.unmatch(matchId) }
     func shareName(_ matchId: String) async throws { try await api.shareName(matchId) }
     func block(_ userId: String) async throws { try await api.block(userId) }
-    func blocked() async throws -> [Profile] { try await api.blocked() }
+    func blocked() async throws -> [BlockedPerson] { try await api.blocked() }
     func unblock(_ userId: String) async throws { try await api.unblock(userId) }
     func setHidden(_ userId: String, _ on: Bool) async throws { try await api.setHidden(userId, on) }
     func report(_ userId: String, reason: ReportReason, details: String, evidence: [ChatMessage]) async throws {
@@ -148,7 +148,10 @@ final class DemoRepository: VindhuRepository {
         profiles.removeAll { $0.id == userId }
         received.removeAll { $0.profile.id == userId }
     }
-    func blocked() async throws -> [Profile] { await pause(); return blockedPeople }
+    func blocked() async throws -> [BlockedPerson] {
+        await pause()
+        return blockedPeople.map { BlockedPerson(id: $0.id, displayName: $0.displayName, art: $0.art, artHue: $0.artHue) }
+    }
     func unblock(_ userId: String) async throws {
         await pause()
         guard let i = blockedPeople.firstIndex(where: { $0.id == userId }) else { return }

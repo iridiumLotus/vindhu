@@ -173,12 +173,20 @@ private struct ReportSheetModifier: ViewModifier {
     var candidates: [ChatMessage]?
     var onDismiss: () -> Void
     var onDone: (Bool, String) -> Void
+    @State private var result: (blocked: Bool, message: String)?
 
     func body(content: Content) -> some View {
-        content.sheet(isPresented: $isPresented, onDismiss: onDismiss) {
+        // Told once the form has gone: a message or a screen change while it's still closing could get lost.
+        content.sheet(isPresented: $isPresented, onDismiss: {
+            if let result {
+                self.result = nil
+                onDone(result.blocked, result.message)
+            }
+            onDismiss()
+        }) {
             ReportSheet(profile: profile, candidates: candidates, onCancel: { isPresented = false }) { blocked, message in
+                result = (blocked, message)
                 isPresented = false
-                onDone(blocked, message)
             }
             .environment(model)
             .presentationDetents([.large])

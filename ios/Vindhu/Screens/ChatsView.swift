@@ -3,6 +3,7 @@ import SwiftUI
 struct ChatsView: View {
     @Environment(AppModel.self) private var model
     var autoOpenFirst: Bool
+    var onLeftMatch: () -> Void = {}
 
     @State private var matches: [Match]?
     /// Loading failed (offline, server down): shown with Try again, not as "No matches yet".
@@ -48,7 +49,7 @@ struct ChatsView: View {
         }
         .tabScreen("Chats")
         .appBackground()
-        .navigationDestination(item: $open) { ChatView(match: $0, autoVerify: model.demoStart == .verify) }
+        .navigationDestination(item: $open) { ChatView(match: $0, autoVerify: model.demoStart == .verify, onLeftMatch: onLeftMatch) }
         .task {
             await load()
             if autoOpenFirst, !didAutoOpen, let first = matches?.first {
@@ -56,6 +57,8 @@ struct ChatsView: View {
                 open = first
             }
         }
+        // A new message can be the first in a chat that had none.
+        .onChange(of: model.chat.activity.unread) { Task { await load() } }
         // Loads again by itself when the connection comes back.
         .onChange(of: NetworkMonitor.shared.isOnline) { _, online in
             if online && loadError != nil { Task { await load() } }

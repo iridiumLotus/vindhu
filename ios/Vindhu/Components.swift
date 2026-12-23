@@ -1,3 +1,4 @@
+import Accessibility
 import SwiftUI
 
 /// English label on the left, Dhivehi on the right, like a bilingual form.

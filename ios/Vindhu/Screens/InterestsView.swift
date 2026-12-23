@@ -8,6 +8,9 @@ struct InterestsView: View {
     /// Someone answered, asked or blocked here, who no longer belongs in Discover.
     var onAnswered: (String) -> Void = { _ in }
     var onMatch: () -> Void = {}
+    var onUnstarred: (String) -> Void = { _ in }
+    /// Someone may be back in Discover.
+    var onWithdrawn: () -> Void = {}
 
     @State private var tab = "received"
     @State private var rows: [Profile] = []
@@ -101,6 +104,7 @@ struct InterestsView: View {
         do {
             try await model.repository.withdrawInterest(p.id)
             drop(p)
+            onWithdrawn()
             notices.show("Interest withdrawn.")
         } catch {
             notices.show(friendlyMessage(error, fallback: "Couldn't withdraw. Check your connection and try again."))
@@ -123,6 +127,7 @@ struct InterestsView: View {
         do {
             try await model.repository.setFavorite(p.id, false)
             drop(p)
+            onUnstarred(p.id)
         } catch {
             notices.show(friendlyMessage(error, fallback: "Couldn't save that. Check your connection and try again."))
         }

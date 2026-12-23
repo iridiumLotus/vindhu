@@ -36,9 +36,17 @@ struct ProfileEditView: View {
     @State private var confirmDiscard = false
     @State private var deleting = false
 
+    // Days are counted in UTC, like the server does: some places skipped a midnight, and it decides who is 18.
+    fileprivate static let utcCalendar: Calendar = {
+        var c = Calendar(identifier: .gregorian)
+        c.timeZone = .gmt
+        return c
+    }()
+
     fileprivate static let isoDay: DateFormatter = {
         let f = DateFormatter()
-        f.calendar = Calendar(identifier: .gregorian)
+        f.calendar = utcCalendar
+        f.timeZone = .gmt
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "yyyy-MM-dd"
         return f
@@ -87,6 +95,8 @@ struct ProfileEditView: View {
     private func leaving<V: View>(_ content: V) -> some View {
         content
             .navigationBarBackButtonHidden(changed)
+            // Tapping a tab would leave without asking.
+            .toolbar(existing == nil ? .automatic : .hidden, for: .tabBar)
             .toolbar {
                 if changed && existing != nil {
                     ToolbarItem(placement: .topBarLeading) {
@@ -351,10 +361,11 @@ struct ProfileEditView: View {
 /// "23 December 2001 (age 25)", so a slip in the year is easy to spot.
 private func birthDateLabel(_ date: Date) -> String {
     let f = DateFormatter()
-    f.calendar = Calendar(identifier: .gregorian)
+    f.calendar = ProfileEditView.utcCalendar
+    f.timeZone = .gmt
     f.locale = Locale(identifier: "en_GB")
     f.dateFormat = "d MMMM yyyy"
-    let age = Calendar(identifier: .gregorian).dateComponents([.year], from: date, to: .now).year ?? 0
+    let age = ProfileEditView.utcCalendar.dateComponents([.year], from: date, to: .now).year ?? 0
     return "\(f.string(from: date)) (age \(age))"
 }
 
@@ -365,7 +376,7 @@ private struct BirthDatePicker: View {
     @State private var month: Int?
     @Environment(\.dismiss) private var dismiss
 
-    private let calendar = Calendar(identifier: .gregorian)
+    private let calendar = ProfileEditView.utcCalendar
     /// Nobody under 18.
     private var latest: Date { calendar.date(byAdding: .year, value: -18, to: .now) ?? .now }
 

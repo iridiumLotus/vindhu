@@ -113,11 +113,16 @@ private struct PromptCard<Content: View>: View {
         ZStack {
             Color.black.opacity(0.45).ignoresSafeArea()
                 .onTapGesture {} // swallow taps behind the card
-            content
-                .padding(22)
-                .frame(maxWidth: .infinity)
-                .surface(28)
-                .padding(20)
+            // Scrolls when large text makes it taller than the screen.
+            ScrollView {
+                content
+                    .padding(22)
+                    .frame(maxWidth: .infinity)
+                    .surface(28)
+                    .padding(20)
+            }
+            .defaultScrollAnchor(.center, for: .alignment)
+            .scrollBounceBehavior(.basedOnSize)
                 .transition(.scale(scale: 0.92).combined(with: .opacity))
         }
     }
