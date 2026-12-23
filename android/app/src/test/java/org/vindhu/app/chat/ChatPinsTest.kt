@@ -23,6 +23,8 @@ class ChatPinsTest {
         assertFalse(pins.allow(match(user = account(eve)), "!r1:chat.example"))
         assertFalse(pins.allow(match(user = "@eve:chat.example:8448"), null))
         assertFalse(pins.allow(match(user = account(bob, "elsewhere.example")), null))
+        // My own account in a match's place.
+        assertFalse(pins.allow(match(profile = "00000000-0000-4000-8000-000000000001", user = me), null))
     }
 
     @Test fun refusesAnotherAccountOrRoomForAKnownMatch() {

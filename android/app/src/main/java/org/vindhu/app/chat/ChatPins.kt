@@ -26,6 +26,6 @@ data class ChatPins(val owner: String, val chats: Map<String, ChatPin> = emptyMa
         if (match.id in chats) this else copy(chats = chats + (match.id to ChatPin(match.matrixUserId, roomId)))
 }
 
-/** Chat accounts are named after the profile they belong to, on the same server as [me]. */
+/** Chat accounts are named after the profile they belong to, on the same server as [me]. Never my own: that would look checked. */
 fun isTheirAccount(match: Match, me: String): Boolean =
-    match.matrixUserId == "@u_" + match.profile.id.replace("-", "").lowercase() + ":" + me.substringAfter(':')
+    match.matrixUserId != me && match.matrixUserId == "@u_" + match.profile.id.replace("-", "").lowercase() + ":" + me.substringAfter(':')

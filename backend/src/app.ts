@@ -45,7 +45,8 @@ const OTP_SENDS_PER_HOUR = 5;
 const OTP_FAILS_PER_HOUR = 10;
 /** The most of those that one IP address can use up, so nobody can lock someone else out on their own. */
 const OTP_SENDS_PER_HOUR_PER_IP = 4;
-const OTP_FAILS_PER_HOUR_PER_IP = 5;
+/** Fewer than OTP_MAX_ATTEMPTS, or one IP could use up a code before its owner types it. */
+const OTP_FAILS_PER_HOUR_PER_IP = 4;
 /** All emails together, so a flood can't get our mail account suspended. */
 const OTP_SENDS_PER_HOUR_GLOBAL = 300;
 /**
@@ -1251,28 +1252,43 @@ export async function buildApp(deps: AppDeps) {
       [id, req.uid],
     );
     if (rows.length === 0 || (await isBanned(rows[0].other))) return reply.code(404).send({ error: "not_found" });
-    await db.query("INSERT INTO name_shares (user_id, to_user) VALUES ($1, $2) ON CONFLICT DO NOTHING", [req.uid, rows[0].other]);
+    // Only while they're still matched: an unmatch or block at the same moment takes back what was shared.
+    const shared = await pairTurn(req.uid, rows[0].other, () => db.query(
+      `INSERT INTO name_shares (user_id, to_user) SELECT $1, $2 WHERE EXISTS (SELECT 1 FROM matches WHERE id = $3)
+       ON CONFLICT (user_id, to_user) DO UPDATE SET user_id = EXCLUDED.user_id RETURNING 1`,
+      [req.uid, rows[0].other, id],
+    ));
+    if (shared.length === 0) return reply.code(404).send({ error: "not_found" });
     return { shared: true };
   });
 
   app.delete("/v1/matches/:id", { preHandler: authenticate }, async (req, reply) => {
     const id = uuid.parse((req.params as { id: string }).id);
-    const rows = await db.query<{ user_a: string; user_b: string; room_id: string | null }>(
-      `DELETE FROM matches m WHERE id = $1 AND (user_a = $2 OR user_b = $2)
-         AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id IN (m.user_a, m.user_b) AND u.banned)
-       RETURNING user_a, user_b, room_id`,
+    const [pair] = await db.query<{ user_a: string; user_b: string }>(
+      "SELECT user_a, user_b FROM matches WHERE id = $1 AND (user_a = $2 OR user_b = $2)",
       [id, req.uid],
     );
+    if (!pair) return reply.code(404).send({ error: "not_found" });
+    const { user_a, user_b } = pair;
+    const rows = await pairTurn(user_a, user_b, async () => {
+      const ended = await db.query<{ room_id: string | null }>(
+        `DELETE FROM matches m WHERE id = $1
+           AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id IN (m.user_a, m.user_b) AND u.banned)
+         RETURNING room_id`,
+        [id],
+      );
+      if (ended.length === 0) return ended;
+      await db.query(
+        "DELETE FROM interests WHERE (from_user = $1 AND to_user = $2) OR (from_user = $2 AND to_user = $1)",
+        [user_a, user_b],
+      );
+      await db.query(
+        "DELETE FROM name_shares WHERE (user_id = $1 AND to_user = $2) OR (user_id = $2 AND to_user = $1)",
+        [user_a, user_b],
+      );
+      return ended;
+    });
     if (rows.length === 0) return reply.code(404).send({ error: "not_found" });
-    const { user_a, user_b } = rows[0];
-    await db.query(
-      "DELETE FROM interests WHERE (from_user = $1 AND to_user = $2) OR (from_user = $2 AND to_user = $1)",
-      [user_a, user_b],
-    );
-    await db.query(
-      "DELETE FROM name_shares WHERE (user_id = $1 AND to_user = $2) OR (user_id = $2 AND to_user = $1)",
-      [user_a, user_b],
-    );
     await endSharedRooms(user_a, user_b, rows[0].room_id);
     return { deleted: true };
   });

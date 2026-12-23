@@ -25,9 +25,9 @@ struct ChatPins: Codable {
         if chats[match.id] == nil { chats[match.id] = ChatPin(userId: match.matrixUserId, roomId: roomId) }
     }
 
-    /// Chat accounts are named after the profile they belong to, on the same server as `me`.
+    /// Chat accounts are named after the profile they belong to, on the same server as `me`. Never my own: that would look checked.
     static func isTheirAccount(_ match: Match, me: String) -> Bool {
-        guard let colon = me.firstIndex(of: ":") else { return false }
+        guard match.matrixUserId != me, let colon = me.firstIndex(of: ":") else { return false }
         let name = match.profile.id.replacingOccurrences(of: "-", with: "").lowercased()
         return match.matrixUserId == "@u_\(name)\(me[colon...])"
     }

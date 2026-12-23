@@ -356,6 +356,18 @@ describe("chat rooms", () => {
     }
   });
 
+  it("doesn't keep a name shared at the moment of unmatching", async () => {
+    for (const first of ["share", "unmatch"]) {
+      const a = await person(`Leaves${first}a`, "female", true);
+      const b = await person(`Leaves${first}b`, "male");
+      const id = await match(a, b);
+      const share = () => call("POST", `/v1/matches/${id}/share-name`, a.token);
+      const unmatch = () => call("DELETE", `/v1/matches/${id}`, b.token);
+      await Promise.all(first === "share" ? [share(), unmatch()] : [unmatch(), share()]);
+      expect(await db.query("SELECT 1 FROM name_shares WHERE user_id = $1", [a.id])).toHaveLength(0);
+    }
+  });
+
   it("says in favourites who was already asked or matched", async () => {
     const a = await person("Stara", "female");
     const [b, c, d] = [await person("Starb", "male"), await person("Starc", "male"), await person("Stard", "male")];
@@ -760,19 +772,19 @@ describe("one IP address", () => {
     }
     expect(statuses).toEqual([200, 200, 200, 200, 429]);
     for (let i = 0; i < 4; i++) expect(await post("verify", "10.7.0.1", wrong())).toBe(401);
-    await mailDb.query("UPDATE email_codes SET attempts = 0");
-    expect(await post("verify", "10.7.0.1", wrong())).toBe(401);
     expect(await post("verify", "10.7.0.1", wrong())).toBe(429);
+    // Which leaves the owner a try with the code they have.
+    expect(await mailDb.query("SELECT attempts FROM email_codes")).toEqual([{ attempts: 4 }]);
     // Nor with the last guesses sent all at once.
     await mailDb.query("DELETE FROM email_code_events");
     await later();
     expect(await post("request", "10.7.0.3")).toBe(200);
-    for (let i = 0; i < 4; i++) expect(await post("verify", "10.7.0.3", wrong())).toBe(401);
+    for (let i = 0; i < 3; i++) expect(await post("verify", "10.7.0.3", wrong())).toBe(401);
     await later();
     expect(await post("request", "10.7.0.3")).toBe(200);
     await Promise.all(Array.from({ length: 5 }, () => post("verify", "10.7.0.3", wrong())));
     const [{ fails }] = await mailDb.query<{ fails: number }>("SELECT count(*)::int AS fails FROM email_code_events WHERE kind = 'failed'");
-    expect(fails).toBe(5);
+    expect(fails).toBe(4);
     await later();
     // The owner, from their own connection, still gets a code and signs in.
     expect(await post("request", "10.7.0.2")).toBe(200);
@@ -803,7 +815,7 @@ describe("trying codes nobody asked for", () => {
     await post("request", "busy@example.com", "10.8.0.1");
     const wrong = codes[0] === "000000" ? "111111" : "000000";
     const busy = await tries("busy@example.com", wrong, "10.8.0.2");
-    expect(busy).toEqual([...Array(5).fill("401 invalid_code"), "429 too_many_attempts"]);
+    expect(busy).toEqual([...Array(4).fill("401 invalid_code"), "429 too_many_attempts", "429 too_many_attempts"]);
     expect(await tries("quiet@example.com", wrong, "10.8.0.3")).toEqual(busy);
     // Nor once the code has run out.
     await post("request", "late@example.com", "10.8.0.4");
