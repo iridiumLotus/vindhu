@@ -354,6 +354,12 @@ export async function buildApp(deps: AppDeps) {
     }
   }
 
+  /**
+   * Interests, matches and blocks between two people, one change at a time. Otherwise an accept could
+   * land in the middle of a withdrawal or a block, and leave a match one of them had just turned down.
+   */
+  const pairTurn = <T>(a: string, b: string, work: () => Promise<T>) => inTurn(a < b ? `${a} ${b}` : `${b} ${a}`, work);
+
   /** Hidden name of `owner` is visible to `viewer` once both have shared (or the viewer's name is public). */
   function revealed(ownerHidden: boolean, ownerShared: boolean, viewerHidden: boolean, viewerShared: boolean): boolean {
     return !ownerHidden || (ownerShared && (viewerShared || !viewerHidden));
@@ -1007,34 +1013,36 @@ export async function buildApp(deps: AppDeps) {
   app.post("/v1/interests/:id", { preHandler: authenticate, config: { rateLimit: { max: 30, timeWindow: "1 day", keyGenerator: perAccount } } }, async (req, reply) => {
     const target = uuid.parse((req.params as { id: string }).id);
     if (target === req.uid) return reply.code(400).send({ error: "self" });
-    const me = await myProfile(req.uid);
-    if (!me) return reply.code(409).send({ error: "profile_required" });
-    const them = await myProfile(target);
-    if (!them || them.gender === me.gender || (await isBanned(target)) || (await isBlockedEitherWay(req.uid, target))) {
-      return reply.code(404).send({ error: "not_found" });
-    }
-    // The store review account only reaches our own test accounts once REVIEW_CONTACTS is set.
-    if (!(await reviewerMayReach(req.uid, target)) || !(await reviewerMayReach(target, req.uid))) return { status: "sent" };
-    // Changed their mind about someone they hid or declined.
-    await db.query("DELETE FROM hides WHERE user_id = $1 AND target_id = $2", [req.uid, target]);
-    const reverse = await db.query(
-      "SELECT 1 FROM interests WHERE from_user = $1 AND to_user = $2 AND status = 'pending'",
-      [target, req.uid],
-    );
-    if (reverse.length > 0) {
-      await db.query("UPDATE interests SET status = 'accepted' WHERE from_user = $1 AND to_user = $2", [target, req.uid]);
+    return pairTurn(req.uid, target, async () => {
+      const me = await myProfile(req.uid);
+      if (!me) return reply.code(409).send({ error: "profile_required" });
+      const them = await myProfile(target);
+      if (!them || them.gender === me.gender || (await isBanned(target)) || (await isBlockedEitherWay(req.uid, target))) {
+        return reply.code(404).send({ error: "not_found" });
+      }
+      // The store review account only reaches our own test accounts once REVIEW_CONTACTS is set.
+      if (!(await reviewerMayReach(req.uid, target)) || !(await reviewerMayReach(target, req.uid))) return { status: "sent" };
+      // Changed their mind about someone they hid or declined.
+      await db.query("DELETE FROM hides WHERE user_id = $1 AND target_id = $2", [req.uid, target]);
+      const reverse = await db.query(
+        "SELECT 1 FROM interests WHERE from_user = $1 AND to_user = $2 AND status = 'pending'",
+        [target, req.uid],
+      );
+      if (reverse.length > 0) {
+        await db.query("UPDATE interests SET status = 'accepted' WHERE from_user = $1 AND to_user = $2", [target, req.uid]);
+        await db.query(
+          `INSERT INTO interests (from_user, to_user, status) VALUES ($1, $2, 'accepted')
+           ON CONFLICT (from_user, to_user) DO UPDATE SET status = 'accepted'`,
+          [req.uid, target],
+        );
+        return { status: "matched", matchId: await createMatch(req.uid, target) };
+      }
       await db.query(
-        `INSERT INTO interests (from_user, to_user, status) VALUES ($1, $2, 'accepted')
-         ON CONFLICT (from_user, to_user) DO UPDATE SET status = 'accepted'`,
+        "INSERT INTO interests (from_user, to_user) VALUES ($1, $2) ON CONFLICT (from_user, to_user) DO NOTHING",
         [req.uid, target],
       );
-      return { status: "matched", matchId: await createMatch(req.uid, target) };
-    }
-    await db.query(
-      "INSERT INTO interests (from_user, to_user) VALUES ($1, $2) ON CONFLICT (from_user, to_user) DO NOTHING",
-      [req.uid, target],
-    );
-    return { status: "sent" };
+      return { status: "sent" };
+    });
   });
 
   /** Withdraws an interest I sent that hasn't been answered yet. */
@@ -1042,10 +1050,10 @@ export async function buildApp(deps: AppDeps) {
     const target = uuid.parse((req.params as { id: string }).id);
     // Someone banned looks the same as someone who left, here and below.
     if (await isBanned(target)) return reply.code(404).send({ error: "not_found" });
-    const rows = await db.query(
+    const rows = await pairTurn(req.uid, target, () => db.query(
       "DELETE FROM interests WHERE from_user = $1 AND to_user = $2 AND status = 'pending' RETURNING 1",
       [req.uid, target],
-    );
+    ));
     if (rows.length === 0) return reply.code(404).send({ error: "not_found" });
     return { withdrawn: true };
   });
@@ -1068,22 +1076,24 @@ export async function buildApp(deps: AppDeps) {
 
   app.post("/v1/interests/:id/accept", { preHandler: authenticate }, async (req, reply) => {
     const from = uuid.parse((req.params as { id: string }).id);
-    if ((await isBanned(from)) || (await isBlockedEitherWay(req.uid, from)) || !(await reviewerMayReach(req.uid, from))) {
-      return reply.code(404).send({ error: "not_found" });
-    }
-    const rows = await db.query(
-      "UPDATE interests SET status = 'accepted' WHERE from_user = $1 AND to_user = $2 AND status = 'pending' RETURNING 1",
-      [from, req.uid],
-    );
-    if (rows.length === 0) return reply.code(404).send({ error: "not_found" });
-    return { status: "matched", matchId: await createMatch(req.uid, from) };
+    return pairTurn(req.uid, from, async () => {
+      if ((await isBanned(from)) || (await isBlockedEitherWay(req.uid, from)) || !(await reviewerMayReach(req.uid, from))) {
+        return reply.code(404).send({ error: "not_found" });
+      }
+      const rows = await db.query(
+        "UPDATE interests SET status = 'accepted' WHERE from_user = $1 AND to_user = $2 AND status = 'pending' RETURNING 1",
+        [from, req.uid],
+      );
+      if (rows.length === 0) return reply.code(404).send({ error: "not_found" });
+      return { status: "matched", matchId: await createMatch(req.uid, from) };
+    });
   });
 
   app.post("/v1/interests/:id/decline", { preHandler: authenticate }, async (req, reply) => {
     const from = uuid.parse((req.params as { id: string }).id);
     if (await isBanned(from)) return reply.code(404).send({ error: "not_found" });
     const rows = await db.query(
-      "UPDATE interests SET status = 'declined' WHERE from_user = $1 AND to_user = $2 AND status = 'pending' RETURNING 1",
+      "UPDATE interests SET status = 'declined', declined_at = now() WHERE from_user = $1 AND to_user = $2 AND status = 'pending' RETURNING 1",
       [from, req.uid],
     );
     if (rows.length === 0) return reply.code(404).send({ error: "not_found" });
@@ -1094,16 +1104,17 @@ export async function buildApp(deps: AppDeps) {
   /** Undo, right after declining: their interest waits for an answer again. */
   app.delete("/v1/interests/:id/decline", { preHandler: authenticate }, async (req, reply) => {
     const from = uuid.parse((req.params as { id: string }).id);
-    if ((await isBanned(from)) || (await isBlockedEitherWay(req.uid, from))) return reply.code(404).send({ error: "not_found" });
-    const rows = await db.query(
-      `UPDATE interests SET status = 'pending' WHERE from_user = $1 AND to_user = $2 AND status = 'declined'
-         AND EXISTS (SELECT 1 FROM hides h WHERE h.user_id = $2 AND h.target_id = $1 AND h.created_at > now() - interval '5 minutes')
-       RETURNING 1`,
-      [from, req.uid],
-    );
-    if (rows.length === 0) return reply.code(404).send({ error: "not_found" });
-    await db.query("DELETE FROM hides WHERE user_id = $1 AND target_id = $2", [req.uid, from]);
-    return { status: "pending" };
+    return pairTurn(req.uid, from, async () => {
+      if ((await isBanned(from)) || (await isBlockedEitherWay(req.uid, from))) return reply.code(404).send({ error: "not_found" });
+      const rows = await db.query(
+        `UPDATE interests SET status = 'pending', declined_at = NULL WHERE from_user = $1 AND to_user = $2 AND status = 'declined'
+           AND declined_at > now() - interval '5 minutes' RETURNING 1`,
+        [from, req.uid],
+      );
+      if (rows.length === 0) return reply.code(404).send({ error: "not_found" });
+      await db.query("DELETE FROM hides WHERE user_id = $1 AND target_id = $2", [req.uid, from]);
+      return { status: "pending" };
+    });
   });
 
   // ---- Not for me -------------------------------------------------------------
@@ -1273,35 +1284,43 @@ export async function buildApp(deps: AppDeps) {
     if (target === req.uid) return reply.code(400).send({ error: "self" });
     // The same answer whether or not the account exists (or the review account may reach it).
     if (!(await reviewerMayReach(req.uid, target))) return { blocked: true };
-    // Listed only if I could open their profile at this moment. Otherwise blocking someone back would
-    // show their name and card now, and that they're still here: so that it was they who blocked me.
-    await db.query(
-      `INSERT INTO blocks (blocker, blocked, listed, shown_name, shown_art, shown_art_hue)
-       SELECT $1, u.id, v.visible,
-         CASE WHEN v.visible THEN CASE WHEN $4 THEN p.display_name ELSE $3 END END,
-         CASE WHEN v.visible THEN p.art END, CASE WHEN v.visible THEN p.art_hue END
-       FROM users u LEFT JOIN profiles p ON p.user_id = u.id
-       CROSS JOIN LATERAL (SELECT p.user_id IS NOT NULL AND NOT u.banned AND u.email IS DISTINCT FROM $5
-         AND EXISTS (SELECT 1 FROM profiles me WHERE me.user_id = $1 AND me.gender <> p.gender)
-         AND NOT EXISTS (SELECT 1 FROM blocks r WHERE r.blocker = u.id AND r.blocked = $1) AS visible) v
-       WHERE u.id = $2 ON CONFLICT DO NOTHING`,
-      // The name as I saw it: a hidden one only if we had shared names.
-      [req.uid, target, ANONYMOUS, await nameVisibleTo(target, req.uid), config.reviewEmail],
-    );
-    const ended = await db.query<{ room_id: string | null }>(
-      "DELETE FROM matches WHERE (user_a = $1 AND user_b = $2) OR (user_a = $2 AND user_b = $1) RETURNING room_id",
-      [req.uid, target],
-    );
-    // A declined interest stays on record: otherwise blocking and unblocking someone who said no
-    // would let the blocker ask them again.
-    await db.query(
-      "DELETE FROM interests WHERE ((from_user = $1 AND to_user = $2) OR (from_user = $2 AND to_user = $1)) AND status <> 'declined'",
-      [req.uid, target],
-    );
-    await db.query(
-      "DELETE FROM name_shares WHERE (user_id = $1 AND to_user = $2) OR (user_id = $2 AND to_user = $1)",
-      [req.uid, target],
-    );
+    const ended = await pairTurn(req.uid, target, async () => {
+      // Listed only if I could open their profile at this moment. Otherwise blocking someone back would
+      // show their name and card now, and that they're still here: so that it was they who blocked me.
+      await db.query(
+        `INSERT INTO blocks (blocker, blocked, listed, shown_name, shown_art, shown_art_hue)
+         SELECT $1, u.id, v.visible,
+           CASE WHEN v.visible THEN CASE WHEN $4 THEN p.display_name ELSE $3 END END,
+           CASE WHEN v.visible THEN p.art END, CASE WHEN v.visible THEN p.art_hue END
+         FROM users u LEFT JOIN profiles p ON p.user_id = u.id
+         CROSS JOIN LATERAL (SELECT p.user_id IS NOT NULL AND NOT u.banned AND u.email IS DISTINCT FROM $5
+           AND EXISTS (SELECT 1 FROM profiles me WHERE me.user_id = $1 AND me.gender <> p.gender)
+           AND NOT EXISTS (SELECT 1 FROM blocks r WHERE r.blocker = u.id AND r.blocked = $1) AS visible) v
+         WHERE u.id = $2 ON CONFLICT DO NOTHING`,
+        // The name as I saw it: a hidden one only if we had shared names.
+        [req.uid, target, ANONYMOUS, await nameVisibleTo(target, req.uid), config.reviewEmail],
+      );
+      const matches = await db.query<{ room_id: string | null }>(
+        "DELETE FROM matches WHERE (user_a = $1 AND user_b = $2) OR (user_a = $2 AND user_b = $1) RETURNING room_id",
+        [req.uid, target],
+      );
+      // A declined interest stays on record: otherwise blocking and unblocking someone who said no
+      // would let the blocker ask them again.
+      await db.query(
+        "DELETE FROM interests WHERE ((from_user = $1 AND to_user = $2) OR (from_user = $2 AND to_user = $1)) AND status <> 'declined'",
+        [req.uid, target],
+      );
+      // And it can't be undone any more, not even after unblocking.
+      await db.query(
+        "UPDATE interests SET declined_at = NULL WHERE (from_user = $1 AND to_user = $2) OR (from_user = $2 AND to_user = $1)",
+        [req.uid, target],
+      );
+      await db.query(
+        "DELETE FROM name_shares WHERE (user_id = $1 AND to_user = $2) OR (user_id = $2 AND to_user = $1)",
+        [req.uid, target],
+      );
+      return matches;
+    });
     // The blocked person must not be able to keep messaging from the old chat (or any other room).
     await endSharedRooms(req.uid, target, ended[0]?.room_id ?? null);
     return { blocked: true };

@@ -888,6 +888,7 @@ class MatrixChatService(
 
     override suspend fun acceptVerification() {
         val incoming = verificationState.value as? VerificationState.Incoming ?: return
+        if (incoming.ownDevice) return
         verificationState.value = VerificationState.Starting(incoming.name)
         try {
             verifier().acknowledgeVerificationRequest(incoming.userId, incoming.flowId)

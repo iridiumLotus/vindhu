@@ -101,19 +101,20 @@ fun VerificationOverlay(chat: ChatService) {
                         ) { scope.launch { chat.cancelVerification() } }
                         is Incoming -> {
                             if (s.ownDevice) {
-                                // Accepting gives the new sign-in your chat keys, so this must not look routine.
-                                Header(Icons.Rounded.GppBad, "A new sign-in to your chat account wants to verify")
-                                Body("Only accept if you are signing in on your other phone right now.")
-                                Note("If you aren't, tap Not now. Someone else may be trying to read your chats.")
+                                // Accepting would give it your chat keys, and moving to a new phone never asks this.
+                                Header(Icons.Rounded.GppBad, "Another sign-in asked for your chat keys")
+                                Body("Vindhu never needs this, so nothing was shared. Someone else may be trying to read your chats.")
                             } else {
                                 Header(Icons.Rounded.Shield, "${s.name} wants to check your chat's security")
                                 Body("You'll both see 7 emoji. Compare them on a call or in person. If they match, nobody is listening in. $NOT_WHO")
                                 Note(SKIP_LINE)
                             }
                             Spacer(Modifier.height(18.dp))
-                            ActionButton("Start", { scope.launch { chat.acceptVerification() } }, Modifier.fillMaxWidth(), prominent = true)
-                            Spacer(Modifier.height(10.dp))
-                            ActionButton("Not now", { scope.launch { chat.cancelVerification() } }, Modifier.fillMaxWidth())
+                            if (!s.ownDevice) {
+                                ActionButton("Start", { scope.launch { chat.acceptVerification() } }, Modifier.fillMaxWidth(), prominent = true)
+                                Spacer(Modifier.height(10.dp))
+                            }
+                            ActionButton(if (s.ownDevice) "Close" else "Not now", { scope.launch { chat.cancelVerification() } }, Modifier.fillMaxWidth())
                         }
                         is Starting -> Waiting("Connecting securely…", "Setting up the comparison with ${s.name}. This can take a minute: keep Vindhu open on both phones.") {
                             scope.launch { chat.cancelVerification() }

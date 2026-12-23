@@ -954,7 +954,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
     }
 
     func acceptVerification() async {
-        guard case .incoming(let userId, let name, let flowId, _) = verification.state else { return }
+        guard case .incoming(let userId, let name, let flowId, false) = verification.state else { return }
         verification.set(.starting(name: name))
         do {
             let v = try await getVerifier()

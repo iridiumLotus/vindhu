@@ -315,8 +315,8 @@ describe("chat rooms", () => {
   });
 
   it("takes back a decline for a few minutes", async () => {
-    const a = await person("Shaira", "female");
-    const b = await person("Zahid", "male");
+    const a = await person("Undoa", "female");
+    const b = await person("Undob", "male");
     await call("POST", `/v1/interests/${a.id}`, b.token);
     const waiting = async () => (await call("GET", "/v1/interests", a.token)).body.interests.length;
     const undo = async () => (await call("DELETE", `/v1/interests/${b.id}/decline`, a.token)).status;
@@ -329,14 +329,36 @@ describe("chat rooms", () => {
     // Only the one who declined can, and only for a while.
     await call("POST", `/v1/interests/${b.id}/decline`, a.token);
     expect((await call("DELETE", `/v1/interests/${a.id}/decline`, b.token)).status).toBe(404);
-    await db.query("UPDATE hides SET created_at = now() - interval '6 minutes' WHERE user_id = $1", [a.id]);
+    await db.query("UPDATE interests SET declined_at = now() - interval '6 minutes' WHERE to_user = $1", [a.id]);
+    expect(await undo()).toBe(404);
+    // Hiding them again doesn't start the time over.
+    await call("POST", `/v1/hides/${b.id}`, a.token);
+    expect(await undo()).toBe(404);
+    // Neither does blocking and unblocking them.
+    await db.query("UPDATE interests SET declined_at = now() WHERE to_user = $1", [a.id]);
+    await call("POST", `/v1/blocks/${b.id}`, a.token);
+    await call("DELETE", `/v1/blocks/${b.id}`, a.token);
     expect(await undo()).toBe(404);
     expect(await waiting()).toBe(0);
   });
 
+  it("never matches someone who withdrew or blocked at the same moment", async () => {
+    for (const how of ["withdraw", "block"]) for (let i = 0; i < 4; i++) {
+      const a = await person(`Race${how}a${"wxyz"[i]}`, "female");
+      const b = await person(`Race${how}b${"wxyz"[i]}`, "male");
+      await call("POST", `/v1/interests/${b.id}`, a.token);
+      const turnDown = () => how === "block" ? call("POST", `/v1/blocks/${b.id}`, a.token) : call("DELETE", `/v1/interests/${b.id}`, a.token);
+      const answer = () => call("POST", i < 2 ? `/v1/interests/${a.id}` : `/v1/interests/${a.id}/accept`, b.token);
+      const [down] = i % 2 ? await Promise.all([turnDown(), answer()]) : (await Promise.all([answer(), turnDown()])).reverse();
+      const matches = await db.query("SELECT 1 FROM matches WHERE $1 IN (user_a, user_b)", [a.id]);
+      // A withdrawal that came too late says so; a block always wins.
+      if (how === "block" || down.status === 200) expect(matches).toHaveLength(0);
+    }
+  });
+
   it("says in favourites who was already asked or matched", async () => {
-    const a = await person("Reema", "female");
-    const [b, c, d] = [await person("Imran", "male"), await person("Naseem", "male"), await person("Latheef", "male")];
+    const a = await person("Stara", "female");
+    const [b, c, d] = [await person("Starb", "male"), await person("Starc", "male"), await person("Stard", "male")];
     for (const p of [b, c, d]) await call("PUT", `/v1/favorites/${p.id}`, a.token);
     await call("POST", `/v1/interests/${b.id}`, a.token);
     await match(a, c);

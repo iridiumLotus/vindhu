@@ -256,6 +256,9 @@ ALTER TABLE blocks ADD COLUMN IF NOT EXISTS listed boolean NOT NULL DEFAULT true
 -- The inbox behind a waitlist address (see inboxKey), so other spellings of it share its email limit.
 ALTER TABLE waitlist ADD COLUMN IF NOT EXISTS email_key text;
 CREATE INDEX IF NOT EXISTS waitlist_email_key ON waitlist (email_key);
+
+-- When an interest was declined, for the few minutes it can be undone.
+ALTER TABLE interests ADD COLUMN IF NOT EXISTS declined_at timestamptz;
 `;
 
 export async function migrate(db: Db): Promise<void> {

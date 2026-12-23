@@ -66,9 +66,14 @@ class AppViewModel(val container: AppContainer, launchDemo: DemoStart? = null) :
         }
     }
 
+    /** Whose screens these are: what Android saved of someone else's is never restored for them. */
+    var userId by mutableStateOf("")
+        private set
+
     private suspend fun loadMe(): AppState = try {
         val me = container.repository.me()
         container.signedInAs(me.matrixUserId)
+        userId = me.userId
         if (me.termsAccepted) signedInState(me.profile) else AppState.NeedsTerms(me.profile)
     } catch (e: CancellationException) {
         throw e

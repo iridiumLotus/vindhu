@@ -44,17 +44,16 @@ struct VerificationOverlay: View {
                         note: Self.skipLine, chat: chat)
             case .incoming(_, let name, _, let ownDevice):
                 if ownDevice {
-                    // Accepting gives the new sign-in your chat keys, so this must not look routine.
-                    header("exclamationmark.shield.fill", "A new sign-in to your chat account wants to verify", danger: true)
-                    bodyText("Only accept if you are signing in on your other phone right now.")
-                    note("If you aren't, tap Not now. Someone else may be trying to read your chats.")
+                    // Accepting would give it your chat keys, and moving to a new phone never asks this.
+                    header("exclamationmark.shield.fill", "Another sign-in asked for your chat keys", danger: true)
+                    bodyText("Vindhu never needs this, so nothing was shared. Someone else may be trying to read your chats.")
                 } else {
                     header("checkmark.shield", "\(name) wants to check your chat's security")
                     bodyText("You'll both see 7 emoji. Compare them on a call or in person. If they match, nobody is listening in. \(notWho)")
                     note(Self.skipLine)
                 }
-                prominent("Start") { await chat.acceptVerification() }
-                plain("Not now") { await chat.cancelVerification() }
+                if !ownDevice { prominent("Start") { await chat.acceptVerification() } }
+                plain(ownDevice ? "Close" : "Not now") { await chat.cancelVerification() }
             case .starting(let name):
                 waiting("Connecting securely…", "Setting up the comparison with \(name). This can take a minute: keep Vindhu open on both phones.", chat: chat)
             case .compare(let name, let emoji):

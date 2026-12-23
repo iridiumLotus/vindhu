@@ -95,6 +95,7 @@ import org.vindhu.app.ui.screens.BlockedScreen
 import org.vindhu.app.ui.screens.DiscoverMemory
 import org.vindhu.app.data.Profile
 import org.vindhu.app.data.InterestBox
+import androidx.compose.runtime.key
 
 val LocalContainer = staticCompositionLocalOf<AppContainer> { error("No container") }
 
@@ -138,11 +139,14 @@ fun VindhuRoot(vm: AppViewModel) {
                     onSignOut = { vm.signOut() },
                     onDeleteAccount = vm::deleteAccount,
                 )
-                AppState.NeedsProfile -> ProfileEditScreen(
-                    existing = null, onSaved = vm::onProfileSaved, onBack = null,
-                    onSignOut = { vm.signOut() }, onDeleteAccount = vm::deleteAccount,
-                )
-                is AppState.Ready -> {
+                // Keyed by account: Android may bring back what was saved before the app was closed.
+                AppState.NeedsProfile -> key(vm.userId) {
+                    ProfileEditScreen(
+                        existing = null, onSaved = vm::onProfileSaved, onBack = null,
+                        onSignOut = { vm.signOut() }, onDeleteAccount = vm::deleteAccount,
+                    )
+                }
+                is AppState.Ready -> key(vm.userId) {
                     MainScaffold(vm, s)
                     // Over every screen, so a match's verification request shows wherever you are.
                     org.vindhu.app.ui.screens.VerificationOverlay(vm.container.chat)
