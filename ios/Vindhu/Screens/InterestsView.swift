@@ -11,6 +11,8 @@ struct InterestsView: View {
     var onUnstarred: (String) -> Void = { _ in }
     /// Someone may be back in Discover.
     var onWithdrawn: () -> Void = {}
+    /// How many wait for an answer, as far as this list knows.
+    var onWaiting: (Int) -> Void = { _ in }
 
     @State private var tab = "received"
     @State private var rows: [Profile] = []
@@ -45,7 +47,7 @@ struct InterestsView: View {
             }
             .padding(.horizontal, 16)
         }
-        .tabScreen("Interests", subtitle: "Accept an interest to start chatting")
+        .tabScreen("Interests", subtitle: subtitle)
         .appBackground()
         .noticeHost(notices)
         .navigationDestination(item: $openId) { id in
@@ -54,6 +56,14 @@ struct InterestsView: View {
         .task(id: tab) { await load() }
         .onChange(of: NetworkMonitor.shared.isOnline) { _, online in
             if online && loadError != nil { Task { await load() } }
+        }
+    }
+
+    private var subtitle: String {
+        switch tab {
+        case "received": "Accept an interest to start chatting"
+        case "sent": "Waiting for their answer"
+        default: "Only you can see who you star"
         }
     }
 
@@ -68,7 +78,8 @@ struct InterestsView: View {
                               onReported: { reported(p, blocked: $0, $1) }, onBlock: { Task { await block(p) } }, notices: notices)
         default:
             ProfileDetailView(profile: { var f = p; f.favorite = true; return f }(),
-                              onInterest: { Task { await interest(p) } },
+                              // Not to someone already asked or matched.
+                              onInterest: p.contact == nil ? { Task { await interest(p) } } : nil,
                               onFavorite: { on in if !on { Task { await unfavourite(p) } } },
                               onReported: { reported(p, blocked: $0, $1) }, onBlock: { Task { await block(p) } }, notices: notices)
         }
@@ -77,6 +88,7 @@ struct InterestsView: View {
     private func drop(_ p: Profile) {
         if openId == p.id { openId = nil }
         withAnimation { rows.removeAll { $0.id == p.id } }
+        if tab == "received" { onWaiting(rows.count) }
     }
 
     /// The interest was answered or withdrawn while the list was open. They may be a match now, so Chats looks again.
@@ -103,13 +115,26 @@ struct InterestsView: View {
 
     private func decline(_ p: Profile) async {
         do {
+            let index = rows.firstIndex { $0.id == p.id } ?? 0
             try await model.repository.decline(p.id)
             drop(p)
             onAnswered(p.id)
+            notices.show("Declined \(p.displayName).") { Task { await undoDecline(p, at: index) } }
         } catch where isGone(error) {
             noLongerThere(p)
         } catch {
             notices.show(friendlyMessage(error, fallback: "Couldn't decline. Check your connection and try again."))
+        }
+    }
+
+    private func undoDecline(_ p: Profile, at index: Int) async {
+        do {
+            try await model.repository.undoDecline(p.id)
+            guard tab == "received", !rows.contains(where: { $0.id == p.id }) else { return }
+            withAnimation { rows.insert(p, at: min(index, rows.count)) }
+            onWaiting(rows.count)
+        } catch {
+            notices.show("Couldn't undo that.")
         }
     }
 
@@ -130,6 +155,7 @@ struct InterestsView: View {
         do {
             let r = try await model.repository.sendInterest(p.id)
             openId = nil
+            if let i = rows.firstIndex(where: { $0.id == p.id }) { rows[i].contact = r.status }
             onAnswered(p.id)
             if r.status == "matched" { onMatch() }
             notices.show(r.status == "matched" ? "It's a match. Say salaam in Chats" : "Interest sent. If they feel the same, it's a match")
@@ -200,6 +226,7 @@ struct InterestsView: View {
                     if tab == "received" {
                         Text(statusLine(p)).font(.caption).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
                     }
+                    if let line = p.contactLine { Text(line).font(.caption).foregroundStyle(Palette.of(scheme).accent) }
                     if !p.job.isEmpty { Text(p.job).font(.caption).foregroundStyle(Palette.muted).lineLimit(1) }
                 }
                 Spacer()
@@ -258,6 +285,7 @@ struct InterestsView: View {
             }
             guard list == tab else { return }
             rows = people
+            if list == "received" { onWaiting(people.count) }
             loadError = nil
         } catch {
             if list != tab || Task.isCancelled { return }

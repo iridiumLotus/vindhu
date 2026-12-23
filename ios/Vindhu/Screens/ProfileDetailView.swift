@@ -239,6 +239,9 @@ struct ProfileDetailView: View {
                 if let onAccept {
                     Button(action: onAccept) { wide("Accept", "checkmark") }.buttonStyle(.primary)
                 }
+                if let line = profile.contactLine {
+                    Text(line).font(.subheadline).foregroundStyle(Palette.muted).frame(maxWidth: .infinity, alignment: .leading)
+                }
                 if let onInterest {
                     Button(action: onInterest) { wide("I'm interested", "heart") }.buttonStyle(.primary)
                 }

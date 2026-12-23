@@ -94,6 +94,7 @@ import org.vindhu.app.ui.screens.BackupPrompts
 import org.vindhu.app.ui.screens.BlockedScreen
 import org.vindhu.app.ui.screens.DiscoverMemory
 import org.vindhu.app.data.Profile
+import org.vindhu.app.data.InterestBox
 
 val LocalContainer = staticCompositionLocalOf<AppContainer> { error("No container") }
 
@@ -107,6 +108,8 @@ enum class Tab(val label: String, val icon: ImageVector) {
 private sealed interface Overlay {
     data class Chat(val match: Match) : Overlay
     data object EditProfile : Overlay
+    /** Edit profile, opened at its optional answers. */
+    data object AddMore : Overlay
     data object Security : Overlay
     data object Blocked : Overlay
 }
@@ -206,11 +209,14 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
     val repo = vm.container.repository
     // Chat gets ready on its own while the app is open, so the other person can write before a chat is opened here.
     var matchedNow by remember { mutableIntStateOf(0) }
+    // Someone's interest waits for an answer: a dot on the tab.
+    var waiting by remember { mutableStateOf(false) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(chat, matchedNow) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
                 try {
+                    runCatching { waiting = repo.interests(InterestBox.Received).isNotEmpty() }
                     chat.prepare(repo.matches())
                 } catch (e: Exception) {
                     // Tried again in a minute; the screens show what's wrong when it matters.
@@ -243,8 +249,8 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
             BackupPrompts(chat, restoreDismissed, onRestoreDismissed = { restoreDismissed = true })
             return
         }
-        Overlay.EditProfile -> {
-            ProfileEditScreen(existing = me, onSaved = { vm.onProfileSaved(it); overlay = null }, onBack = { overlay = null })
+        Overlay.EditProfile, Overlay.AddMore -> {
+            ProfileEditScreen(existing = me, onSaved = { vm.onProfileSaved(it); overlay = null }, onBack = { overlay = null }, startAtMore = o == Overlay.AddMore)
             return
         }
         Overlay.Security -> {
@@ -272,6 +278,7 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
                         onMatch = { matchedNow++ },
                         onUnstarred = discover::unstar,
                         onWithdrawn = discover::reset,
+                        onWaiting = { waiting = it },
                     )
                     Tab.Chats -> ChatsScreen(
                         onOpen = { overlay = Overlay.Chat(it) },
@@ -281,6 +288,7 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
                     Tab.Me -> MeScreen(
                         me = me,
                         onEdit = { overlay = Overlay.EditProfile },
+                        onAddMore = { overlay = Overlay.AddMore },
                         onSecurity = { overlay = Overlay.Security },
                         onBlocked = { overlay = Overlay.Blocked },
                         // Leaving the demo loses nothing; a real sign-out asks first.
@@ -298,7 +306,10 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
         TabBar(
             selected = tab,
             onSelect = { tab = it },
-            newMessages = unread.isNotEmpty(),
+            dots = buildMap {
+                if (waiting) put(Tab.Interests, "waiting for your answer")
+                if (unread.isNotEmpty()) put(Tab.Chats, "new messages")
+            },
             modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 10.dp),
         )
     }
@@ -328,6 +339,7 @@ private val OverlaySaver = Saver<Overlay?, String>(
         when (o) {
             is Overlay.Chat -> "chat:" + overlayJson.encodeToString(Match.serializer(), o.match)
             Overlay.EditProfile -> "edit"
+            Overlay.AddMore -> "more"
             Overlay.Security -> "security"
             Overlay.Blocked -> "blocked"
             null -> ""
@@ -337,6 +349,7 @@ private val OverlaySaver = Saver<Overlay?, String>(
         when {
             s.startsWith("chat:") -> runCatching { Overlay.Chat(overlayJson.decodeFromString(Match.serializer(), s.removePrefix("chat:"))) }.getOrNull()
             s == "edit" -> Overlay.EditProfile
+            s == "more" -> Overlay.AddMore
             s == "security" -> Overlay.Security
             s == "blocked" -> Overlay.Blocked
             else -> null
@@ -349,7 +362,7 @@ private val OverlaySaver = Saver<Overlay?, String>(
  * refracts more than it blurs, so text scrolling underneath stayed readable through it.
  */
 @Composable
-private fun TabBar(selected: Tab, onSelect: (Tab) -> Unit, newMessages: Boolean, modifier: Modifier = Modifier) {
+private fun TabBar(selected: Tab, onSelect: (Tab) -> Unit, dots: Map<Tab, String>, modifier: Modifier = Modifier) {
     val palette = LocalPalette.current
     val itemWidth = 82.dp
     // The tabs have a fixed width: with very large text the labels stop growing before they're cut off.
@@ -373,7 +386,7 @@ private fun TabBar(selected: Tab, onSelect: (Tab) -> Unit, newMessages: Boolean,
             Row(Modifier.selectableGroup()) {
                 Tab.entries.forEach { t ->
                     val active = t == selected
-                    val dot = t == Tab.Chats && newMessages
+                    val dot = dots[t]
                     Column(
                         Modifier
                             .width(itemWidth)
@@ -384,7 +397,7 @@ private fun TabBar(selected: Tab, onSelect: (Tab) -> Unit, newMessages: Boolean,
                                 indication = null,
                                 role = Role.Tab,
                             ) { onSelect(t) }
-                            .semantics { if (dot) contentDescription = "${t.label}, new messages" },
+                            .semantics { if (dot != null) contentDescription = "${t.label}, $dot" },
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
                     ) {
@@ -395,7 +408,7 @@ private fun TabBar(selected: Tab, onSelect: (Tab) -> Unit, newMessages: Boolean,
                                 tint = if (active) palette.accent else palette.textMuted,
                                 modifier = Modifier.size(22.dp),
                             )
-                            if (dot) Box(Modifier.align(Alignment.TopEnd).offset(x = 4.dp, y = (-2).dp).size(9.dp).background(palette.accent, CircleShape))
+                            if (dot != null) Box(Modifier.align(Alignment.TopEnd).offset(x = 4.dp, y = (-2).dp).size(9.dp).background(palette.accent, CircleShape))
                         }
                         CompositionLocalProvider(LocalDensity provides labelDensity) {
                             Text(

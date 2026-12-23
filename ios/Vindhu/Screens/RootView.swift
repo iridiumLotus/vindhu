@@ -75,6 +75,8 @@ struct MainTabs: View {
     @State private var comebacks = 0
     /// Goes up on a new match, so chat is made ready for it at once.
     @State private var matchedNow = 0
+    /// Interests waiting for an answer, shown on the tab.
+    @State private var waiting = 0
     @Environment(\.scenePhase) private var scenePhase
 
     init(me: Profile) { _me = State(initialValue: me) }
@@ -88,8 +90,10 @@ struct MainTabs: View {
             }
             Tab("Interests", systemImage: "heart.fill", value: MainTab.interests) {
                 NavigationStack { InterestsView(onMatched: { matchedNow += 1; tab = .chats }, onAnswered: { answered.append($0) }, onMatch: { matchedNow += 1 },
-                                                onUnstarred: { unstarred.append($0) }, onWithdrawn: { comebacks += 1 }) }
+                                                onUnstarred: { unstarred.append($0) }, onWithdrawn: { comebacks += 1 },
+                                                onWaiting: { waiting = $0 }) }
             }
+            .badge(waiting)
             Tab("Chats", systemImage: "bubble.left.and.bubble.right.fill", value: MainTab.chats) {
                 NavigationStack { ChatsView(autoOpenFirst: model.demoStart == .chat || model.demoStart == .verify, onLeftMatch: { comebacks += 1 }) }
             }
@@ -107,6 +111,7 @@ struct MainTabs: View {
         // Chat gets ready on its own while the app is open, so the other person can write before a chat is opened here.
         .task(id: "\(scenePhase == .active)-\(matchedNow)") {
             while scenePhase == .active, !Task.isCancelled {
+                if let received = try? await model.repository.interests(.received) { waiting = received.count }
                 if let matches = try? await model.repository.matches() { await model.chat.prepare(matches) }
                 try? await Task.sleep(for: .seconds(60))
             }

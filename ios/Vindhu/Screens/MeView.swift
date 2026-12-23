@@ -5,6 +5,7 @@ struct MeView: View {
     @Binding var me: Profile
     var onUnblocked: () -> Void = {}
     @State private var editing = false
+    @State private var addingMore = false
     @State private var confirmDelete = false
     /// Applied app-wide in VindhuApp.
     @AppStorage(ThemeMode.storageKey) private var themeMode = ThemeMode.system.rawValue
@@ -26,7 +27,7 @@ struct MeView: View {
                 VStack(spacing: 0) {
                     // A quiet offer, only while nothing is filled in. No progress bar or reminders.
                     if (me.details ?? [:]).isEmpty && (me.interests ?? []).isEmpty {
-                        row("Add more about you", "plus.circle") { editing = true }
+                        row("Add more about you", "plus.circle") { addingMore = true }
                         Divider().padding(.leading, 56)
                     }
                     row("Edit profile", "pencil") { editing = true }
@@ -53,6 +54,9 @@ struct MeView: View {
         .appBackground()
         .navigationDestination(isPresented: $editing) {
             ProfileEditView(existing: me) { me = $0 }
+        }
+        .navigationDestination(isPresented: $addingMore) {
+            ProfileEditView(existing: me, startAtMore: true) { me = $0 }
         }
         .navigationDestination(isPresented: $confirmDelete) {
             DeleteAccountView { model.deleteAccount() }

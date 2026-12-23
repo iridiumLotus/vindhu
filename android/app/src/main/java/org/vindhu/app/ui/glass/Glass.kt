@@ -174,11 +174,21 @@ fun GlassIconButton(
 ) {
     val palette = LocalPalette.current
     val source = remember { MutableInteractionSource() }
+    if (onArt) {
+        // No glass here: it turns pale over light flowers and hides the icon.
+        Box(
+            modifier.size(size).alpha(if (enabled) 1f else 0.4f).background(Color.Black.copy(alpha = 0.55f), CircleShape)
+                .clickable(interactionSource = source, indication = null, enabled = enabled, role = Role.Button, onClick = onClick),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, contentDescription, tint = iconTint ?: Color.White, modifier = Modifier.size(size * 0.46f))
+        }
+        return
+    }
     Panel(
         modifier = modifier
             .size(size)
             .alpha(if (enabled) 1f else 0.4f)
-            .then(if (onArt) Modifier.background(Color.Black.copy(alpha = 0.5f), CircleShape) else Modifier)
             .clickable(interactionSource = source, indication = null, enabled = enabled, role = Role.Button, onClick = onClick),
         shape = CircleShape,
         tint = if (selected) palette.accentSoft else null,

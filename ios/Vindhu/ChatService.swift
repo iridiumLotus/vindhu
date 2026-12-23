@@ -1861,7 +1861,8 @@ private final class VerificationDelegate: SessionVerificationControllerDelegate,
     }
 
     func didCancel() {
-        guard let owner else { return }
+        // Already closed here, by whoever cancelled: nothing to tell them.
+        guard let owner, owner.verification.state != .idle else { return }
         owner.verification.set(.cancelled(name: owner.verifyingName, mismatch: owner.saidMismatch))
     }
 

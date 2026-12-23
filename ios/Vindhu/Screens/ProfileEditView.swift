@@ -6,6 +6,8 @@ struct ProfileEditView: View {
     @Environment(\.dismiss) private var dismiss
 
     var existing: Profile?
+    /// Opens at the optional answers.
+    var startAtMore = false
     var onSaved: ((Profile) -> Void)?
 
     @State private var name = ""
@@ -35,6 +37,8 @@ struct ProfileEditView: View {
     @State private var loadedAnswers: String?
     @State private var confirmDiscard = false
     @State private var deleting = false
+    @State private var jumped = false
+    @Environment(\.dynamicTypeSize) private var textSize
 
     // Days are counted in UTC, like the server does: some places skipped a midnight, and it decides who is 18.
     fileprivate static let utcCalendar: Calendar = {
@@ -84,11 +88,48 @@ struct ProfileEditView: View {
 
     // Split into parts: one long modifier chain is too much for the Swift type checker.
     var body: some View {
-        leaving(form)
+        leaving(saving(openingAtMore))
             .sheet(isPresented: $pickingBirthDate) {
                 BirthDatePicker { birthDate = $0; pickingBirthDate = false }
                     .presentationDetents([.medium, .large])
             }
+    }
+
+    private var openingAtMore: some View {
+        ScrollViewReader { scroll in
+            form.task {
+                guard startAtMore, !jumped else { return }
+                jumped = true
+                // Once the form is laid out.
+                try? await Task.sleep(for: .milliseconds(150))
+                scroll.scrollTo("more", anchor: .top)
+            }
+        }
+    }
+
+    /// Save stays in view once something changed: the form is long. So does what went wrong.
+    private func saving<V: View>(_ content: V) -> some View {
+        content
+            .toolbar {
+                if changed && existing != nil {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button(busy ? "Saving…" : "Save", action: check).disabled(!missing.isEmpty || busy)
+                    }
+                }
+            }
+            .safeAreaInset(edge: .top) {
+                if existing != nil, let error {
+                    Text(error).font(.subheadline).foregroundStyle(.red).padding(.horizontal, 20).padding(.vertical, 8)
+                        .frame(maxWidth: .infinity, alignment: .leading).background(.bar)
+                }
+            }
+    }
+
+    /// Saves, after a question if status and looking for don't fit together.
+    private func check() {
+        let changed = marital != existing?.maritalStatus || lookingFor != existing?.lookingFor
+        mismatch = changed ? statusMismatch(gender: gender, maritalStatus: marital, lookingFor: lookingFor) : nil
+        if mismatch == nil { Task { await save() } }
     }
 
     /// Asks before unsaved changes are lost.
@@ -226,11 +267,12 @@ struct ProfileEditView: View {
                     }
                     .padding(.horizontal, 6)
                     .padding(.top, 10)
+                    .id("more")
                     ForEach(detailFields, id: \.key) { f in
                         field(f.label, "") { Choices(options: f.options.map { ($0.value, $0.choice) }, selection: detailBinding(f.key)) }
                     }
                     field("Interests (up to \(maxInterests))", "") {
-                        ChipFlow(spacing: 8, lineSpacing: 0) {
+                        ChipFlow(spacing: 8, lineSpacing: textSize.isAccessibilitySize ? 8 : 0) {
                             ForEach(interestOptions, id: \.0) { key, label in
                                 let on = interests.contains(key)
                                 InterestChip(label: label, selected: on) {
@@ -241,12 +283,8 @@ struct ProfileEditView: View {
                         }
                     }
                 }
-                if let error { Text(error).foregroundStyle(.red) }
-                Button {
-                    let changed = marital != existing?.maritalStatus || lookingFor != existing?.lookingFor
-                    mismatch = changed ? statusMismatch(gender: gender, maritalStatus: marital, lookingFor: lookingFor) : nil
-                    if mismatch == nil { Task { await save() } }
-                } label: {
+                if existing == nil, let error { Text(error).foregroundStyle(.red) }
+                Button(action: check) {
                     Text(busy ? "Saving…" : "Save profile").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 8)
                 }
                 .buttonStyle(.primary)

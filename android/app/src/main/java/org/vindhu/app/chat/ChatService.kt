@@ -647,6 +647,8 @@ class MatrixChatService(
         override fun didFail() = failVerification()
 
         override fun didCancel() {
+            // Already closed here, by whoever cancelled: nothing to tell them.
+            if (verificationState.value == VerificationState.Idle) return
             verificationState.value = VerificationState.Cancelled(verifyingName, mismatch = saidMismatch)
         }
 

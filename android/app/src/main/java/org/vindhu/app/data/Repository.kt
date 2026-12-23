@@ -14,6 +14,8 @@ interface VindhuRepository {
     suspend fun interests(box: InterestBox): List<Interest>
     suspend fun accept(userId: String): InterestResult
     suspend fun decline(userId: String)
+    /** Right after declining: their interest waits for an answer again. */
+    suspend fun undoDecline(userId: String)
     /** Take back an interest I sent that hasn't been answered. */
     suspend fun withdrawInterest(userId: String)
     suspend fun setFavorite(userId: String, favorite: Boolean)
@@ -41,6 +43,7 @@ class RemoteRepository(private val api: ApiClient) : VindhuRepository {
     override suspend fun interests(box: InterestBox) = api.interests(box)
     override suspend fun accept(userId: String) = api.accept(userId)
     override suspend fun decline(userId: String) = api.decline(userId)
+    override suspend fun undoDecline(userId: String) = api.undoDecline(userId)
     override suspend fun withdrawInterest(userId: String) = api.withdrawInterest(userId)
     override suspend fun setFavorite(userId: String, favorite: Boolean) = api.setFavorite(userId, favorite)
     override suspend fun favorites() = api.favorites()
@@ -128,7 +131,18 @@ class DemoRepository : VindhuRepository {
         return InterestResult("matched", match.id)
     }
 
-    override suspend fun decline(userId: String) { pause(); received.removeAll { it.profile.id == userId } }
+    private val declined = mutableListOf<Interest>()
+
+    override suspend fun decline(userId: String) {
+        pause()
+        declined += received.filter { it.profile.id == userId }
+        received.removeAll { it.profile.id == userId }
+    }
+
+    override suspend fun undoDecline(userId: String) {
+        received += declined.filter { it.profile.id == userId }
+        declined.removeAll { it.profile.id == userId }
+    }
 
     override suspend fun withdrawInterest(userId: String) { pause(); sent -= userId }
 

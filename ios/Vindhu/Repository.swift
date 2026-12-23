@@ -13,6 +13,8 @@ protocol VindhuRepository: AnyObject {
     func interests(_ box: InterestBox) async throws -> [Interest]
     func accept(_ id: String) async throws -> InterestResult
     func decline(_ id: String) async throws
+    /// Right after declining: their interest waits for an answer again.
+    func undoDecline(_ id: String) async throws
     /// Take back an interest I sent that hasn't been answered.
     func withdrawInterest(_ id: String) async throws
     func setFavorite(_ id: String, _ on: Bool) async throws
@@ -45,6 +47,7 @@ final class RemoteRepository: VindhuRepository {
     func interests(_ box: InterestBox) async throws -> [Interest] { try await api.interests(box) }
     func accept(_ id: String) async throws -> InterestResult { try await api.accept(id) }
     func decline(_ id: String) async throws { try await api.decline(id) }
+    func undoDecline(_ id: String) async throws { try await api.undoDecline(id) }
     func withdrawInterest(_ id: String) async throws { try await api.withdrawInterest(id) }
     func setFavorite(_ id: String, _ on: Bool) async throws { try await api.setFavorite(id, on) }
     func favorites() async throws -> [Profile] { try await api.favorites() }
@@ -131,7 +134,15 @@ final class DemoRepository: VindhuRepository {
         return InterestResult(status: "matched", matchId: m.id)
     }
 
-    func decline(_ id: String) async throws { received.removeAll { $0.profile.id == id } }
+    private var declined: [Interest] = []
+    func decline(_ id: String) async throws {
+        declined += received.filter { $0.profile.id == id }
+        received.removeAll { $0.profile.id == id }
+    }
+    func undoDecline(_ id: String) async throws {
+        received += declined.filter { $0.profile.id == id }
+        declined.removeAll { $0.profile.id == id }
+    }
     func withdrawInterest(_ id: String) async throws { await pause(); sent.remove(id) }
     func setFavorite(_ id: String, _ on: Bool) async throws { if on { favoriteIds.insert(id) } else { favoriteIds.remove(id) } }
     func favorites() async throws -> [Profile] { profiles.filter { favoriteIds.contains($0.id) } }

@@ -161,6 +161,8 @@ fun ProfileDetail(
     onAccept: (() -> Unit)? = null,
     onDecline: (() -> Unit)? = null,
     onFavorite: ((Boolean) -> Unit)? = null,
+    /** In place of the button, for someone already asked or matched. */
+    contactLine: String? = null,
     onHide: (() -> Unit)? = null,
     onReport: (() -> Unit)? = null,
     onBlock: (() -> Unit)? = null,
@@ -255,6 +257,9 @@ fun ProfileDetail(
                 if (onDecline != null) ActionButton("Decline", onDecline, Modifier.weight(1f), icon = Icons.Rounded.Close)
                 if (onAccept != null) ActionButton("Accept", onAccept, Modifier.weight(1f), prominent = true, icon = Icons.Rounded.Check)
                 if (onInterest != null) ActionButton("I'm interested", onInterest, Modifier.weight(1f), prominent = true, icon = Icons.Rounded.FavoriteBorder)
+                if (contactLine != null) {
+                    Text(contactLine, style = MaterialTheme.typography.bodyMedium, color = palette.textMuted, modifier = Modifier.weight(1f))
+                }
                 if (onWithdraw != null) ActionButton("Withdraw interest", onWithdraw, Modifier.weight(1f), icon = Icons.AutoMirrored.Rounded.Undo)
                 if (onFavorite != null) {
                     val fav = profile.favorite == true

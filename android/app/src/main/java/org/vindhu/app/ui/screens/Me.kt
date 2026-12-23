@@ -61,7 +61,7 @@ import org.vindhu.app.ui.theme.LocalPalette
 import androidx.compose.material.icons.rounded.Block
 
 @Composable
-fun MeScreen(me: Profile, onEdit: () -> Unit, onSecurity: () -> Unit, onBlocked: () -> Unit, onSignOut: () -> Unit, onDelete: () -> Unit) {
+fun MeScreen(me: Profile, onEdit: () -> Unit, onAddMore: () -> Unit, onSecurity: () -> Unit, onBlocked: () -> Unit, onSignOut: () -> Unit, onDelete: () -> Unit) {
     val palette = LocalPalette.current
     val container = LocalContainer.current
     val demo = container.demo
@@ -94,7 +94,7 @@ fun MeScreen(me: Profile, onEdit: () -> Unit, onSecurity: () -> Unit, onBlocked:
         Panel(Modifier.padding(horizontal = 16.dp).fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
             Column(Modifier.padding(vertical = 6.dp)) {
                 // A quiet offer, only while nothing is filled in. No progress bar or reminders.
-                if (me.details.isEmpty() && me.interests.isEmpty()) MenuRow(Icons.Rounded.AddCircleOutline, "Add more about you", onClick = onEdit)
+                if (me.details.isEmpty() && me.interests.isEmpty()) MenuRow(Icons.Rounded.AddCircleOutline, "Add more about you", onClick = onAddMore)
                 MenuRow(Icons.Rounded.Edit, "Edit profile", onClick = onEdit)
                 MenuRow(Icons.Rounded.Shield, "Privacy & security", onClick = onSecurity)
                 MenuRow(Icons.Rounded.Block, "Blocked people", onClick = onBlocked)

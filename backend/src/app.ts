@@ -155,6 +155,8 @@ interface ProfileRow {
   details: Record<string, string>;
   interests: string[];
   favorite?: boolean;
+  /** Favourites only: "matched", "sent" (I've asked them), or null. */
+  contact?: string | null;
 }
 
 const PROFILE_COLS = `p.user_id, p.display_name, p.gender, p.birth_date, p.atoll, p.island, p.job, p.education,
@@ -184,6 +186,7 @@ function publicProfile(r: ProfileRow, nameVisible = false) {
     details: r.details,
     interests: r.interests,
     ...(r.favorite === undefined ? {} : { favorite: r.favorite }),
+    ...(r.contact ? { contact: r.contact } : {}),
   };
 }
 
@@ -1088,6 +1091,21 @@ export async function buildApp(deps: AppDeps) {
     return { status: "declined" };
   });
 
+  /** Undo, right after declining: their interest waits for an answer again. */
+  app.delete("/v1/interests/:id/decline", { preHandler: authenticate }, async (req, reply) => {
+    const from = uuid.parse((req.params as { id: string }).id);
+    if ((await isBanned(from)) || (await isBlockedEitherWay(req.uid, from))) return reply.code(404).send({ error: "not_found" });
+    const rows = await db.query(
+      `UPDATE interests SET status = 'pending' WHERE from_user = $1 AND to_user = $2 AND status = 'declined'
+         AND EXISTS (SELECT 1 FROM hides h WHERE h.user_id = $2 AND h.target_id = $1 AND h.created_at > now() - interval '5 minutes')
+       RETURNING 1`,
+      [from, req.uid],
+    );
+    if (rows.length === 0) return reply.code(404).send({ error: "not_found" });
+    await db.query("DELETE FROM hides WHERE user_id = $1 AND target_id = $2", [req.uid, from]);
+    return { status: "pending" };
+  });
+
   // ---- Not for me -------------------------------------------------------------
 
   /** Leaves [target] out of [uid]'s Discover for a while. Hiding again starts the time over. */
@@ -1136,7 +1154,10 @@ export async function buildApp(deps: AppDeps) {
 
   app.get("/v1/favorites", { preHandler: authenticate }, async (req) => {
     const rows = await db.query<ProfileRow>(
-      `SELECT ${PROFILE_COLS}, true AS favorite FROM favorites f JOIN profiles p ON p.user_id = f.target_id
+      `SELECT ${PROFILE_COLS}, true AS favorite,
+         CASE WHEN EXISTS (SELECT 1 FROM matches m WHERE (m.user_a = $1 AND m.user_b = p.user_id) OR (m.user_b = $1 AND m.user_a = p.user_id)) THEN 'matched'
+              WHEN EXISTS (SELECT 1 FROM interests i WHERE i.from_user = $1 AND i.to_user = p.user_id) THEN 'sent' END AS contact
+       FROM favorites f JOIN profiles p ON p.user_id = f.target_id
          JOIN users u ON u.id = p.user_id
        WHERE f.user_id = $1 AND NOT u.banned
          AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.blocker = $1 AND b.blocked = p.user_id) OR (b.blocker = p.user_id AND b.blocked = $1))

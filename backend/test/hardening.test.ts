@@ -314,6 +314,37 @@ describe("chat rooms", () => {
     expect(await db.query("SELECT 1 FROM pair_cleanups")).toHaveLength(0);
   });
 
+  it("takes back a decline for a few minutes", async () => {
+    const a = await person("Shaira", "female");
+    const b = await person("Zahid", "male");
+    await call("POST", `/v1/interests/${a.id}`, b.token);
+    const waiting = async () => (await call("GET", "/v1/interests", a.token)).body.interests.length;
+    const undo = async () => (await call("DELETE", `/v1/interests/${b.id}/decline`, a.token)).status;
+    expect(await undo()).toBe(404); // Nothing declined yet.
+    await call("POST", `/v1/interests/${b.id}/decline`, a.token);
+    expect(await waiting()).toBe(0);
+    expect(await undo()).toBe(200);
+    expect(await waiting()).toBe(1);
+    expect(await db.query("SELECT 1 FROM hides WHERE user_id = $1", [a.id])).toHaveLength(0);
+    // Only the one who declined can, and only for a while.
+    await call("POST", `/v1/interests/${b.id}/decline`, a.token);
+    expect((await call("DELETE", `/v1/interests/${a.id}/decline`, b.token)).status).toBe(404);
+    await db.query("UPDATE hides SET created_at = now() - interval '6 minutes' WHERE user_id = $1", [a.id]);
+    expect(await undo()).toBe(404);
+    expect(await waiting()).toBe(0);
+  });
+
+  it("says in favourites who was already asked or matched", async () => {
+    const a = await person("Reema", "female");
+    const [b, c, d] = [await person("Imran", "male"), await person("Naseem", "male"), await person("Latheef", "male")];
+    for (const p of [b, c, d]) await call("PUT", `/v1/favorites/${p.id}`, a.token);
+    await call("POST", `/v1/interests/${b.id}`, a.token);
+    await match(a, c);
+    const list = (await call("GET", "/v1/favorites", a.token)).body.profiles as { id: string; contact?: string }[];
+    const of = (p: { id: string }) => list.find((x) => x.id === p.id)?.contact;
+    expect([of(b), of(c), of(d)]).toEqual(["sent", "matched", undefined]);
+  });
+
   it("answers for someone banned as for someone who left", async () => {
     const a = await person("Hawwa", "female");
     const b = await person("Yoosuf", "male");

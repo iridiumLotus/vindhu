@@ -27,6 +27,8 @@ data class Profile(
     /** Optional answers keyed by [org.vindhu.app.ui.DetailFields] (smoking, children, ...). */
     val details: Map<String, String> = emptyMap(),
     val interests: List<String> = emptyList(),
+    /** In Favourites: "matched", or "sent" when I've already asked them. */
+    val contact: String? = null,
 )
 
 @Serializable

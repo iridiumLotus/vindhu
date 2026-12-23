@@ -117,6 +117,10 @@ import org.vindhu.app.ui.components.notice
 import org.vindhu.app.data.isGone
 import org.vindhu.app.ui.ProfileSaver
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.material3.TextButton
 
 /** The people loaded in Discover and the card you were on, kept while you look at the other tabs or a chat. */
 @Stable
@@ -175,6 +179,14 @@ fun DiscoverScreen(memory: DiscoverMemory, myGender: String, openFirst: Boolean 
     }
     var loadingMore by remember { mutableStateOf(false) }
     var showFilter by remember { mutableStateOf(false) }
+    /** Whether they've found out that the next person is further down. */
+    var swiped by remember { mutableStateOf(prefs.getBoolean("swiped", false)) }
+    val filtering = filter != DiscoverFilter()
+    fun applyFilter(f: DiscoverFilter) {
+        filter = f
+        saveFilter(prefs, f)
+        showFilter = false
+    }
     var openId by remember { mutableStateOf<String?>(null) }
     var reporting by rememberSaveable(stateSaver = ProfileSaver) { mutableStateOf<Profile?>(null) }
 
@@ -257,17 +269,33 @@ fun DiscoverScreen(memory: DiscoverMemory, myGender: String, openFirst: Boolean 
             val state = loader.state
             // Only a real total: with more to load, the number here would just be the first page.
             val count = profiles.size.takeIf { it > 0 && memory.nextCursor == null && state is Loadable.Loaded }
-            ScreenHeader("Discover", count?.let { if (it == 1) "1 person matches your filters" else "$it people match your filters" }) {
-                GlassIconButton(Icons.Rounded.Tune, "Filters", { showFilter = true })
+            val howTo = "Swipe up to see the next person".takeIf { !swiped && profiles.size > 1 && state is Loadable.Loaded }
+            ScreenHeader("Discover", howTo ?: count?.let { if (it == 1) "1 person matches your filters" else "$it people match your filters" }) {
+                Box {
+                    GlassIconButton(Icons.Rounded.Tune, if (filtering) "Filters, on" else "Filters", { showFilter = true })
+                    if (filtering) Box(Modifier.align(Alignment.TopEnd).size(12.dp).background(LocalPalette.current.accent, CircleShape))
+                }
             }
             when {
                 state is Loadable.Loading && !memory.has(filter) -> Loading()
                 state is Loadable.Failed -> ErrorRetry(state.message, onRetry = loader::retry)
                 profiles.isEmpty() && memory.nextCursor == null ->
-                    CenteredMessage("That's everyone for now", "Try widening your filters, or check back later.")
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        CenteredMessage(
+                            "That's everyone for now",
+                            if (filtering) "Your filters may be leaving people out." else "New people join all the time. Check back later.",
+                        )
+                        if (filtering) ActionButton("Clear filters", { applyFilter(DiscoverFilter()) })
+                    }
                 else -> {
                     val pager = rememberPagerState(memory.page) { profiles.size }
-                    LaunchedEffect(pager.currentPage) { memory.page = pager.currentPage }
+                    LaunchedEffect(pager.currentPage) {
+                        memory.page = pager.currentPage
+                        if (pager.currentPage > 0 && !swiped) {
+                            swiped = true
+                            prefs.edit().putBoolean("swiped", true).apply()
+                        }
+                    }
                     LaunchedEffect(memory.showCard) {
                         memory.showCard?.let { pager.scrollToPage(it) }
                         memory.showCard = null
@@ -330,11 +358,7 @@ fun DiscoverScreen(memory: DiscoverMemory, myGender: String, openFirst: Boolean 
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = LocalPalette.current.base,
         ) {
-            FilterSheet(filter, lookingForOptions(if (myGender == "female") "male" else "female")) {
-                filter = it
-                saveFilter(prefs, it)
-                showFilter = false
-            }
+            FilterSheet(filter, lookingForOptions(if (myGender == "female") "male" else "female"), ::applyFilter)
         }
     }
 }
@@ -369,8 +393,7 @@ private fun FilterChoices(title: String, options: List<Pair<String, String>>, se
             if (selected.isEmpty()) Text("Any", style = MaterialTheme.typography.titleMedium, color = palette.accent)
         }
         Spacer(Modifier.height(8.dp))
-        // No extra space between rows: each chip's touch area is already taller than the chip.
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(chipRowGap())) {
             options.forEach { (value, label) ->
                 InterestChip(label, value in selected) { onChange(if (value in selected) selected - value else selected + value) }
             }
@@ -392,7 +415,10 @@ private fun FilterSheet(current: DiscoverFilter, seekingOptions: List<Pair<Strin
     // Only the slider row spans the sheet's full width; everything else is inset.
     val side = Modifier.padding(horizontal = 24.dp)
     Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
-        Text("Filters", style = MaterialTheme.typography.titleLarge, color = palette.text, modifier = side)
+        Row(side, verticalAlignment = Alignment.CenterVertically) {
+            Text("Filters", style = MaterialTheme.typography.titleLarge, color = palette.text, modifier = Modifier.weight(1f))
+            if (current != DiscoverFilter()) TextButton({ onApply(DiscoverFilter()) }) { Text("Clear filters", color = palette.accent) }
+        }
         Spacer(Modifier.height(20.dp))
         Row(side, verticalAlignment = Alignment.CenterVertically) {
             Text("Age", style = MaterialTheme.typography.titleMedium, color = palette.text, modifier = Modifier.weight(1f))
@@ -488,6 +514,8 @@ fun ProfileCard(
     onOpen: (() -> Unit)? = null,
 ) {
     val palette = DarkPalette
+    // The menu opens on the app's own background, not on the dark card.
+    val menuDanger = LocalPalette.current.danger
     val cardHaze = rememberHazeState()
     var confirmBlock by remember { mutableStateOf(false) }
     if (confirmBlock && onBlock != null) {
@@ -495,6 +523,8 @@ fun ProfileCard(
     }
     val open = if (onOpen != null) {
         Modifier.clickable(remember { MutableInteractionSource() }, indication = null, role = Role.Button, onClickLabel = "Open profile", onClick = onOpen)
+            // A sideways swipe isn't a tap.
+            .draggable(rememberDraggableState {}, Orientation.Horizontal)
     } else Modifier
     Box(modifier.clip(RoundedCornerShape(24.dp)).then(open)) {
         // The art is the haze source for the small glass buttons on the card.
@@ -510,7 +540,7 @@ fun ProfileCard(
                         DropdownMenu(menu, { menu = false }) {
                             if (onHide != null) DropdownMenuItem(text = { Text("Not for me") }, onClick = { menu = false; onHide() })
                             DropdownMenuItem(text = { Text("Report") }, onClick = { menu = false; onReport() })
-                            DropdownMenuItem(text = { Text("Block", color = palette.danger) }, onClick = { menu = false; confirmBlock = true })
+                            DropdownMenuItem(text = { Text("Block", color = menuDanger) }, onClick = { menu = false; confirmBlock = true })
                         }
                     }
                 }

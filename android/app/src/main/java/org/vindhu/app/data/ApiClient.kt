@@ -108,6 +108,7 @@ class ApiClient(
         get<InterestsResponse>("/v1/interests?box=${box.name.lowercase()}").interests
     suspend fun accept(userId: String): InterestResult = post("/v1/interests/$userId/accept")
     suspend fun decline(userId: String) { raw("POST", "/v1/interests/$userId/decline") }
+    suspend fun undoDecline(userId: String) { raw("DELETE", "/v1/interests/$userId/decline") }
     suspend fun withdrawInterest(userId: String) { raw("DELETE", "/v1/interests/$userId") }
     suspend fun setFavorite(userId: String, favorite: Boolean) {
         raw(if (favorite) "PUT" else "DELETE", "/v1/favorites/$userId")

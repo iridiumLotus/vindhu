@@ -24,6 +24,17 @@ struct Profile: Codable, Identifiable, Hashable {
     /// Optional answers keyed by `detailFields` (smoking, children, ...). Optional so older JSON still decodes.
     var details: [String: String]?
     var interests: [String]?
+    /// In Favourites: "matched", or "sent" when I've already asked them.
+    var contact: String?
+
+    /// Shown instead of "I'm interested" to someone already asked or matched.
+    var contactLine: String? {
+        switch contact {
+        case "matched": "You're matched. Say salaam in Chats"
+        case "sent": "Interest sent"
+        default: nil
+        }
+    }
 
     var maritalLabel: String {
         switch maritalStatus {
@@ -138,7 +149,7 @@ extension DiscoverFilter {
 
     /// What someone looked for is theirs too: it goes with their account.
     static func forget() {
-        for name in ["minAge", "maxAge", "atoll", "maritalStatus", "lookingFor", "owner"] {
+        for name in ["minAge", "maxAge", "atoll", "maritalStatus", "lookingFor", "owner", "swiped"] {
             UserDefaults.standard.removeObject(forKey: "discover.\(name)")
         }
     }

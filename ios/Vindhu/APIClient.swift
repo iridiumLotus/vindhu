@@ -127,6 +127,7 @@ final class APIClient: @unchecked Sendable {
     }
     func accept(_ id: String) async throws -> InterestResult { try await post("/v1/interests/\(id)/accept") }
     func decline(_ id: String) async throws { try await raw("POST", "/v1/interests/\(id)/decline") }
+    func undoDecline(_ id: String) async throws { try await raw("DELETE", "/v1/interests/\(id)/decline") }
     func withdrawInterest(_ id: String) async throws { try await raw("DELETE", "/v1/interests/\(id)") }
     func setFavorite(_ id: String, _ on: Bool) async throws { try await raw(on ? "PUT" : "DELETE", "/v1/favorites/\(id)") }
     func favorites() async throws -> [Profile] {

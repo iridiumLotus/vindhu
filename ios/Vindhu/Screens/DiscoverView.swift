@@ -19,6 +19,8 @@ struct DiscoverView: View {
     // Several answers, as "a,b".
     @AppStorage("discover.maritalStatus") private var maritalStatus = ""
     @AppStorage("discover.lookingFor") private var lookingFor = ""
+    /// Whether they've found out that the next person is further down.
+    @AppStorage("discover.swiped") private var swiped = false
     @State private var profiles: [Profile] = []
     /// Where the next page starts; nil when everyone has been loaded.
     @State private var nextCursor: String?
@@ -54,7 +56,13 @@ struct DiscoverView: View {
             } else if let loadError {
                 ErrorRetryView(message: loadError, onRetry: { attempt += 1 })
             } else if profiles.isEmpty {
-                EmptyStateView(title: "That's everyone for now", message: "Try widening your filters, or check back later.", systemImage: "sparkles")
+                ContentUnavailableView {
+                    Label("That's everyone for now", systemImage: "sparkles")
+                } description: {
+                    Text(filtering ? "Your filters may be leaving people out." : "New people join all the time. Check back later.").foregroundStyle(Palette.muted)
+                } actions: {
+                    if filtering { Button("Clear filters") { apply(DiscoverFilter()) }.buttonStyle(.bordered) }
+                }
             } else {
                 ScrollView(.vertical) {
                     LazyVStack(spacing: 16) {
@@ -78,6 +86,9 @@ struct DiscoverView: View {
                 .scrollTargetBehavior(.viewAligned)
                 // A new list starts at the top.
                 .id(loadedAt)
+                .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y > 200 } action: { _, moved in
+                    if moved { swiped = true }
+                }
                 .scrollIndicators(.hidden)
                 // The next card would sit under the tab bar and tint its glass; keep cards above it.
                 .clipped()
@@ -91,20 +102,16 @@ struct DiscoverView: View {
             }
             .buttonStyle(.glass)
             .buttonBorderShape(.circle)
-            .accessibilityLabel("Filters")
+            .overlay(alignment: .topTrailing) {
+                if filtering { Circle().fill(Palette.tint).frame(width: 12, height: 12).allowsHitTesting(false) }
+            }
+            .accessibilityLabel(filtering ? "Filters, on" : "Filters")
         }
         .appBackground()
         .noticeHost(notices)
         .sheet(isPresented: $showFilter) {
-            FilterSheet(filter: filter, seekingOptions: seekingOptions) { f in
-                minAge = f.minAge
-                maxAge = f.maxAge
-                atoll = f.atoll ?? ""
-                maritalStatus = f.maritalStatus.sorted().joined(separator: ",")
-                lookingFor = f.lookingFor.sorted().joined(separator: ",")
-                showFilter = false
-            }
-            .presentationDetents([.large])
+            FilterSheet(filter: filter, seekingOptions: seekingOptions, onApply: apply)
+                .presentationDetents([.large])
         }
         .navigationDestination(item: $openId) { id in
             if let p = profiles.first(where: { $0.id == id }) {
@@ -133,6 +140,17 @@ struct DiscoverView: View {
         }
     }
 
+    private var filtering: Bool { filter != DiscoverFilter() }
+
+    private func apply(_ f: DiscoverFilter) {
+        minAge = f.minAge
+        maxAge = f.maxAge
+        atoll = f.atoll ?? ""
+        maritalStatus = f.maritalStatus.sorted().joined(separator: ",")
+        lookingFor = f.lookingFor.sorted().joined(separator: ",")
+        showFilter = false
+    }
+
     private struct LoadKey: Equatable {
         var filter: DiscoverFilter
         var attempt: Int
@@ -142,6 +160,7 @@ struct DiscoverView: View {
     private var key: LoadKey { LoadKey(filter: filter, attempt: attempt, reload: reload) }
 
     private var subtitle: String {
+        if !swiped, !loading, profiles.count > 1 { return "Swipe up to see the next person" }
         // Only a real total: with more to load, the number here would just be the first page.
         if loading || profiles.isEmpty || nextCursor != nil || loadedKey == nil { return "" }
         return profiles.count == 1 ? "1 person matches your filters" : "\(profiles.count) people match your filters"
@@ -261,11 +280,18 @@ private struct FilterSheet: View {
     var seekingOptions: [(String, String)]
     var onApply: (DiscoverFilter) -> Void
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                Text("Filters").font(.title2.weight(.semibold))
+                HStack {
+                    Text("Filters").font(.title2.weight(.semibold))
+                    Spacer()
+                    if filter != DiscoverFilter() {
+                        Button("Clear filters") { onApply(DiscoverFilter()) }.foregroundStyle(Palette.of(scheme).accent)
+                    }
+                }
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
                         Text("Age").font(.headline)
@@ -316,7 +342,7 @@ private struct FilterSheet: View {
                     Text("Any").font(.headline).foregroundStyle(Palette.of(scheme).accent)
                 }
             }
-            ChipFlow(spacing: 8, lineSpacing: 0) {
+            ChipFlow(spacing: 8, lineSpacing: textSize.isAccessibilitySize ? 8 : 0) {
                 ForEach(options, id: \.0) { value, label in
                     let on = selected.wrappedValue.contains(value)
                     InterestChip(label: label, selected: on) {
@@ -462,9 +488,11 @@ struct ProfileCard: View {
                                 .font(.title3)
                                 .foregroundStyle(fav ? accent : .white)
                                 .frame(width: 44, height: 44)
+                                // Dark like the menu's: glass can turn pale here.
+                                .background(.black.opacity(0.5), in: .circle)
+                                .contentShape(.circle)
                         }
-                        .buttonStyle(.glass)
-                        .buttonBorderShape(.circle)
+                        .buttonStyle(.plain)
                         .accessibilityLabel(fav ? "Remove favourite" : "Add favourite")
                     }
                 }
