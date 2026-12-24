@@ -12,6 +12,8 @@ struct DiscoverView: View {
     /// Goes up when the list should be loaded again (someone may be back: unblocked, withdrawn, unmatched).
     var reload = 0
     var onMatch: () -> Void = {}
+    /// Shared by the tabs.
+    var notices: Notices
     // Filters are kept between launches.
     @AppStorage("discover.minAge") private var minAge = DiscoverFilter().minAge
     @AppStorage("discover.maxAge") private var maxAge = DiscoverFilter().maxAge
@@ -29,7 +31,8 @@ struct DiscoverView: View {
     @State private var loadError: String?
     @State private var attempt = 0
     @State private var showFilter = false
-    @State private var notices = Notices()
+    /// Scrolled to the last card.
+    @State private var atEnd = false
     /// What the people shown were loaded for, and when.
     @State private var loadedKey: LoadKey?
     @State private var shownFilter: DiscoverFilter?
@@ -88,6 +91,9 @@ struct DiscoverView: View {
                 .id(loadedAt)
                 .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y > 200 } action: { _, moved in
                     if moved { swiped = true }
+                }
+                .onScrollGeometryChange(for: Bool.self) { $0.visibleRect.maxY >= $0.contentSize.height - 40 } action: { _, end in
+                    atEnd = end
                 }
                 .scrollIndicators(.hidden)
                 // The next card would sit under the tab bar and tint its glass; keep cards above it.
@@ -163,6 +169,7 @@ struct DiscoverView: View {
         if !swiped, !loading, profiles.count > 1 { return "Swipe up to see the next person" }
         // Only a real total: with more to load, the number here would just be the first page.
         if loading || profiles.isEmpty || nextCursor != nil || loadedKey == nil { return "" }
+        if atEnd, profiles.count > 1 { return "That's everyone for now" }
         guard filtering else { return profiles.count == 1 ? "1 person to meet" : "\(profiles.count) people to meet" }
         return profiles.count == 1 ? "1 person matches your filters" : "\(profiles.count) people match your filters"
     }
@@ -183,6 +190,7 @@ struct DiscoverView: View {
             loadedKey = key
             shownFilter = key.filter
             loadedAt = .now
+            atEnd = false
             if openFirst && openId == nil { openId = profiles.first?.id }
         } catch {
             // A failed refresh keeps the cards already shown, but they may not match the filter's cursor.

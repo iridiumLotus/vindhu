@@ -121,6 +121,7 @@ import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.material3.TextButton
+import kotlinx.coroutines.CoroutineScope
 
 /** The people loaded in Discover and the card you were on, kept while you look at the other tabs or a chat. */
 @Stable
@@ -164,10 +165,17 @@ class DiscoverMemory {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun DiscoverScreen(memory: DiscoverMemory, myGender: String, openFirst: Boolean = false, onMatch: () -> Unit = {}) {
+fun DiscoverScreen(
+    memory: DiscoverMemory,
+    /** Shared with the other tabs, and [scope] too, so Undo still works after changing tab. */
+    snackbar: SnackbarHostState,
+    scope: CoroutineScope,
+    myGender: String,
+    openFirst: Boolean = false,
+    onMatch: () -> Unit = {},
+) {
     val repo = LocalContainer.current.repository
-    val scope = rememberCoroutineScope()
-    val snackbar = remember { SnackbarHostState() }
+    val screenScope = rememberCoroutineScope()
     val prefs = LocalContext.current.let { remember { it.getSharedPreferences("discover", Context.MODE_PRIVATE) } }
     // Kept across tab switches and restarts.
     var filter by remember { mutableStateOf(loadFilter(prefs)) }
@@ -199,7 +207,7 @@ fun DiscoverScreen(memory: DiscoverMemory, myGender: String, openFirst: Boolean 
         if (loadingMore) return
         loadingMore = true
         val f = filter
-        scope.launch {
+        screenScope.launch {
             runCatching { repo.discover(f, cursor) }.onSuccess { page ->
                 // A filter change or refresh started over meanwhile.
                 if (memory.nextCursor != cursor || filter != f) return@onSuccess
@@ -271,7 +279,8 @@ fun DiscoverScreen(memory: DiscoverMemory, myGender: String, openFirst: Boolean 
             val count = profiles.size.takeIf { it > 0 && memory.nextCursor == null && state is Loadable.Loaded }
             val howTo = "Swipe up to see the next person".takeIf { !swiped && profiles.size > 1 && state is Loadable.Loaded }
             ScreenHeader("Discover", howTo ?: count?.let {
-                if (it == 1) (if (filtering) "1 person matches your filters" else "1 person to meet") else if (filtering) "$it people match your filters" else "$it people to meet"
+                if (it > 1 && memory.page >= it - 1) "That's everyone for now"
+                else if (it == 1) (if (filtering) "1 person matches your filters" else "1 person to meet") else if (filtering) "$it people match your filters" else "$it people to meet"
             }) {
                 Box {
                     GlassIconButton(Icons.Rounded.Tune, if (filtering) "Filters, on" else "Filters", { showFilter = true })

@@ -77,29 +77,37 @@ struct MainTabs: View {
     @State private var matchedNow = 0
     /// Interests waiting for an answer, shown on the tab.
     @State private var waiting = 0
+    /// Shown on every tab, so Undo is still there after changing tab.
+    @State private var notices = Notices()
     @Environment(\.scenePhase) private var scenePhase
 
     init(me: Profile) { _me = State(initialValue: me) }
+
+    /// To Chats after accepting, but not away from a tab opened meanwhile.
+    private func matched() {
+        matchedNow += 1
+        if tab == .interests { tab = .chats } else { notices.show("It's a match. Say salaam in Chats") }
+    }
 
     var body: some View {
         TabView(selection: $tab) {
             Tab("Discover", systemImage: "sparkles", value: MainTab.discover) {
                 NavigationStack { DiscoverView(myGender: me.gender, openFirst: model.demoStart == .detail, answered: answered,
                                                unstarred: unstarred, reload: comebacks,
-                                               onMatch: { matchedNow += 1 }) }
+                                               onMatch: { matchedNow += 1 }, notices: notices) }
             }
             Tab("Interests", systemImage: "heart.fill", value: MainTab.interests) {
-                NavigationStack { InterestsView(onMatched: { matchedNow += 1; tab = .chats }, onAnswered: { answered.append($0) }, onMatch: { matchedNow += 1 },
+                NavigationStack { InterestsView(onMatched: matched, onAnswered: { answered.append($0) }, onMatch: { matchedNow += 1 },
                                                 onUnstarred: { unstarred.append($0) }, onWithdrawn: { comebacks += 1 },
-                                                onWaiting: { waiting = $0 }) }
+                                                onWaiting: { waiting = $0 }, notices: notices) }
             }
             .badge(waiting)
             Tab("Chats", systemImage: "bubble.left.and.bubble.right.fill", value: MainTab.chats) {
-                NavigationStack { ChatsView(autoOpenFirst: model.demoStart == .chat || model.demoStart == .verify, onLeftMatch: { comebacks += 1 }) }
+                NavigationStack { ChatsView(autoOpenFirst: model.demoStart == .chat || model.demoStart == .verify, onLeftMatch: { comebacks += 1 }).noticeHost(notices) }
             }
             .badge(model.chat.activity.unread.count)
             Tab("Me", systemImage: "person.crop.circle", value: MainTab.me) {
-                NavigationStack { MeView(me: $me, onUnblocked: { comebacks += 1 }) }
+                NavigationStack { MeView(me: $me, onUnblocked: { comebacks += 1 }).noticeHost(notices) }
             }
         }
         .tabBarMinimizeBehavior(.onScrollDown)

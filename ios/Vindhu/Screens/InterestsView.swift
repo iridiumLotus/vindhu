@@ -13,13 +13,14 @@ struct InterestsView: View {
     var onWithdrawn: () -> Void = {}
     /// How many wait for an answer, as far as this list knows.
     var onWaiting: (Int) -> Void = { _ in }
+    /// Shared by the tabs.
+    var notices: Notices
 
     @State private var tab = "received"
     @State private var rows: [Profile] = []
     @State private var loading = true
     @State private var loadError: String?
     @State private var openId: String?
-    @State private var notices = Notices()
     @State private var accepting: Profile?
 
     var body: some View { acceptQuestion(list) }

@@ -524,8 +524,10 @@ private fun ArtRow(seed: String, options: List<Int?>, selected: Int?, hue: Int?,
             ) {
                 ProfileArt(seed, option, hue, Modifier.fillMaxSize())
                 if (option == null) {
-                    Text("Auto", color = Color.White, fontWeight = FontWeight.SemiBold,
-                        style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(bottom = 6.dp))
+                    // On a dark strip: some flowers are white too.
+                    Text("Auto", color = Color.White, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, maxLines = 1,
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.fillMaxWidth().background(Color.Black.copy(alpha = 0.6f)).padding(top = 3.dp, bottom = 5.dp))
                 }
             }
         }

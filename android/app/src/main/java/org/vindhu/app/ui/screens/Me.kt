@@ -59,9 +59,10 @@ import org.vindhu.app.ui.components.ScreenHeader
 import org.vindhu.app.ui.glass.Panel
 import org.vindhu.app.ui.theme.LocalPalette
 import androidx.compose.material.icons.rounded.Block
+import androidx.compose.foundation.ScrollState
 
 @Composable
-fun MeScreen(me: Profile, onEdit: () -> Unit, onAddMore: () -> Unit, onSecurity: () -> Unit, onBlocked: () -> Unit, onSignOut: () -> Unit, onDelete: () -> Unit) {
+fun MeScreen(me: Profile, scroll: ScrollState, onEdit: () -> Unit, onAddMore: () -> Unit, onSecurity: () -> Unit, onBlocked: () -> Unit, onSignOut: () -> Unit, onDelete: () -> Unit) {
     val palette = LocalPalette.current
     val container = LocalContainer.current
     val demo = container.demo
@@ -70,7 +71,7 @@ fun MeScreen(me: Profile, onEdit: () -> Unit, onAddMore: () -> Unit, onSecurity:
     var confirmDelete by remember { mutableStateOf(false) }
 
     // Scrolls below the status bar, so the card never slides under the clock.
-    Column(Modifier.fillMaxSize().statusBarsPadding().verticalScroll(rememberScrollState())) {
+    Column(Modifier.fillMaxSize().statusBarsPadding().verticalScroll(scroll)) {
         ScreenHeader("Me", if (demo) "Demo mode · sample data" else "How others see you")
         // Others get "Anonymous" from the API while the name is hidden.
         val shown = if (me.nameHidden) me.copy(displayName = "Anonymous") else me

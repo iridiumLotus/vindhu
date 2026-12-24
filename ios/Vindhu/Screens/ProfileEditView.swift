@@ -515,7 +515,9 @@ private struct ArtPicker: View {
                         ZStack(alignment: .bottom) {
                             ProfileArt(seed: seed, art: option, hue: hue)
                             if option == nil {
-                                Text("Auto").font(.caption.weight(.semibold)).foregroundStyle(.white).padding(.bottom, 6)
+                                // On a dark strip: some flowers are white too.
+                                Text("Auto").font(.caption.weight(.semibold)).foregroundStyle(.white).lineLimit(1)
+                                    .padding(.top, 3).padding(.bottom, 5).frame(maxWidth: .infinity).background(.black.opacity(0.6))
                             }
                         }
                         .frame(width: 64, height: 84)

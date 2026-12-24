@@ -96,6 +96,10 @@ import org.vindhu.app.ui.screens.DiscoverMemory
 import org.vindhu.app.data.Profile
 import org.vindhu.app.data.InterestBox
 import androidx.compose.runtime.key
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.foundation.rememberScrollState
+import org.vindhu.app.ui.components.NoticeHost
 
 val LocalContainer = staticCompositionLocalOf<AppContainer> { error("No container") }
 
@@ -232,6 +236,12 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
     }
     val unread by chat.unread.collectAsState()
     val discover = remember { DiscoverMemory() }
+    // Messages, their Undo and what was tapped outlive the tab they came from: Undo is the only way back from a decline.
+    val notices = remember { SnackbarHostState() }
+    val work = rememberCoroutineScope()
+    // Goes up when an interest came back while its list wasn't open, so that list loads again.
+    var broughtBack by remember { mutableIntStateOf(0) }
+    val meScroll = rememberScrollState()
     // Asked once each time the app is opened, not in every chat.
     var restoreDismissed by rememberSaveable { mutableStateOf(false) }
 
@@ -273,10 +283,13 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
             AnimatedContent(tab, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "tab") { t ->
                 when (t) {
                     Tab.Discover -> DiscoverScreen(
-                        discover, myGender = me.gender, openFirst = vm.demoStart == DemoStart.Detail,
+                        discover, notices, work, myGender = me.gender, openFirst = vm.demoStart == DemoStart.Detail,
                         onMatch = { matchedNow++ },
                     )
                     Tab.Interests -> InterestsScreen(
+                        notices, work,
+                        reload = broughtBack,
+                        onBroughtBack = { broughtBack++ },
                         onMatched = { matchedNow++; tab = Tab.Chats },
                         onAnswered = discover::remove,
                         onMatch = { matchedNow++ },
@@ -291,6 +304,7 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
                     )
                     Tab.Me -> MeScreen(
                         me = me,
+                        scroll = meScroll,
                         onEdit = { overlay = Overlay.EditProfile },
                         onAddMore = { overlay = Overlay.AddMore },
                         onSecurity = { overlay = Overlay.Security },
@@ -316,6 +330,8 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
             },
             modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 10.dp),
         )
+        // Discover and Interests show them themselves, below or on an open profile.
+        if (tab == Tab.Chats || tab == Tab.Me) NoticeHost(notices, Modifier.align(Alignment.TopCenter))
     }
 
     if (confirmSignOut) {

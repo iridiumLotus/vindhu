@@ -61,11 +61,21 @@ import org.vindhu.app.ui.components.NoticeHost
 import org.vindhu.app.ui.components.notice
 import org.vindhu.app.data.isGone
 import org.vindhu.app.ui.ProfileSaver
+import kotlinx.coroutines.CoroutineScope
+import java.util.concurrent.atomic.AtomicBoolean
+import androidx.compose.runtime.DisposableEffect
 
 private enum class InterestTab(val label: String) { Received("Received"), Sent("Sent"), Favourites("Favourites") }
 
 @Composable
 fun InterestsScreen(
+    /** Shared with the other tabs, and [scope] too, so Undo still works after changing tab. */
+    snackbar: SnackbarHostState,
+    scope: CoroutineScope,
+    /** Goes up when the list should be loaded again. */
+    reload: Int = 0,
+    /** An interest is waiting again, but this list was closed meanwhile. */
+    onBroughtBack: () -> Unit = {},
     onMatched: () -> Unit,
     onAnswered: (String) -> Unit = {},
     onMatch: () -> Unit = onMatched,
@@ -77,9 +87,11 @@ fun InterestsScreen(
 ) {
     val repo = LocalContainer.current.repository
     val palette = LocalPalette.current
-    val scope = rememberCoroutineScope()
+    // False once this list is closed; what was tapped here may finish later.
+    val open = remember { AtomicBoolean(true) }
+    DisposableEffect(Unit) { onDispose { open.set(false) } }
     var tab by rememberSaveable { mutableStateOf(InterestTab.Received) }
-    val loader = rememberLoader(tab) {
+    val loader = rememberLoader(tab, reload) {
         when (tab) {
             InterestTab.Received -> repo.interests(InterestBox.Received).map { it.profile }
             InterestTab.Sent -> repo.interests(InterestBox.Sent).map { it.profile }
@@ -91,7 +103,6 @@ fun InterestsScreen(
     var openId by remember { mutableStateOf<String?>(null) }
     var reporting by rememberSaveable(stateSaver = ProfileSaver) { mutableStateOf<Profile?>(null) }
     var accepting by remember { mutableStateOf<Profile?>(null) }
-    val snackbar = remember { SnackbarHostState() }
 
     fun drop(p: Profile) {
         rows.removeAll { it.id == p.id }
@@ -109,7 +120,12 @@ fun InterestsScreen(
     fun accept(p: Profile) {
         scope.launch {
             runCatching { repo.accept(p.id) }
-                .onSuccess { drop(p); onAnswered(p.id); onMatched() }
+                .onSuccess {
+                    drop(p)
+                    onAnswered(p.id)
+                    // Only takes you to Chats from here, not away from another tab.
+                    if (open.get()) onMatched() else { onMatch(); snackbar.notice("It's a match. Say salaam in Chats") }
+                }
                 .onFailure { if (it.isGone) noLongerThere(p) else snackbar.notice(it.userMessage("Couldn't accept. Check your connection and try again.")) }
         }
     }
@@ -124,6 +140,7 @@ fun InterestsScreen(
                     runCatching { repo.undoDecline(p.id) }
                         .onSuccess {
                             onWaiting(true)
+                            if (!open.get()) return@onSuccess onBroughtBack()
                             if (tab != InterestTab.Received || rows.any { it.id == p.id }) return@onSuccess
                             rows.add(at.coerceIn(0, rows.size), p)
                         }
