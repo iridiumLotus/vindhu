@@ -929,14 +929,23 @@ export async function buildApp(deps: AppDeps) {
     if (!(await tokenWorks(req.user))) return reply.code(401).send({ error: "unauthorized" });
     // The chat account and its uploads are erased first. If that fails, nothing is deleted and the
     // person can try again: deleting only our side would leave the chat account behind for good.
+    const mxid = matrixUserId(req.uid, config.matrix.serverName);
+    let rooms: string[];
     try {
-      await matrix.deactivateUser(matrixUserId(req.uid, config.matrix.serverName));
+      // Looked up before the erase, which takes the account out of its rooms.
+      const recorded = await db.query<{ room_id: string }>(
+        "SELECT room_id FROM matches WHERE (user_a = $1 OR user_b = $1) AND room_id IS NOT NULL",
+        [req.uid],
+      );
+      rooms = [...new Set([...recorded.map((m) => m.room_id), ...(await matrix.joinedRooms(mxid))])];
+      await matrix.deactivateUser(mxid);
     } catch (e) {
       app.log.error({ err: e }, "matrix deactivate failed; account not deleted");
       return reply.code(503).send({ error: "try_again" });
     }
     // Blocks against them and reports about them stay, under a hash of the address: otherwise
     // deleting the account and signing up again would get someone past every block.
+    // Their chats go too, as they do after an unmatch: queued in the same step, so none is forgotten.
     const [me] = await db.query<{ email: string | null }>("SELECT email FROM users WHERE id = $1", [req.uid]);
     await db.query(
       `WITH kept AS (
@@ -945,10 +954,15 @@ export async function buildApp(deps: AppDeps) {
          ON CONFLICT DO NOTHING
        ), reported AS (
          UPDATE reports SET left_hash = $2 WHERE reported = $1
+       ), chats AS (
+         INSERT INTO room_deletions (room_id, tries, next_at)
+         SELECT room_id, 1, now() + interval '2 minutes' FROM unnest($3::text[]) AS room_id
+         ON CONFLICT (room_id) DO NOTHING
        )
        DELETE FROM users WHERE id = $1`,
-      [req.uid, me?.email ? leftHash(me.email) : null],
+      [req.uid, me?.email ? leftHash(me.email) : null, rooms],
     );
+    for (const room of rooms) await endRoom(room);
     return { deleted: true };
   }));
 

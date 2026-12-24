@@ -560,6 +560,62 @@ describe("account deletion", () => {
   });
 });
 
+describe("account deletion and chats", () => {
+  it("deletes the chats too, but only once the account is really going", async () => {
+    const a = await person("Leavera", "female");
+    const b = await person("Leaverb", "male");
+    const mx = (p: { id: string }) => matrixUserId(p.id, config.matrix.serverName);
+    const id = await match(a, b);
+    await db.query("UPDATE matches SET room_id = '!leftpair:x' WHERE id = $1", [id]);
+    joined.set(mx(a), ["!leftpair:x", "!leftextra:x"]);
+    joined.set(mx(b), ["!leftpair:x", "!leftextra:x", "!leftother:x"]);
+    const real = { off: matrix.deactivateUser, del: matrix.deleteRoom };
+    matrix.deactivateUser = async () => { throw new Error("down"); };
+    try {
+      expect((await call("DELETE", "/v1/me", a.token)).status).toBe(503);
+      expect(deleted).not.toContain("!leftpair:x");
+      expect(await db.query("SELECT 1 FROM room_deletions WHERE room_id = '!leftpair:x'")).toHaveLength(0);
+      matrix.deactivateUser = async (mxid) => void joined.delete(mxid); // As on Synapse: it leaves its rooms.
+      expect((await call("DELETE", "/v1/me", a.token)).status).toBe(200);
+      expect(deleted).toEqual(expect.arrayContaining(["!leftpair:x", "!leftextra:x"]));
+      expect(deleted).not.toContain("!leftother:x");
+      expect(await db.query("SELECT 1 FROM room_deletions WHERE room_id IN ('!leftpair:x', '!leftextra:x')")).toHaveLength(2);
+
+      // The room delete fails: the account still goes, and the room stays queued.
+      const c = await person("Leaverc", "female");
+      joined.set(mx(c), ["!leftstuck:x"]);
+      matrix.deleteRoom = async () => { throw new Error("down"); };
+      expect((await call("DELETE", "/v1/me", c.token)).status).toBe(200);
+      expect(await db.query("SELECT 1 FROM room_deletions WHERE room_id = '!leftstuck:x'")).toHaveLength(1);
+    } finally {
+      matrix.deactivateUser = real.off;
+      matrix.deleteRoom = real.del;
+      joined.clear();
+    }
+  });
+});
+
+describe("one Proton inbox", () => {
+  it("is one account in every spelling, and older accounts get the new key", async () => {
+    const signIn = async (email: string) => {
+      const req = await call("POST", "/v1/auth/email/request", undefined, { email });
+      return call("POST", "/v1/auth/email/verify", undefined, { email, code: req.body.devCode });
+    };
+    const [old] = await db.query<{ id: string }>(
+      "INSERT INTO users (email, email_key) VALUES ('old.name@proton.me', 'old.name@proton.me') RETURNING id",
+    );
+    await db.query("INSERT INTO users (email, email_key) VALUES ('dot.ted@outlook.com', 'dot.ted@outlook.com')");
+    await migrate(db);
+    expect((await signIn("old-name@proton.me")).body.userId).toBe(old.id);
+    expect((await signIn("oldname+x@proton.me")).body.userId).toBe(old.id);
+    expect(await db.query("SELECT 1 FROM users WHERE email_key = 'dot.ted@outlook.com'")).toHaveLength(1);
+    // A ban holds for every spelling; the same name at another Proton domain is its own account.
+    await db.query("UPDATE users SET banned = true WHERE id = $1", [old.id]);
+    expect((await signIn("o.l.d_name@proton.me")).status).toBe(403);
+    expect((await signIn("oldname@pm.me")).body.userId).not.toBe(old.id);
+  });
+});
+
 describe("sign-in codes", () => {
   it("sends one code when two requests for an address arrive at once", async () => {
     const sent: string[] = [];

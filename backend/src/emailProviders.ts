@@ -25,10 +25,17 @@ export function acceptsProvider(email: string, providers: string[] | null | unde
 }
 
 const GMAIL = new Set(["gmail.com", "googlemail.com"]);
+/**
+ * Proton ignores dots, hyphens and underscores, and never gives such a spelling of a taken name to
+ * anyone else (https://proton.me/support/change-username). It doesn't say the same about one name
+ * at two of its domains, so those stay apart.
+ */
+export const PROTON_DOMAINS = ["proton.me", "protonmail.com", "protonmail.ch", "pm.me"];
+const PROTON = new Set(PROTON_DOMAINS);
 /** Providers where "name+anything" reaches name's inbox and a name can't contain a plus. */
 const PLUS_TAGS = new Set([
   ...GMAIL, "icloud.com", "me.com", "mac.com", "outlook.com", "hotmail.com", "hotmail.co.uk", "live.com", "live.co.uk", "msn.com",
-  "proton.me", "protonmail.com", "pm.me",
+  ...PROTON,
 ]);
 
 /**
@@ -45,5 +52,6 @@ export function inboxKey(email: string): string {
     name = name.replaceAll(".", "");
     domain = "gmail.com";
   }
+  if (PROTON.has(domain)) name = name.replace(/[._-]/g, "");
   return name ? `${name}@${domain}` : email;
 }

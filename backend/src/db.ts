@@ -1,5 +1,5 @@
 import pg from "pg";
-import { inboxKey } from "./emailProviders.js";
+import { inboxKey, PROTON_DOMAINS } from "./emailProviders.js";
 
 /** Minimal database surface so tests can run on PGlite and production on node-postgres. */
 export interface Db {
@@ -199,7 +199,7 @@ WHERE m.room_id IS NOT NULL AND EXISTS (
   SELECT 1 FROM matches o WHERE o.room_id = m.room_id AND (o.created_at, o.id) < (m.created_at, m.id));
 CREATE UNIQUE INDEX IF NOT EXISTS matches_room_id_unique ON matches (room_id) WHERE room_id IS NOT NULL;
 
--- Chat rooms still to delete after an unmatch or block (retried until the homeserver confirms).
+-- Chat rooms still to delete after an unmatch, a block or a deleted account (retried until the homeserver confirms).
 CREATE TABLE IF NOT EXISTS room_deletions (
   room_id   text PRIMARY KEY,
   tries     int NOT NULL DEFAULT 0,
@@ -272,8 +272,14 @@ async function dropWaitlist(db: Db): Promise<void> {
 
 export async function migrate(db: Db): Promise<void> {
   await db.exec(SCHEMA);
-  for (const u of await db.query<{ id: string; email: string }>("SELECT id, email FROM users WHERE email IS NOT NULL AND email_key IS NULL")) {
-    await db.query("UPDATE users SET email_key = $2 WHERE id = $1", [u.id, inboxKey(u.email)]);
+  // Proton addresses are looked at again: their keys once kept dots, hyphens and underscores.
+  const keys = await db.query<{ id: string; email: string; email_key: string | null }>(
+    "SELECT id, email, email_key FROM users WHERE email IS NOT NULL AND (email_key IS NULL OR split_part(email, '@', 2) = ANY($1))",
+    [PROTON_DOMAINS],
+  );
+  for (const u of keys) {
+    const key = inboxKey(u.email);
+    if (key !== u.email_key) await db.query("UPDATE users SET email_key = $2 WHERE id = $1", [u.id, key]);
   }
   await dropWaitlist(db);
 }

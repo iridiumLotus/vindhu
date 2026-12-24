@@ -9,6 +9,14 @@ describe("inboxKey", () => {
   it("joins the spellings of one Gmail inbox", () => {
     for (const e of ["ab@gmail.com", "a.b@gmail.com", "a.b+x@gmail.com", "ab+x+y@googlemail.com"]) expect(inboxKey(e)).toBe("ab@gmail.com");
   });
+  it("joins the spellings of one Proton name, but not its domains", () => {
+    for (const e of ["abc@proton.me", "a.b-c@proton.me", "a_bc+x@proton.me"]) expect(inboxKey(e)).toBe("abc@proton.me");
+    expect(inboxKey("a.bc@pm.me")).toBe("abc@pm.me");
+    expect(inboxKey("a.bc@protonmail.com")).toBe("abc@protonmail.com");
+    expect(inboxKey("a-b@gmail.com")).not.toBe(inboxKey("ab@gmail.com"));
+    expect(inboxKey("._-@proton.me")).toBe("._-@proton.me");
+  });
+
   it("drops only the tag at other providers, and never joins two people's addresses", () => {
     expect(inboxKey("a.b+x@outlook.com")).toBe("a.b@outlook.com");
     expect(inboxKey("a.b@icloud.com")).not.toBe(inboxKey("ab@icloud.com"));
