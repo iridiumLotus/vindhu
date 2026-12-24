@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomInt, timingSafeEqual } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import cors from "@fastify/cors";
 import jwt from "@fastify/jwt";
@@ -197,6 +197,33 @@ function isoDate(d: string | Date): string {
 
 function hashOtp(pepper: string, key: string, code: string): string {
   return createHash("sha256").update(`${pepper}:${key}:${code}`).digest("hex");
+}
+
+/**
+ * Discover's paging cursor holds when the last profile of a page was edited, which nobody should
+ * see: it tells when someone was active. So it's encrypted, and one we didn't make isn't accepted
+ * (trying out made-up times would give the same answer).
+ */
+export function cursorBox(secret: string) {
+  const key = createHmac("sha256", secret).update("discover-cursor").digest();
+  return {
+    seal(text: string): string {
+      const iv = randomBytes(12);
+      const c = createCipheriv("aes-256-gcm", key, iv);
+      return Buffer.concat([iv, c.update(text, "utf8"), c.final(), c.getAuthTag()]).toString("base64url");
+    },
+    open(sealed: string): string | null {
+      const raw = Buffer.from(sealed, "base64url");
+      if (raw.length <= 28) return null;
+      try {
+        const d = createDecipheriv("aes-256-gcm", key, raw.subarray(0, 12), { authTagLength: 16 });
+        d.setAuthTag(raw.subarray(-16));
+        return Buffer.concat([d.update(raw.subarray(12, -16)), d.final()]).toString("utf8");
+      } catch {
+        return null;
+      }
+    },
+  };
 }
 
 /**
@@ -421,6 +448,25 @@ export async function buildApp(deps: AppDeps) {
   }
 
   /**
+   * Whether `target` is one of our own test accounts or the store review account, which people don't
+   * get to see (Discover leaves them out too), unless there is already something between the two:
+   * such an account may contact someone, who then has to be able to answer.
+   */
+  async function outOfSight(viewer: string, target: string): Promise<boolean> {
+    const own = [...(config.hiddenEmails ?? []), ...(config.reviewEmail ? [config.reviewEmail] : [])];
+    if (own.length === 0 || viewer === target) return false;
+    const rows = await db.query(
+      `SELECT 1 FROM users t WHERE t.id = $2 AND t.email = ANY($3)
+         AND NOT EXISTS (SELECT 1 FROM users v WHERE v.id = $1 AND v.email = ANY($3))
+         AND NOT EXISTS (SELECT 1 FROM interests i WHERE (i.from_user = $1 AND i.to_user = $2) OR (i.from_user = $2 AND i.to_user = $1))
+         AND NOT EXISTS (SELECT 1 FROM matches m WHERE (m.user_a = $1 AND m.user_b = $2) OR (m.user_a = $2 AND m.user_b = $1))
+         AND NOT EXISTS (SELECT 1 FROM favorites f WHERE f.user_id = $1 AND f.target_id = $2)`,
+      [viewer, target, own],
+    );
+    return rows.length > 0;
+  }
+
+  /**
    * Ends every chat room the two share, not only the one recorded on the match: a room opened
    * before the chat was recorded (or a second one) must not outlive an unmatch or block. Queued
    * first, so it's retried until it works even if the homeserver is down right now.
@@ -595,6 +641,9 @@ export async function buildApp(deps: AppDeps) {
   const exactOnly = [...config.testEmails, ...(config.reviewEmail ? [config.reviewEmail] : [])];
   /** Whose code and limits these are: the inbox's, so other spellings of an address don't get their own. */
   const codeKey = (email: string) => (exactOnly.includes(email) ? `only:${email}` : inboxKey(email));
+  const cursors = cursorBox(config.otpPepper);
+  /** What stays of a deleted account's address on blocks and reports about it (see left_blocks in db.ts). */
+  const leftHash = (email: string) => createHmac("sha256", config.otpPepper).update(`left:${codeKey(email)}`).digest("hex");
 
   // Sign-in: a one-time code sent by email.
   app.post(
@@ -769,10 +818,21 @@ export async function buildApp(deps: AppDeps) {
         if (!isTest && email !== config.reviewEmail && !acceptsProvider(email, config.emailProviders)) {
           return reply.code(403).send({ error: "email_provider_not_accepted" });
         }
+        // Someone who deleted their account and comes back meets the blocks and reports they left behind.
         users = await db.query<{ id: string; banned: boolean }>(
-          `INSERT INTO users (email, email_key) VALUES ($1, $2)
-           ON CONFLICT (email) DO UPDATE SET email = EXCLUDED.email RETURNING id, banned`,
-          [email, inbox],
+          `WITH u AS (
+             INSERT INTO users (email, email_key) VALUES ($1, $2)
+             ON CONFLICT (email) DO UPDATE SET email = EXCLUDED.email RETURNING id, banned
+           ), back AS (
+             DELETE FROM left_blocks WHERE left_hash = $3 RETURNING blocker, listed, created_at
+           ), blocked AS (
+             INSERT INTO blocks (blocker, blocked, listed, created_at)
+             SELECT back.blocker, u.id, back.listed, back.created_at FROM back CROSS JOIN u ON CONFLICT DO NOTHING
+           ), reported AS (
+             UPDATE reports SET reported = u.id, left_hash = NULL, returned_at = now() FROM u WHERE left_hash = $3
+           )
+           SELECT id, banned FROM u`,
+          [email, inbox, leftHash(email)],
         );
       }
       const user = users[0];
@@ -875,7 +935,20 @@ export async function buildApp(deps: AppDeps) {
       app.log.error({ err: e }, "matrix deactivate failed; account not deleted");
       return reply.code(503).send({ error: "try_again" });
     }
-    await db.query("DELETE FROM users WHERE id = $1", [req.uid]);
+    // Blocks against them and reports about them stay, under a hash of the address: otherwise
+    // deleting the account and signing up again would get someone past every block.
+    const [me] = await db.query<{ email: string | null }>("SELECT email FROM users WHERE id = $1", [req.uid]);
+    await db.query(
+      `WITH kept AS (
+         INSERT INTO left_blocks (blocker, left_hash, listed, created_at)
+         SELECT blocker, $2, listed, created_at FROM blocks WHERE blocked = $1 AND $2::text IS NOT NULL
+         ON CONFLICT DO NOTHING
+       ), reported AS (
+         UPDATE reports SET left_hash = $2 WHERE reported = $1
+       )
+       DELETE FROM users WHERE id = $1`,
+      [req.uid, me?.email ? leftHash(me.email) : null],
+    );
     return { deleted: true };
   }));
 
@@ -955,7 +1028,7 @@ export async function buildApp(deps: AppDeps) {
         lookingFor: oneOrMore(LOOKING_FOR),
         limit: z.coerce.number().int().min(1).max(50).default(20),
         /** nextCursor from the previous page: where to continue. */
-        cursor: z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}\|[0-9a-f-]{36}$/).optional(),
+        cursor: z.string().max(200).transform((c) => cursors.open(c) ?? "").pipe(z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}\|[0-9a-f-]{36}$/)).optional(),
       })
       .parse(req.query);
     const me = await myProfile(req.uid);
@@ -991,7 +1064,7 @@ export async function buildApp(deps: AppDeps) {
       [req.uid, want, q.minAge, q.maxAge, q.atoll ?? null, q.limit, config.reviewEmail, afterTime, afterId, (await reviewerLimit(req.uid)) ?? null,
         q.maritalStatus ?? null, q.lookingFor ?? null, config.hiddenEmails ?? []],
     );
-    const last = rows.length === q.limit ? rows[rows.length - 1].cursor : null;
+    const last = rows.length === q.limit ? cursors.seal(rows[rows.length - 1].cursor) : null;
     return { profiles: rows.map((r) => publicProfile(r)), nextCursor: last };
   });
 
@@ -1002,7 +1075,7 @@ export async function buildApp(deps: AppDeps) {
     if (await isBlockedEitherWay(req.uid, id)) return reply.code(404).send({ error: "not_found" });
     const p = await myProfile(id);
     // Like Discover: only profiles you could be shown there (or your own).
-    if (!p || (id !== req.uid && p.gender === me.gender) || (await isBanned(id)) || !(await reviewerMayReach(req.uid, id))) {
+    if (!p || (id !== req.uid && p.gender === me.gender) || (await isBanned(id)) || !(await reviewerMayReach(req.uid, id)) || (await outOfSight(req.uid, id))) {
       return reply.code(404).send({ error: "not_found" });
     }
     return publicProfile(p, await nameVisibleTo(id, req.uid));
@@ -1023,6 +1096,7 @@ export async function buildApp(deps: AppDeps) {
       }
       // The store review account only reaches our own test accounts once REVIEW_CONTACTS is set.
       if (!(await reviewerMayReach(req.uid, target)) || !(await reviewerMayReach(target, req.uid))) return { status: "sent" };
+      if (await outOfSight(req.uid, target)) return reply.code(404).send({ error: "not_found" });
       // Changed their mind about someone they hid or declined.
       await db.query("DELETE FROM hides WHERE user_id = $1 AND target_id = $2", [req.uid, target]);
       const reverse = await db.query(
@@ -1158,7 +1232,7 @@ export async function buildApp(deps: AppDeps) {
     const me = await myProfile(req.uid);
     if (!me) return reply.code(409).send({ error: "profile_required" });
     const them = await myProfile(target);
-    if (!them || them.gender === me.gender || (await isBanned(target)) || (await isBlockedEitherWay(req.uid, target)) || !(await reviewerMayReach(req.uid, target))) {
+    if (!them || them.gender === me.gender || (await isBanned(target)) || (await isBlockedEitherWay(req.uid, target)) || !(await reviewerMayReach(req.uid, target)) || (await outOfSight(req.uid, target))) {
       return reply.code(404).send({ error: "not_found" });
     }
     await db.query("INSERT INTO favorites (user_id, target_id) VALUES ($1, $2) ON CONFLICT DO NOTHING", [req.uid, target]);
@@ -1316,12 +1390,12 @@ export async function buildApp(deps: AppDeps) {
            CASE WHEN v.visible THEN CASE WHEN $4 THEN p.display_name ELSE $3 END END,
            CASE WHEN v.visible THEN p.art END, CASE WHEN v.visible THEN p.art_hue END
          FROM users u LEFT JOIN profiles p ON p.user_id = u.id
-         CROSS JOIN LATERAL (SELECT p.user_id IS NOT NULL AND NOT u.banned AND u.email IS DISTINCT FROM $5
+         CROSS JOIN LATERAL (SELECT p.user_id IS NOT NULL AND NOT u.banned AND u.email IS DISTINCT FROM $5 AND NOT $6::boolean
            AND EXISTS (SELECT 1 FROM profiles me WHERE me.user_id = $1 AND me.gender <> p.gender)
            AND NOT EXISTS (SELECT 1 FROM blocks r WHERE r.blocker = u.id AND r.blocked = $1) AS visible) v
          WHERE u.id = $2 ON CONFLICT DO NOTHING`,
         // The name as I saw it: a hidden one only if we had shared names.
-        [req.uid, target, ANONYMOUS, await nameVisibleTo(target, req.uid), config.reviewEmail],
+        [req.uid, target, ANONYMOUS, await nameVisibleTo(target, req.uid), config.reviewEmail, await outOfSight(req.uid, target)],
       );
       const matches = await db.query<{ room_id: string | null }>(
         "DELETE FROM matches WHERE (user_a = $1 AND user_b = $2) OR (user_a = $2 AND user_b = $1) RETURNING room_id",

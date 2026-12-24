@@ -236,6 +236,22 @@ ALTER TABLE blocks ADD COLUMN IF NOT EXISTS listed boolean NOT NULL DEFAULT true
 
 -- When an interest was declined, for the few minutes it can be undone.
 ALTER TABLE interests ADD COLUMN IF NOT EXISTS declined_at timestamptz;
+
+-- Blocks against people who deleted their account, so signing up again doesn't get them past a
+-- block. Kept under a keyed hash of their email address and nothing else about them; the block
+-- comes back when that address signs up again, and goes when the blocker's own account does.
+CREATE TABLE IF NOT EXISTS left_blocks (
+  blocker     uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  left_hash   text NOT NULL,
+  listed      boolean NOT NULL,
+  created_at  timestamptz NOT NULL,
+  PRIMARY KEY (blocker, left_hash)
+);
+CREATE INDEX IF NOT EXISTS left_blocks_hash ON left_blocks (left_hash);
+-- The same for reports about them: the hash while the account is gone, and when it came back.
+ALTER TABLE reports ADD COLUMN IF NOT EXISTS left_hash text;
+ALTER TABLE reports ADD COLUMN IF NOT EXISTS returned_at timestamptz;
+CREATE INDEX IF NOT EXISTS reports_left_hash ON reports (left_hash) WHERE left_hash IS NOT NULL;
 `;
 
 /**

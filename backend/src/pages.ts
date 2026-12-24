@@ -105,7 +105,8 @@ export function privacyPage(contactEmail: string, siteUrl?: string): string {
 
 <h2>Keeping and deleting your data</h2>
 <p>Profiles are written in English letters: other letters are left out when you save. Offensive words in a profile are swapped for something harmless before anyone sees them. This check runs on our server and never touches your chats, which we cannot read.</p>
-<p>We keep your data while your account exists. You can delete your account at any time in the app (<strong>Me → Delete account</strong>). That permanently deletes your profile, interests, favourites, matches and blocks, the encrypted photo files you sent, and erases your chat account. See <a href="/delete-account">how to delete your account</a>. Reports you sent about others may be kept to protect other users, without your name attached.</p>
+<p>We keep your data while your account exists. You can delete your account at any time in the app (<strong>Me → Delete account</strong>). That permanently deletes your profile, interests, favourites, matches and the blocks you made, the encrypted photo files you sent, and erases your chat account. See <a href="/delete-account">how to delete your account</a>. Reports you sent about others may be kept to protect other users, without your name attached.</p>
+<p>If someone has blocked or reported you, that block or report stays, with a scrambled code made from your email address in place of your account. The code can't be turned back into your address, and we use it for one thing: if you sign up again with the same address, the block and the report still count. The block is deleted when the person who made it deletes their own account.</p>
 
 <h2>Age</h2>
 <p>Vindhu is only for adults aged 18 and over. We don't knowingly collect data from anyone younger, and accounts found to belong to minors are removed.</p>
@@ -210,10 +211,15 @@ export function deleteAccountPage(contactEmail: string, siteUrl?: string): strin
 <h2>What gets deleted</h2>
 <ul>
 <li>Your email address and your profile</li>
-<li>Your interests, favourites, matches and blocks</li>
+<li>Your interests, favourites and matches, and the blocks you made</li>
 <li>Your chat account, which is erased from the chat server, and the encrypted photo files you sent. Messages and photos were end-to-end encrypted and only ever readable on the phones in the chat.</li>
 </ul>
-<p>Reports you sent about others may be kept to protect other users, without your name attached. Server backups are overwritten within 30 days.</p>`,
+<h2>What stays</h2>
+<ul>
+<li>Reports you sent about others may be kept to protect other users, without your name attached.</li>
+<li>If someone has blocked or reported you, that block or report stays, with a scrambled code made from your email address in place of your account. The code can't be turned back into your address, and we use it for one thing: if you sign up again with the same address, the block and the report still count. The block is deleted when the person who made it deletes their own account.</li>
+</ul>
+<p>Server backups are overwritten within 30 days.</p>`,
 
     siteUrl,
   );

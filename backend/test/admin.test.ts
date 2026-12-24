@@ -424,6 +424,25 @@ describe("moderating reports", () => {
     expect(await db.query("SELECT 1 FROM reports WHERE reported = $1 AND status = 'open'", [b.id])).toHaveLength(0);
   });
 
+  it("links a report to the new account of someone who deleted theirs and came back", async () => {
+    const a = await person("Mariyam", "female");
+    const b = await person("Returner", "male");
+    const report = await app.inject({ method: "POST", url: "/v1/reports", headers: { authorization: `Bearer ${a.token}` }, payload: { userId: b.id, reason: "scam", details: "asked for money twice" } });
+    expect(report.statusCode).toBe(200);
+    const cookie = await signIn();
+    const card = async () => (await inject("GET", "/admin", { cookie })).body.split("<article").find((c: string) => c.includes("asked for money twice"))!;
+    await app.inject({ method: "DELETE", url: "/v1/me", headers: { authorization: `Bearer ${b.token}` } });
+    expect(await card()).toContain("deleted account");
+    expect(await card()).toContain("this report is linked to the new account");
+    expect(await card()).not.toContain("Ban reported person");
+    const again = await person("Returner", "male");
+    expect(again.id).not.toBe(b.id);
+    expect(await card()).toContain(`/admin/users/${again.id}/ban`);
+    expect(await card()).toContain("signed up again");
+    expect(await db.query("SELECT 1 FROM reports WHERE left_hash IS NOT NULL")).toHaveLength(0);
+    expect((await inject("POST", `/admin/users/${again.id}/ban`, { cookie, payload: "" })).statusCode).toBe(303);
+  });
+
   it("sends one notice when two reports arrive at once", async () => {
     await db.query("DELETE FROM notices");
     sent.length = 0;

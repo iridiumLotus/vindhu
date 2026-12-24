@@ -195,10 +195,13 @@ interface ReportRow {
   reported_banned: boolean | null;
   reports_against: number;
   matched: boolean | null;
+  left_hash: string | null;
+  returned_at: string | null;
 }
 
 const REPORT_SELECT = `
   SELECT r.id, r.reason, r.details, r.evidence, r.matched, r.created_at, r.status, r.closed_at, r.closed_by, r.reporter, r.reported,
+    r.left_hash, r.returned_at,
     ru.email AS reporter_email, rp.display_name AS reporter_name,
     tu.email AS reported_email, tp.display_name AS reported_name, tu.banned AS reported_banned,
     (SELECT count(DISTINCT x.reporter) FROM reports x WHERE x.reported = r.reported)::int AS reports_against
@@ -466,6 +469,11 @@ export function registerAdmin(
   function reportCard(r: ReportRow, withActions: boolean): string {
     const banned = r.reported_banned ? ` <span class="tag bad">banned</span>` : "";
     const count = r.reports_against > 1 ? ` <span class="tag bad">reported by ${r.reports_against} people</span>` : "";
+    const gone = r.reported && r.returned_at
+      ? `<br><span class="muted small">Deleted their account after this report and signed up again ${esc(when(r.returned_at))}.</span>`
+      : !r.reported && r.left_hash
+        ? `<br><span class="muted small">If they sign up again with the same email address, this report is linked to the new account.</span>`
+        : "";
     const closed =
       r.status !== "open"
         ? `<p class="small muted">${r.status === "resolved" ? "Resolved" : "Dismissed"} ${esc(when(r.closed_at))} by ${esc(r.closed_by ?? "")}</p>`
@@ -480,7 +488,7 @@ ${r.reported && !r.reported_banned ? `<form method="post" action="/admin/users/$
         : "";
     return `<article class="card">
 <div class="row"><span class="tag${r.reason === "underage" || r.reason === "harassment" ? " bad" : ""}">${esc(REASONS[r.reason] ?? r.reason)}</span><span class="muted small">${esc(when(r.created_at))}</span></div>
-<p style="margin:10px 0 0">Reported: ${person(r.reported, r.reported_name, r.reported_email, banned + count)}</p>
+<p style="margin:10px 0 0">Reported: ${person(r.reported, r.reported_name, r.reported_email, banned + count)}${gone}</p>
 <p style="margin:2px 0 0" class="small">By: ${person(r.reporter, r.reporter_name, r.reporter_email)}${r.matched === false ? ` <span class="muted">(they weren't matched when this was sent)</span>` : ""}</p>
 ${r.details ? `<p class="details">${esc(r.details)}</p>` : ""}
 ${evidenceHtml(r)}${closed}${actions}

@@ -997,6 +997,85 @@ describe("not for me, declined and unblocked", () => {
   });
 });
 
+describe("deleting an account and signing up again", () => {
+  const names = async (token: string) => (await call("GET", "/v1/discover?limit=50", token)).body.profiles.map((p: { displayName: string }) => p.displayName);
+
+  it("doesn't get someone past a block, as often as they try", async () => {
+    const a = await person("Wafa", "female");
+    const other = await person("Lubna", "female");
+    let b = await person("Nazim", "male");
+    await call("POST", `/v1/blocks/${b.id}`, a.token);
+    for (let i = 0; i < 2; i++) {
+      expect((await call("DELETE", "/v1/me", b.token)).status).toBe(200);
+      expect((await call("GET", "/v1/blocks", a.token)).body).toEqual({ blocked: [] });
+      // Nothing that says who they were is kept.
+      const kept = await db.query<Record<string, unknown>>("SELECT * FROM left_blocks WHERE blocker = $1", [a.id]);
+      expect(kept).toHaveLength(1);
+      expect(Object.keys(kept[0]).sort()).toEqual(["blocker", "created_at", "left_hash", "listed"]);
+      expect(kept[0].left_hash).toMatch(/^[0-9a-f]{64}$/);
+      const before = b.id;
+      b = await person("Nazim", "male");
+      expect(b.id).not.toBe(before);
+      expect(await db.query("SELECT 1 FROM left_blocks WHERE blocker = $1", [a.id])).toHaveLength(0);
+      expect(await names(a.token)).not.toContain("Nazim");
+      expect(await names(b.token)).not.toContain("Wafa");
+      expect((await call("POST", `/v1/interests/${a.id}`, b.token)).status).toBe(404);
+      expect((await call("GET", `/v1/profiles/${a.id}`, b.token)).status).toBe(404);
+    }
+    // Everyone else sees them as a new person.
+    expect(await names(other.token)).toContain("Nazim");
+    // The blocker can still change their mind, without being told a name from the old account.
+    expect((await call("GET", "/v1/blocks", a.token)).body.blocked).toMatchObject([{ id: b.id, displayName: "Anonymous" }]);
+    await call("DELETE", `/v1/blocks/${b.id}`, a.token);
+    expect(await names(a.token)).toContain("Nazim");
+  });
+
+  it("isn't fooled by another spelling of the same inbox, and leaves other people alone", async () => {
+    const up = async (email: string) => {
+      const req = await call("POST", "/v1/auth/email/request", undefined, { email });
+      const ver = await call("POST", "/v1/auth/email/verify", undefined, { email, code: req.body.devCode });
+      await call("PUT", "/v1/me/profile", ver.body.token, { displayName: "Someone", gender: "male", birthDate: "1995-01-01", maritalStatus: "never_married" });
+      return { token: ver.body.token as string, id: ver.body.userId as string };
+    };
+    const a = await person("Shaira", "female");
+    const b = await up("come.back@gmail.com");
+    await call("POST", `/v1/blocks/${b.id}`, a.token);
+    await call("DELETE", "/v1/me", b.token);
+    const stranger = await up("comeback2@gmail.com");
+    expect((await call("GET", `/v1/profiles/${a.id}`, stranger.token)).status).toBe(200);
+    const again = await up("comeback+new@gmail.com");
+    expect((await call("GET", `/v1/profiles/${a.id}`, again.token)).status).toBe(404);
+  });
+
+  it("forgets the block when the blocker's own account goes", async () => {
+    const a = await person("Zeena", "female");
+    const b = await person("Hassan", "male");
+    await call("POST", `/v1/blocks/${b.id}`, a.token);
+    await call("DELETE", "/v1/me", b.token);
+    await call("DELETE", "/v1/me", a.token);
+    expect(await db.query("SELECT 1 FROM left_blocks WHERE blocker = $1", [a.id])).toHaveLength(0);
+    expect((await person("Hassan", "male")).id).not.toBe(b.id);
+  });
+});
+
+describe("Discover's paging cursor", () => {
+  it("shows nothing about when someone was active, and can't be made up", async () => {
+    const man = await person("Pageman", "male");
+    await person("Pageone", "female");
+    await person("Pagetwo", "female");
+    const { nextCursor } = (await call("GET", "/v1/discover?limit=1", man.token)).body;
+    expect(nextCursor).toMatch(/^[\w-]+$/);
+    expect(Buffer.from(nextCursor, "base64url").toString("latin1")).not.toMatch(/\d{4}-\d{2}-\d{2}T/);
+    expect((await call("GET", `/v1/discover?limit=1&cursor=${nextCursor}`, man.token)).status).toBe(200);
+    const changed = Buffer.from(nextCursor, "base64url");
+    changed[20] ^= 1;
+    const plain = encodeURIComponent(`2026-12-24T10:00:00.000000|${man.id}`);
+    for (const bad of [changed.toString("base64url"), plain, "", "A".repeat(500)]) {
+      expect((await call("GET", `/v1/discover?limit=1&cursor=${bad}`, man.token)).status, bad).toBe(400);
+    }
+  });
+});
+
 describe("our own test accounts", () => {
   it("show up in Discover only for each other and the store reviewers", async () => {
     const d = pgDb(new PGlite());
@@ -1012,6 +1091,9 @@ describe("our own test accounts", () => {
       await inj("PUT", "/v1/me/profile", token, { displayName: local, gender, birthDate: "1990-01-01", maritalStatus: "never_married" });
       return token as string;
     };
+    const idOf = async (token: string) => (await inj("GET", "/v1/me", token)).userId as string;
+    const status = async (method: string, url: string, token: string) =>
+      (await own.inject({ method: method as "GET", url, remoteAddress: `10.8.0.${++n % 250}`, headers: { authorization: `Bearer ${token}` } })).statusCode;
     const sees = async (token: string) => (await inj("GET", "/v1/discover", token)).profiles.map((p: { displayName: string }) => p.displayName).sort();
     try {
       const one = await signUp("one", "male");
@@ -1024,6 +1106,25 @@ describe("our own test accounts", () => {
       expect(await sees(one)).toEqual(["two", "woman"]);
       expect(await sees(two)).toEqual(["man", "one"]);
       expect(await sees(reviewer)).toEqual(["two", "woman"]);
+
+      // Nor by id, until one of them contacts the person.
+      const [oneId, reviewerId, womanId] = [await idOf(one), await idOf(reviewer), await idOf(woman)];
+      for (const id of [oneId, reviewerId]) {
+        expect(await status("GET", `/v1/profiles/${id}`, woman)).toBe(404);
+        expect(await status("PUT", `/v1/favorites/${id}`, woman)).toBe(404);
+        expect(await status("POST", `/v1/interests/${id}`, woman)).toBe(404);
+        expect(await status("GET", `/v1/profiles/${id}`, two)).toBe(200);
+        await inj("POST", `/v1/blocks/${id}`, woman);
+      }
+      expect((await inj("GET", "/v1/blocks", woman)).blocked).toEqual([]);
+      for (const id of [oneId, reviewerId]) await inj("DELETE", `/v1/blocks/${id}`, woman);
+      for (const [token, id] of [[one, oneId], [reviewer, reviewerId]]) {
+        expect(await status("GET", `/v1/profiles/${womanId}`, token)).toBe(200);
+        expect(await inj("POST", `/v1/interests/${womanId}`, token)).toEqual({ status: "sent" });
+        expect(await status("GET", `/v1/profiles/${id}`, woman)).toBe(200);
+        expect(await inj("POST", `/v1/interests/${id}`, woman)).toMatchObject({ status: "matched" });
+        expect(await status("GET", `/v1/profiles/${id}`, woman)).toBe(200);
+      }
     } finally {
       await own.close();
       await d.close();
