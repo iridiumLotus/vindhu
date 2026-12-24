@@ -2,7 +2,6 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Vindhu · ވިންދު — Find a life partner, privately</title>
 <meta name="description" content="Vindhu is a free, private marriage app. Free to chat once you match, end-to-end encrypted chats, and you share only what you want.">
@@ -62,7 +61,7 @@
   h1 { font-size: 40px; line-height: 1.08; font-weight: 500; letter-spacing: -.02em; margin: 0 0 16px; max-width: 14ch; }
   .lede { font-size: 18px; line-height: 28px; color: var(--text-2); margin: 0 0 32px; max-width: 36rem; }
 
-  /* Android beta: two link buttons, same shape as the form's button. */
+  /* Joining the beta: link buttons for each platform. */
   .join { display: grid; gap: 12px; max-width: 440px; margin-bottom: 32px; }
   .join .ask { margin: 0; font-size: 15px; font-weight: 500; }
   .join .row { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -76,34 +75,6 @@
   .join .btn:active { transform: scale(.98); }
   .join .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .join .note { margin: 0; }
-  .notify { display: grid; gap: 12px; max-width: 440px; }
-  .notify .ask { font-size: 15px; font-weight: 500; }
-  .notify .row { display: flex; gap: 8px; }
-  .notify input[type=email] {
-    flex: 1; min-width: 0; height: 44px; padding: 0 16px;
-    font: inherit; color: var(--text); background: var(--card);
-    border: 1px solid var(--line); border-radius: 10px; outline: none;
-    transition: border-color .15s var(--ease);
-  }
-  .notify input[type=email]::placeholder { color: var(--muted); }
-  .notify input[type=email]:focus-visible { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 24%, transparent); }
-  .notify button {
-    height: 44px; padding: 0 20px; border: 0; border-radius: 10px; cursor: pointer;
-    font: inherit; font-weight: 500; color: var(--on-primary); background: var(--primary);
-    transition: opacity .15s var(--ease), transform .15s var(--ease);
-  }
-  .notify button:hover { opacity: .9; }
-  .notify button:active { transform: scale(.98); }
-  .notify button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  .notify button:disabled { opacity: .6; cursor: default; }
-  .notify .plats { display: flex; gap: 20px; color: var(--text-2); }
-  .notify .plats[hidden] { display: none; }
-  .notify .plats label { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
-  .notify .plats input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
-  .notify .status { margin: 0; font-size: 14px; color: var(--text-2); }
-  .notify .status:empty { display: none; }
-  .notify .status.ok { color: var(--text); }
-  .notify .hp { position: absolute; left: -9999px; width: 1px; height: 1px; opacity: 0; }
   .note { margin: 16px 0 0; font-size: 13px; line-height: 20px; color: var(--muted); max-width: 440px; }
 
   /* The moment: a Discover card as the app shows it, on the flower art it borrows from. */
@@ -157,30 +128,23 @@
   <div class="hero">
     <div>
       <h1>A free, private marriage app</h1>
-      <p class="lede">Chat for free once you match. Messages are end-to-end encrypted, and you share only what you want. The Android beta is open; iOS is coming soon.</p>
+      <p class="lede">Chat for free once you match. Messages are end-to-end encrypted, and you share only what you want. The beta is open on Android and iOS.</p>
       <div class="join">
         <p class="ask">Android beta: join in two steps</p>
         <div class="row">
           <a class="btn primary" href="https://groups.google.com/g/vindhu-beta-testers" target="_blank" rel="noopener">1. Join the tester group</a>
           <a class="btn" href="https://play.google.com/apps/testing/org.vindhu.app" target="_blank" rel="noopener">2. Get it on Google Play</a>
         </div>
-        <p class="note">Use the same Google account as on your phone. After joining the group, the Play link can take a few minutes to work. In the app, new accounts sign up with a Gmail, iCloud, Outlook, Yahoo or Proton email address.</p>
+        <p class="note">Use the same Google account as on your phone. After joining the group, the Play link can take a few minutes to work.</p>
       </div>
-      <form class="notify" action="/notify" method="post" novalidate>
-        <label class="ask" for="notify-email">iOS: get one email when it opens</label>
+      <div class="join">
+        <p class="ask">iOS beta: join with TestFlight</p>
         <div class="row">
-          <input id="notify-email" type="email" name="email" required autocomplete="email" inputmode="email" maxlength="254" placeholder="you@example.com">
-          <button type="submit">Notify me</button>
+          <a class="btn primary" href="https://testflight.apple.com/join/FRxzefFH" target="_blank" rel="noopener">Get it on TestFlight</a>
         </div>
-        <div class="plats" role="group" aria-label="Which phone" hidden>
-          <label><input type="checkbox" name="android"> Android</label>
-          <label><input type="checkbox" name="ios" checked> iOS</label>
-        </div>
-        <input class="hp" type="text" name="website" tabindex="-1" autocomplete="off" aria-hidden="true">
-        <div class="cf-turnstile" data-sitekey="0x4AAAAAAGvi57ChaEeNYxVX" data-theme="auto" data-size="flexible" data-appearance="interaction-only"></div>
-        <p class="status" role="status" aria-live="polite"></p>
-      </form>
-      <p class="note">One email per platform, then your address is deleted. No newsletters. <a href="/privacy">Privacy</a></p>
+        <p class="note">TestFlight is Apple's free app for trying betas. Open the link on your phone and it shows you how to get it.</p>
+      </div>
+      <p class="note">In the app, new accounts sign up with a Gmail, iCloud, Outlook, Yahoo or Proton email address. <a href="/privacy">Privacy</a></p>
     </div>
 
     <div class="visual">
@@ -237,58 +201,5 @@
   </nav>
   <div>© Vindhu · <span class="dv" lang="dv" dir="rtl">ވިންދު</span> · Find a life partner, privately</div>
 </footer>
-<script>
-// "Notify me": sends the form in the background and shows the answer in place. Without
-// JavaScript the form still works and the server answers with a page.
-(() => {
-  const form = document.querySelector("form.notify");
-  if (!form || !window.fetch) return;
-  const status = form.querySelector(".status");
-  const button = form.querySelector("button");
-  const show = (text, ok) => { status.textContent = text; status.classList.toggle("ok", !!ok); };
-  const messages = {
-    invalid_email: "That doesn't look like an email address",
-    no_platform: "Pick Android, iOS or both",
-    try_later: "Too many tries. Please try again a bit later.",
-    email_failed: "We couldn't send the email. Please try again later.",
-    check_failed: "We couldn't check that you're a person. Please reload the page and try again.",
-  };
-  // Cloudflare Turnstile puts a one-time token in the form once its check has passed.
-  const token = () => form.querySelector('[name="cf-turnstile-response"]')?.value || "";
-  const waitForToken = async () => {
-    for (let i = 0; i < 40 && !token(); i++) await new Promise((r) => setTimeout(r, 250));
-    return token();
-  };
-  form.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const email = form.email.value.trim();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) return show(messages.invalid_email);
-    if (!form.android.checked && !form.ios.checked) return show(messages.no_platform);
-    button.disabled = true;
-    show("Sending…", true);
-    try {
-      if (!(await waitForToken())) return show(messages.check_failed);
-      const res = await fetch(form.action, {
-        method: "POST",
-        headers: { accept: "application/json", "content-type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams(new FormData(form)),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (res.ok && data.ok) {
-        form.email.value = "";
-        show("Almost done: check your email and tap Confirm. Not there? Look in spam.", true);
-      } else {
-        show(messages[data.error] || messages[res.status === 429 ? "try_later" : "email_failed"]);
-      }
-    } catch {
-      show("No connection. Please try again.");
-    } finally {
-      button.disabled = false;
-      // Each token works once, so get a fresh one for another try.
-      if (token()) window.turnstile?.reset();
-    }
-  });
-})();
-</script>
 </body>
 </html>
