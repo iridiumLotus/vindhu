@@ -218,6 +218,15 @@ enum DemoData {
         Interest(profile: Profile(id: "r2", displayName: "Raheema", gender: "female", age: 30, atoll: "Raa", island: "Ungoofaaru",
                                   job: "Island council officer", education: "Diploma", heightCm: 161, maritalStatus: "widowed",
                                   about: "Strong faith, warm heart. Looking for a respectful, patient partner."), status: "pending", sentAt: ""),
+        Interest(profile: Profile(id: "r3", displayName: "Zahura", gender: "female", age: 29, atoll: "Baa", island: "Eydhafushi",
+                                  job: "Primary teacher", education: "Degree", heightCm: 158, maritalStatus: "never_married",
+                                  about: "Patient, cheerful and happiest around children and good food.", art: 1), status: "pending", sentAt: ""),
+        Interest(profile: Profile(id: "r4", displayName: "Nahula", gender: "female", age: 32, atoll: "Seenu", island: "Hithadhoo",
+                                  job: "Bank officer", education: "Degree", heightCm: 164, maritalStatus: "divorced",
+                                  about: "Steady, honest and ready for a fresh start.", art: 8), status: "pending", sentAt: ""),
+        Interest(profile: Profile(id: "r5", displayName: "Ziyana", gender: "female", age: 26, atoll: "Kaafu", island: "Hulhumalé",
+                                  job: "Dental nurse", education: "Diploma", heightCm: 157, maritalStatus: "never_married",
+                                  about: "Morning walks, strong tea and long phone calls with my mother.", art: 0), status: "pending", sentAt: ""),
     ]
 
     static let matches: [Match] = [
@@ -231,13 +240,17 @@ enum DemoData {
               matrixUserId: "@demo-q2:vindhu.local", roomId: nil, matchedAt: ""),
     ]
 
+    /// This morning, so the sample chat never looks old.
+    private static func today(_ minutes: Double) -> Date { Calendar.current.startOfDay(for: .now).addingTimeInterval(8 * 3600 + minutes * 60) }
+
     static let conversations: [String: [ChatMessage]] = [
         "m1": [
-            ChatMessage(id: "1", body: "Assalaamu alaikum! Thank you for accepting 🙂", isOwn: true, timestamp: Date(timeIntervalSince1970: 1_764_230_400)),
-            ChatMessage(id: "2", body: "Wa alaikumussalaam! Nice to meet you, Ahmed.", isOwn: false, timestamp: Date(timeIntervalSince1970: 1_764_230_700)),
-            ChatMessage(id: "3", body: "Your profile says you dive. Where's your favourite spot?", isOwn: true, timestamp: Date(timeIntervalSince1970: 1_764_231_000)),
-            ChatMessage(id: "4", body: "Rasdhoo Madivaru, hammerheads in the early morning. You should try it!", isOwn: false, timestamp: Date(timeIntervalSince1970: 1_764_231_300)),
-            ChatMessage(id: "5", body: "That sounds amazing. Maybe our families could meet first 😄", isOwn: true, timestamp: Date(timeIntervalSince1970: 1_764_231_600)),
+            ChatMessage(id: "1", body: "Assalaamu alaikum! Thank you for accepting 🙂", isOwn: true, timestamp: today(0)),
+            ChatMessage(id: "2", body: "Wa alaikumussalaam! Nice to meet you, Ahmed.", isOwn: false, timestamp: today(5)),
+            ChatMessage(id: "3", body: "Your profile says you dive. Where's your favourite spot?", isOwn: true, timestamp: today(10)),
+            ChatMessage(id: "4", body: "Rasdhoo Madivaru, hammerheads in the early morning. You should try it!", isOwn: false, timestamp: today(15)),
+            ChatMessage(id: "5", body: "That sounds amazing. Maybe our families could meet first 😄", isOwn: true, timestamp: today(20)),
+            ChatMessage(id: "6", body: "I'd like that. Let's plan it for Friday.", isOwn: false, timestamp: today(25)),
         ],
     ]
 }

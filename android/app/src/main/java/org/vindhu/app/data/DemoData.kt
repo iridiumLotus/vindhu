@@ -2,6 +2,7 @@ package org.vindhu.app.data
 
 import java.time.LocalDate
 import java.time.Period
+import java.time.ZoneId
 
 /**
  * Sample people for demo mode, screenshots and store review. All fictional.
@@ -22,6 +23,10 @@ object DemoData {
         get() = if (asWoman) Men.conversations.mapValues { (_, list) -> list.map { it.copy(isOwn = !it.isOwn) } }
         else Men.conversations
 }
+
+/** This morning, so the sample chat never looks old. */
+private fun today(minutes: Long): Long =
+    LocalDate.now().atTime(8, 0).plusMinutes(minutes).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
 
 /** The demo as a man: profiles of women. */
 private object Men {
@@ -78,6 +83,21 @@ private object Men {
                 "Strong faith, warm heart. Looking for a respectful, patient partner.", art = 10),
             "pending", "2026-11-28T18:05:00Z",
         ),
+        Interest(
+            Profile("r3", "Zahura", "female", 29, "Baa", "Eydhafushi", "Primary teacher", "Degree", 158, "never_married",
+                "Patient, cheerful and happiest around children and good food.", art = 1),
+            "pending", "2026-11-28T09:20:00Z",
+        ),
+        Interest(
+            Profile("r4", "Nahula", "female", 32, "Seenu", "Hithadhoo", "Bank officer", "Degree", 164, "divorced",
+                "Steady, honest and ready for a fresh start.", art = 8),
+            "pending", "2026-11-27T16:45:00Z",
+        ),
+        Interest(
+            Profile("r5", "Ziyana", "female", 26, "Kaafu", "Hulhumalé", "Dental nurse", "Diploma", 157, "never_married",
+                "Morning walks, strong tea and long phone calls with my mother.", art = 7),
+            "pending", "2026-11-27T06:10:00Z",
+        ),
     )
 
     val matches = listOf(
@@ -97,11 +117,12 @@ private object Men {
 
     val conversations: Map<String, List<ChatMessage>> = mapOf(
         "m1" to listOf(
-            ChatMessage("1", "Assalaamu alaikum! Thank you for accepting 🙂", true, 1_764_230_400_000),
-            ChatMessage("2", "Wa alaikumussalaam! Nice to meet you, Ahmed.", false, 1_764_230_700_000),
-            ChatMessage("3", "Your profile says you dive. Where's your favourite spot?", true, 1_764_231_000_000),
-            ChatMessage("4", "Rasdhoo Madivaru, hammerheads in the early morning. You should try it!", false, 1_764_231_300_000),
-            ChatMessage("5", "That sounds amazing. Maybe our families could meet first 😄", true, 1_764_231_600_000),
+            ChatMessage("1", "Assalaamu alaikum! Thank you for accepting 🙂", true, today(0)),
+            ChatMessage("2", "Wa alaikumussalaam! Nice to meet you, Ahmed.", false, today(5)),
+            ChatMessage("3", "Your profile says you dive. Where's your favourite spot?", true, today(10)),
+            ChatMessage("4", "Rasdhoo Madivaru, hammerheads in the early morning. You should try it!", false, today(15)),
+            ChatMessage("5", "That sounds amazing. Maybe our families could meet first 😄", true, today(20)),
+            ChatMessage("6", "I'd like that. Let's plan it for Friday.", false, today(25)),
         ),
     )
 }
@@ -155,6 +176,21 @@ private object Women {
             Profile("wr2", "Zayan", "male", 31, "Kaafu", "Malé", "Bank officer", "Master's", 177, "never_married",
                 "Respectful, steady and ready to settle down. Weekend fishing trips.", art = 10),
             "pending", "2026-11-28T18:05:00Z",
+        ),
+        Interest(
+            Profile("wr3", "Shaheem", "male", 28, "Laamu", "Fonadhoo", "Electrician", "Diploma", 173, "never_married",
+                "Good with my hands and better with my word. Family first.", art = 1),
+            "pending", "2026-11-28T09:20:00Z",
+        ),
+        Interest(
+            Profile("wr4", "Nazim", "male", 34, "Haa Dhaalu", "Kulhudhuffushi", "Harbour master", "Degree", 176, "widowed",
+                "Calm seas, calm mind. Hoping to share both again.", art = 8),
+            "pending", "2026-11-27T16:45:00Z",
+        ),
+        Interest(
+            Profile("wr5", "Rilwan", "male", 27, "Kaafu", "Hulhumalé", "Nurse", "Degree", 171, "never_married",
+                "Patient at work and at home. I make good roshi.", art = 3),
+            "pending", "2026-11-27T06:10:00Z",
         ),
     )
 
