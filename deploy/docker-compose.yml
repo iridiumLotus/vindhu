@@ -52,6 +52,7 @@ services:
       EMAIL_PROVIDERS: ${EMAIL_PROVIDERS:-}
       ADMIN_PUBLIC: ${ADMIN_PUBLIC:-}
       ADMIN_URL: ${ADMIN_URL:-}
+      REPORT_DISCORD_WEBHOOK: ${REPORT_DISCORD_WEBHOOK:-}
 
   synapse:
     image: matrixdotorg/synapse:v1.167.1

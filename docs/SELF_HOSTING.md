@@ -21,7 +21,8 @@ For production:
    - `BLOCKED_WORDS`: comma-separated words or phrases to keep off profiles, on top of the built-in list (for example in your language). Text with them is swapped for something silly. Whole words only.
    - `ADMIN_EMAILS`: comma-separated moderator emails for the dashboard at `/admin` on the API host. Empty = no dashboard.
    - `ADMIN_PUBLIC`: by default the dashboard only answers requests from the server's own network (never from Docker's gateway address, which Docker can hand outside visitors' connections from). The kit publishes no API port, so behind its Caddy the dashboard can't be reached from outside unless you set this to `true` (then repeated wrong sign-ins ban the address for a while). Keep it off if you can: on the internet, someone who knows a moderator's address and sends from several networks can use up that address's sign-in codes (5 an hour, 2 from one network) and keep them out for a while. Signing in from the server's own network has its own count and still works, and behind a VPN or tunnel with access control it can't happen.
-   - `ADMIN_URL`: dashboard link in report emails. Default: `MATRIX_PUBLIC_URL` + `/admin`.
+   - `ADMIN_URL`: dashboard link in report notices. Default: `MATRIX_PUBLIC_URL` + `/admin`.
+   - `REPORT_DISCORD_WEBHOOK`: a Discord webhook link. Report notices (no names or details) then go to that channel, and by email only when Discord doesn't take them. Keep the link secret: anyone who has it can post there.
 
 **IPv4 only.** The kit's Caddy answers on IPv4. Docker would pass every IPv6 visitor on under one address, so one of them could use up the sign-in limits of all the others. Point only A records at your server, no AAAA ones. (Behind Cloudflare, visitors can still use IPv6.)
 

@@ -635,11 +635,12 @@ ${against.map((r) => reportCard(r, true)).join("\n") || `<p class="muted">None.<
 
 /**
  * Tells moderators a report came in (no details, just a link), at most once per
- * REPORT_NOTICE_MINUTES so a flood of reports can't flood their inbox.
+ * REPORT_NOTICE_MINUTES so a flood of reports can't flood them. It goes to Discord when a webhook
+ * is set, and by email when there's none or Discord didn't take it.
  */
 export async function notifyModerators(deps: { db: Db; config: Config; mailer: Mailer; log: (e: unknown) => void }) {
   const { db, config, mailer } = deps;
-  if (config.adminEmails.length === 0) return;
+  if (config.adminEmails.length === 0 && !config.reportDiscordWebhook) return;
   // Claimed in one statement, so two reports at once can't both decide the other one sends it.
   const claimed = await db.query(
     `INSERT INTO notices (name, sent_at) VALUES ('report', now())
@@ -649,6 +650,14 @@ export async function notifyModerators(deps: { db: Db; config: Config; mailer: M
   );
   if (claimed.length === 0) return; // a notice already went out in this window
   const url = config.adminUrl ?? `${config.matrix.publicUrl.replace(/\/+$/, "")}/admin`;
+  if (config.reportDiscordWebhook) {
+    try {
+      await postToDiscord(config.reportDiscordWebhook, `**New report on Vindhu**\nReview it in the moderation dashboard: ${url}`);
+      return;
+    } catch (e) {
+      deps.log(e);
+    }
+  }
   for (const to of config.adminEmails) {
     try {
       await mailer.send(
@@ -660,4 +669,23 @@ export async function notifyModerators(deps: { db: Db; config: Config; mailer: M
       deps.log(e);
     }
   }
+}
+
+/** Errors never contain the webhook link, since they end up in the log. */
+async function postToDiscord(webhook: string, content: string) {
+  let status: number;
+  try {
+    const res = await fetch(webhook, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ content, allowed_mentions: { parse: [] } }),
+      redirect: "error",
+      signal: AbortSignal.timeout(10_000),
+    });
+    status = res.status;
+    await res.body?.cancel();
+  } catch (e) {
+    throw new Error(`Discord couldn't be reached (${e instanceof Error ? e.name : "unknown error"})`);
+  }
+  if (status < 200 || status > 299) throw new Error(`Discord answered ${status}`);
 }

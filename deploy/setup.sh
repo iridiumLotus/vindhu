@@ -27,8 +27,10 @@ MAIL_FROM=
 # ADMIN_EMAILS=
 # true opens the dashboard to the internet (by default it only answers the server's own network).
 # ADMIN_PUBLIC=false
-# Dashboard link in report emails (default: https://api.$DOMAIN/admin).
+# Dashboard link in report notices (default: https://api.$DOMAIN/admin).
 # ADMIN_URL=
+# Discord webhook link for report notices, instead of email (keep it secret).
+# REPORT_DISCORD_WEBHOOK=
 # Addresses of a Cloudflare Tunnel connector or Cloudflare's proxy in front of Caddy (empty = none;
 # see docs/SELF_HOSTING.md). Separate them with spaces and keep the double quotes, for example:
 # TRUSTED_PROXIES="173.245.48.0/20 103.21.244.0/22"

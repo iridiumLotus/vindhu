@@ -24,6 +24,12 @@ if (config.testEmails.length > 0) {
   console.warn(`TEST_EMAILS is set (${config.testEmails.length} addresses get their sign-in code in the API response). Remove it after testing.`);
 }
 
+if (process.env.REPORT_DISCORD_WEBHOOK?.trim()) {
+  // Never the link itself: anyone who has it can post to the channel.
+  if (config.reportDiscordWebhook) console.log("REPORT_DISCORD_WEBHOOK is set: report notices go to Discord.");
+  else console.warn("REPORT_DISCORD_WEBHOOK isn't a Discord webhook link, so report notices go by email.");
+}
+
 if (config.hiddenEmails?.length) {
   // A typo would leave a test account in everyone's Discover, so say how many were found.
   const [{ found }] = await db.query<{ found: number }>("SELECT count(*)::int AS found FROM users WHERE email = ANY($1)", [config.hiddenEmails]);

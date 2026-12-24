@@ -68,8 +68,13 @@ export interface Config {
    * never through Cloudflare, unless this is true. Default false.
    */
   adminPublic?: boolean;
-  /** Dashboard link in report emails. Defaults to the API's public URL + /admin. */
+  /** Dashboard link in report notices. Defaults to the API's public URL + /admin. */
   adminUrl?: string | null;
+  /**
+   * Discord webhook that gets the notice when a report comes in, instead of the moderators' email.
+   * Anyone who has this link can post to the channel, so it's a secret: never log it.
+   */
+  reportDiscordWebhook?: string | null;
   /**
    * This container's default gateway (Docker's bridge address), read from /proc/net/route. Docker
    * hands some visitors' connections to Caddy from this address (IPv6 visitors to an IPv4-only
@@ -137,6 +142,13 @@ export function loadConfig(): Config {
     emailProviders: parseEmailProviders(process.env.EMAIL_PROVIDERS),
     adminPublic: process.env.ADMIN_PUBLIC === "true",
     adminUrl: process.env.ADMIN_URL || null,
+    reportDiscordWebhook: parseDiscordWebhook(process.env.REPORT_DISCORD_WEBHOOK),
     dockerGateway: readDefaultGateway(),
   };
+}
+
+/** A Discord webhook link, or null when it's empty or anything else (a report must not go to a wrong address). */
+export function parseDiscordWebhook(value: string | undefined): string | null {
+  const link = value?.trim() ?? "";
+  return /^https:\/\/(?:(?:ptb|canary)\.)?discord(?:app)?\.com\/api\/(?:v\d+\/)?webhooks\/\d+\/[\w-]+$/.test(link) ? link : null;
 }

@@ -2,7 +2,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeSession, notifyModerators, readSession } from "../src/admin.js";
 import { buildApp } from "../src/app.js";
-import { readDefaultGateway, type Config } from "../src/config.js";
+import { parseDiscordWebhook, readDefaultGateway, type Config } from "../src/config.js";
 import { migrate, type Db } from "../src/db.js";
 import { matrixUserId, type MatrixAdmin } from "../src/matrix.js";
 
@@ -430,6 +430,55 @@ describe("moderating reports", () => {
     const deps = { db, config, mailer, log: () => {} };
     await Promise.all([notifyModerators(deps), notifyModerators(deps), notifyModerators(deps)]);
     expect(sent.filter((m) => m.subject === "New report on Vindhu")).toHaveLength(1);
+  });
+
+  describe("report notices on Discord", () => {
+    const hook = "https://discord.com/api/webhooks/123456789/abc-DEF_secret";
+    const run = async (answer: () => Promise<Response>, extra: Partial<Config> = {}) => {
+      await db.query("DELETE FROM notices");
+      sent.length = 0;
+      const errors: unknown[] = [];
+      const fetchMock = vi.fn((_url: string, _init: RequestInit) => answer());
+      vi.stubGlobal("fetch", fetchMock);
+      try {
+        await notifyModerators({ db, config: { ...config, reportDiscordWebhook: hook, ...extra }, mailer, log: (e) => errors.push(e) });
+      } finally {
+        vi.unstubAllGlobals();
+      }
+      return { fetchMock, errors, emails: sent.filter((m) => m.subject === "New report on Vindhu").length };
+    };
+
+    it("posts there instead of sending an email", async () => {
+      const { fetchMock, errors, emails } = await run(async () => new Response(null, { status: 204 }));
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(fetchMock.mock.calls[0]![0]).toBe(hook);
+      const body = JSON.parse(String(fetchMock.mock.calls[0]![1].body));
+      expect(body.content).toContain("New report on Vindhu");
+      expect(body.content).toContain("/admin");
+      expect(body.allowed_mentions).toEqual({ parse: [] });
+      expect(errors).toHaveLength(0);
+      expect(emails).toBe(0);
+    });
+
+    it("works without any moderator email", async () => {
+      const { fetchMock } = await run(async () => new Response(null, { status: 204 }), { adminEmails: [] });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("falls back to email when Discord refuses or can't be reached, without logging the link", async () => {
+      for (const answer of [async () => new Response("no", { status: 404 }), async () => Promise.reject(new TypeError(`bad ${hook}`))]) {
+        const { errors, emails } = await run(answer);
+        expect(emails).toBe(1);
+        expect(errors).toHaveLength(1);
+        expect(String((errors[0] as Error).stack)).not.toContain("secret");
+      }
+    });
+
+    it("only accepts real webhook links", () => {
+      expect(parseDiscordWebhook(` ${hook} `)).toBe(hook);
+      for (const bad of [undefined, "", "http://discord.com/api/webhooks/1/a", "https://evil.example/api/webhooks/1/a", "https://discord.com.evil.example/api/webhooks/1/a", "https://discord.com/channels/1/2", `${hook}/../x`])
+        expect(parseDiscordWebhook(bad)).toBeNull();
+    });
   });
 
   it("refuses changes without a session or from another site", async () => {

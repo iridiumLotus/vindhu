@@ -84,7 +84,8 @@ See [docs/SELF_HOSTING.md](docs/SELF_HOSTING.md). Besides the database, Matrix a
 | `HIDDEN_EMAILS` | Optional, comma-separated emails of your own test accounts: Discover shows them only to each other and to the review account, never to anyone else. They see everyone, and people they send an interest to do see them |
 | `ADMIN_EMAILS` | Comma-separated moderator emails. They sign in to the moderation dashboard at `/admin` on the API host (from the server's own network only; see `ADMIN_PUBLIC`) with an emailed code, and get an email when a report comes in. Unset = no dashboard. |
 | `ADMIN_PUBLIC` | `true` opens `/admin` to the internet. Then an address that gets 5 wrong emails or codes in a day can't sign in for 7 days. Default: only the server's own network (LAN, Docker, loopback) can reach it, and never through Cloudflare. |
-| `ADMIN_URL` | Dashboard link in report emails, e.g. `http://192.168.1.10:8480/admin`. Default: the API's public URL + `/admin`. |
+| `ADMIN_URL` | Dashboard link in report notices, e.g. `http://192.168.1.10:8480/admin`. Default: the API's public URL + `/admin`. |
+| `REPORT_DISCORD_WEBHOOK` | Optional Discord webhook link (a secret). A notice that a report came in, without names or details, then goes to that channel, and by email only when Discord doesn't take it. |
 | `SITE_URL` | The public website, for links in emails and on the privacy and terms pages. The deploy kit sets it to `https://$DOMAIN` unless you set it. |
 | `BLOCKED_WORDS` | Optional comma-separated words or phrases to keep off profiles, on top of the built-in list, for example in your language. Text with them is swapped for something silly. Whole words only. |
 | `EMAIL_PROVIDERS` | Mail domains new accounts may use, comma-separated. Empty means the big providers (Gmail, iCloud, Outlook, Yahoo, Proton), which keeps out throwaway addresses; `any` accepts every address. Existing accounts always keep working. |
