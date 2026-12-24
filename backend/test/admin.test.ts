@@ -273,25 +273,6 @@ describe("moderation sign-in", () => {
   });
 });
 
-describe("waiting list on the dashboard", () => {
-  it("shows confirmed counts per platform, and no addresses", async () => {
-    await db.query(
-      `INSERT INTO waitlist (email, android, ios, confirmed_at) VALUES
-         ('both@example.com', true, true, now()), ('droid@example.com', true, false, now()),
-         ('pending@example.com', true, true, NULL)`,
-    );
-    const cookie = await signIn();
-    const page = (await inject("GET", "/admin", { cookie })).body;
-    expect(page).toContain("Waiting list");
-    expect(page).toContain(`<span class="tag">2</span> Android`);
-    expect(page).toContain(`<span class="tag">1</span> iOS`);
-    expect(page).toContain("2 people confirmed · 1 not confirmed yet");
-    expect(page).not.toContain("@example.com");
-    expect((await inject("GET", "/admin?status=closed", { cookie })).body).not.toContain("Waiting list");
-    await db.query("DELETE FROM waitlist");
-  });
-});
-
 describe("moderating reports", () => {
   it("locks the chat account even when it is being made during the ban", async () => {
     const cookie = await signIn();

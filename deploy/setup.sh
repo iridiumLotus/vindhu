@@ -19,10 +19,8 @@ CONTACT_EMAIL=${CONTACT_EMAIL:-privacy@$DOMAIN}
 SMTP_URL=
 MAIL_FROM=
 # Optional settings (uncomment to use):
-# Public website address, for links in emails and to check where waitlist sign-ups come from.
+# Public website address, for links in emails and on the privacy and terms pages.
 # SITE_URL=https://$DOMAIN
-# Cloudflare Turnstile secret key: protects the website's waitlist form from bots.
-# TURNSTILE_SECRET=
 # Mail domains new accounts may use, comma-separated (empty = the big providers, any = every address).
 # EMAIL_PROVIDERS=
 # Comma-separated moderator emails for the dashboard at https://api.$DOMAIN/admin (empty = no dashboard).

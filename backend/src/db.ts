@@ -173,19 +173,6 @@ ALTER TABLE reports ADD COLUMN IF NOT EXISTS closed_by text;
 CREATE INDEX IF NOT EXISTS reports_status_created ON reports (status, created_at);
 ALTER TABLE users ADD COLUMN IF NOT EXISTS banned_at timestamptz;
 
--- "Tell me when it's out" list from the website. A row is a wish for one email per platform:
--- unconfirmed rows are deleted after 7 days, and a platform's flag is cleared once its email is
--- sent (the row goes when no flag is left).
-CREATE TABLE IF NOT EXISTS waitlist (
-  id               uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  email            text NOT NULL UNIQUE,
-  android          boolean NOT NULL DEFAULT false,
-  ios              boolean NOT NULL DEFAULT false,
-  confirmed_at     timestamptz,
-  confirm_sent_at  timestamptz,
-  created_at       timestamptz NOT NULL DEFAULT now()
-);
-
 -- Moderation sign-in: wrong emails and codes per address, and addresses banned for too many.
 CREATE TABLE IF NOT EXISTS admin_strikes (
   ip  text NOT NULL,
@@ -196,12 +183,6 @@ CREATE INDEX IF NOT EXISTS admin_strikes_ip_at ON admin_strikes (ip, at);
 CREATE TABLE IF NOT EXISTS notices (
   name     text PRIMARY KEY,
   sent_at  timestamptz NOT NULL
-);
--- Confirmation emails sent for an unconfirmed waitlist sign-up (capped).
-ALTER TABLE waitlist ADD COLUMN IF NOT EXISTS confirm_count int NOT NULL DEFAULT 0;
--- When waitlist sign-ups came in, without the address, for the hourly limit. Kept for an hour.
-CREATE TABLE IF NOT EXISTS waitlist_uses (
-  at  timestamptz NOT NULL DEFAULT now()
 );
 CREATE TABLE IF NOT EXISTS admin_bans (
   ip     text PRIMARY KEY,
@@ -253,20 +234,30 @@ ALTER TABLE blocks ADD COLUMN IF NOT EXISTS shown_art_hue smallint;
 -- False when the blocker couldn't see the person's profile any more: listing them would tell why.
 ALTER TABLE blocks ADD COLUMN IF NOT EXISTS listed boolean NOT NULL DEFAULT true;
 
--- The inbox behind a waitlist address (see inboxKey), so other spellings of it share its email limit.
-ALTER TABLE waitlist ADD COLUMN IF NOT EXISTS email_key text;
-CREATE INDEX IF NOT EXISTS waitlist_email_key ON waitlist (email_key);
-
 -- When an interest was declined, for the few minutes it can be undone.
 ALTER TABLE interests ADD COLUMN IF NOT EXISTS declined_at timestamptz;
 `;
+
+/**
+ * The website once had a "tell me when it's out" list. Its tables go once nobody is left on it;
+ * with someone still waiting they stay, so no address is lost before its email is sent.
+ */
+async function dropWaitlist(db: Db): Promise<void> {
+  const [found] = await db.query<{ list: string | null }>("SELECT to_regclass('waitlist')::text AS list");
+  if (found?.list) {
+    const [{ n }] = await db.query<{ n: number }>("SELECT count(*)::int AS n FROM waitlist");
+    if (n > 0) {
+      console.warn(`The old waitlist table still has ${n} sign-up(s), so it was kept.`);
+      return;
+    }
+  }
+  await db.exec("DROP TABLE IF EXISTS waitlist, waitlist_uses");
+}
 
 export async function migrate(db: Db): Promise<void> {
   await db.exec(SCHEMA);
   for (const u of await db.query<{ id: string; email: string }>("SELECT id, email FROM users WHERE email IS NOT NULL AND email_key IS NULL")) {
     await db.query("UPDATE users SET email_key = $2 WHERE id = $1", [u.id, inboxKey(u.email)]);
   }
-  for (const w of await db.query<{ id: string; email: string }>("SELECT id, email FROM waitlist WHERE email_key IS NULL")) {
-    await db.query("UPDATE waitlist SET email_key = $2 WHERE id = $1", [w.id, inboxKey(w.email)]);
-  }
+  await dropWaitlist(db);
 }

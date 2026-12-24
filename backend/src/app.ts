@@ -11,7 +11,6 @@ import { LogMailer, normalizeEmail, type Mailer } from "./mail.js";
 import { deleteAccountPage, privacyPage, TERMS_VERSION, termsPage } from "./pages.js";
 import { signInEmail } from "./emails.js";
 import { acceptsProvider, inboxKey } from "./emailProviders.js";
-import { deleteExpiredSignUps, registerWaitlist } from "./waitlist.js";
 import { isPrivateAddress, notifyModerators, registerAdmin } from "./admin.js";
 import { cleanAbout, createWordFilter, englishLetters, STAND_INS } from "./wordFilter.js";
 
@@ -254,7 +253,7 @@ export async function buildApp(deps: AppDeps) {
   // is the last one they add, so X-Forwarded-For values a client writes itself can't dodge IP limits.
   // Docker's gateway isn't one of them: some outside visitors' own connections come from there.
   const app = Fastify({
-    // Request logs leave out query strings: waitlist links carry a token there.
+    // Request logs leave out query strings: they can hold personal choices, like Discover's filters.
     logger: deps.logger
       ? {
           serializers: {
@@ -525,8 +524,6 @@ export async function buildApp(deps: AppDeps) {
     sweeping = true;
     sweepRoomDeletions()
       .catch((e) => app.log.warn({ err: e }, "room deletion sweep failed"))
-      .then(() => deleteExpiredSignUps(db))
-      .catch((e) => app.log.warn({ err: e }, "waitlist sweep failed"))
       .finally(() => (sweeping = false));
   }, 60_000);
   sweepTimer.unref();
@@ -554,7 +551,6 @@ export async function buildApp(deps: AppDeps) {
 
   app.get("/health", async () => ({ ok: true }));
 
-  registerWaitlist(app, { db, config, mailer });
   registerAdmin(app, { db, config, mailer, matrix, inTurn });
 
   // ---- Auth ---------------------------------------------------------------

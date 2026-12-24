@@ -70,7 +70,7 @@ export function privacyPage(contactEmail: string, siteUrl?: string): string {
   return page(
     "Privacy policy",
     `<h1>Privacy policy</h1>
-<p class="meta">Last updated 22 December 2026</p>
+<p class="meta">Last updated 24 December 2026</p>
 
 <p>Vindhu is an app for adults who are looking for marriage. This policy explains what we collect, why, and what we can't see. Vindhu is open source, so anyone can check that it does what this page says.</p>
 
@@ -85,7 +85,6 @@ export function privacyPage(contactEmail: string, siteUrl?: string): string {
 <tr><td>Your profile: name, gender, date of birth (shown as age), marital status, what you are looking for, and, if you add them, atoll and island, job, education, height, the "about you" text, lifestyle answers (such as smoking or wanting children) and interests</td><td>To show your profile to possible matches and to filter who you see. Your exact birth date is never shown to others. You can hide your name: others then see "Anonymous" until you both choose to share names in a chat.</td></tr>
 <tr><td>Interests, favourites, matches, blocks and people you chose not to see, with timestamps</td><td>To run matching, and so blocked people can't contact you.</td></tr>
 <tr><td>Chat metadata: that a chat exists between two matches, when encrypted messages are sent, and the size of encrypted photo files</td><td>Needed to deliver messages and photos. We can't see what they say or show.</td></tr>
-<tr><td>Your email address, if you ask on our website to hear when the app opens</td><td>To send one email to confirm it is yours and one email when the app opens on the platform you picked. It is deleted after that email, when you remove yourself (every email has a link), or after 7 days if you never confirm.</td></tr>
 <tr><td>Reports you send, including any messages you choose to attach</td><td>To keep people safe. Messages are only included if you pick them. Photos are never attached: we only see that a photo was sent.</td></tr>
 <tr><td>Technical data: your IP address and the requests your app makes (in server logs), and the IP address, device type and app version of each phone signed in to chat</td><td>To keep the service working and secure and to stop abuse such as spam and repeated sign-in attempts. Server logs are rotated automatically and are not used for anything else.</td></tr>
 </table>
@@ -100,8 +99,8 @@ export function privacyPage(contactEmail: string, siteUrl?: string): string {
 <h2>Who processes data for us</h2>
 <p>We run our own servers, so the data above is stored by us. Two providers help us deliver the service, and may use the data only for that:</p>
 <ul>
-<li><strong>Cloudflare</strong> carries all connections between the app and our servers and protects them from attacks. Your connection is encrypted up to Cloudflare, which passes it on to us; it sees the same data our servers receive, except your messages, which stay end-to-end encrypted. On our website's sign-up form, Cloudflare Turnstile checks that you're a person and not a script, using information about your browser and connection.</li>
-<li><strong>Proton Mail</strong> sends our emails (sign-in codes, and the website sign-up emails), so it receives your email address and what the email says.</li>
+<li><strong>Cloudflare</strong> carries all connections between the app and our servers and protects them from attacks. Your connection is encrypted up to Cloudflare, which passes it on to us; it sees the same data our servers receive, except your messages, which stay end-to-end encrypted.</li>
+<li><strong>Proton Mail</strong> sends our emails (such as sign-in codes), so it receives your email address and what the email says.</li>
 </ul>
 
 <h2>Keeping and deleting your data</h2>

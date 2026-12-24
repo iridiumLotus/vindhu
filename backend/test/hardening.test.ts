@@ -996,3 +996,30 @@ describe("not for me, declined and unblocked", () => {
     expect((await call("GET", "/v1/interests?box=received", a.token)).body.interests).toEqual([]);
   });
 });
+
+describe("the old waitlist", () => {
+  const tables = async (d: Db) =>
+    (await d.query<{ t: string }>("SELECT tablename AS t FROM pg_tables WHERE tablename LIKE 'waitlist%' ORDER BY 1")).map((r) => r.t);
+  const old = "CREATE TABLE waitlist (id int, email text); CREATE TABLE waitlist_uses (at timestamptz);";
+
+  it("goes once it's empty, and stays while someone is on it", async () => {
+    const d = pgDb(new PGlite());
+    await migrate(d);
+    expect(await tables(d)).toEqual([]);
+    await d.exec(`${old} INSERT INTO waitlist VALUES (1, 'waiting@example.com')`);
+    await migrate(d);
+    expect(await tables(d)).toEqual(["waitlist", "waitlist_uses"]);
+    expect(await d.query("SELECT email FROM waitlist")).toEqual([{ email: "waiting@example.com" }]);
+    await d.query("DELETE FROM waitlist");
+    await migrate(d);
+    expect(await tables(d)).toEqual([]);
+    await d.close();
+  });
+
+  it("has no pages any more", async () => {
+    for (const [method, url] of [["POST", "/notify"], ["GET", "/notify/confirm"], ["GET", "/notify/unsubscribe"]] as const) {
+      expect((await app.inject({ method, url })).statusCode).toBe(404);
+    }
+    expect((await app.inject({ method: "GET", url: "/privacy" })).body).not.toMatch(/Turnstile|when the app opens/);
+  });
+});
