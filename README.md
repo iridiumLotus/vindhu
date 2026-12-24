@@ -81,6 +81,7 @@ See [docs/SELF_HOSTING.md](docs/SELF_HOSTING.md). Besides the database, Matrix a
 | `CONTACT_EMAIL` | Shown on the privacy, terms and account-deletion pages (`/privacy`, `/terms`, `/delete-account`) |
 | `REVIEW_EMAIL`, `REVIEW_CODE` | Optional app-store review login: that email accepts that fixed 6-digit code and no email is sent |
 | `REVIEW_CONTACTS` | Optional, comma-separated emails of your own test accounts: the review account's interests then reach only them (to anyone else they look sent but go nowhere). Empty = no limit |
+| `HIDDEN_EMAILS` | Optional, comma-separated emails of your own test accounts: Discover shows them only to each other and to the review account, never to anyone else. They see everyone, and people they send an interest to do see them |
 | `ADMIN_EMAILS` | Comma-separated moderator emails. They sign in to the moderation dashboard at `/admin` on the API host (from the server's own network only; see `ADMIN_PUBLIC`) with an emailed code, and get an email when a report comes in. Unset = no dashboard. |
 | `ADMIN_PUBLIC` | `true` opens `/admin` to the internet. Then an address that gets 5 wrong emails or codes in a day can't sign in for 7 days. Default: only the server's own network (LAN, Docker, loopback) can reach it, and never through Cloudflare. |
 | `ADMIN_URL` | Dashboard link in report emails, e.g. `http://192.168.1.10:8480/admin`. Default: the API's public URL + `/admin`. |

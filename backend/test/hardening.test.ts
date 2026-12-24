@@ -997,6 +997,40 @@ describe("not for me, declined and unblocked", () => {
   });
 });
 
+describe("our own test accounts", () => {
+  it("show up in Discover only for each other and the store reviewers", async () => {
+    const d = pgDb(new PGlite());
+    await migrate(d);
+    const own = await buildApp({ db: d, matrix, config: { ...config, reviewEmail: "reviewer@hidden.test", hiddenEmails: ["one@hidden.test", "two@hidden.test"] } });
+    const inj = async (method: string, url: string, token?: string, payload?: object) =>
+      (await own.inject({ method: method as "GET", url, remoteAddress: `10.8.0.${++n % 250}`,
+        headers: token ? { authorization: `Bearer ${token}` } : {}, ...(payload ? { payload } : {}) })).json();
+    const signUp = async (local: string, gender: string) => {
+      const email = `${local}@hidden.test`;
+      const { devCode } = await inj("POST", "/v1/auth/email/request", undefined, { email });
+      const { token } = await inj("POST", "/v1/auth/email/verify", undefined, { email, code: devCode });
+      await inj("PUT", "/v1/me/profile", token, { displayName: local, gender, birthDate: "1990-01-01", maritalStatus: "never_married" });
+      return token as string;
+    };
+    const sees = async (token: string) => (await inj("GET", "/v1/discover", token)).profiles.map((p: { displayName: string }) => p.displayName).sort();
+    try {
+      const one = await signUp("one", "male");
+      const two = await signUp("two", "female");
+      const reviewer = await signUp("reviewer", "male");
+      const man = await signUp("man", "male");
+      const woman = await signUp("woman", "female");
+      expect(await sees(woman)).toEqual(["man"]);
+      expect(await sees(man)).toEqual(["woman"]);
+      expect(await sees(one)).toEqual(["two", "woman"]);
+      expect(await sees(two)).toEqual(["man", "one"]);
+      expect(await sees(reviewer)).toEqual(["two", "woman"]);
+    } finally {
+      await own.close();
+      await d.close();
+    }
+  });
+});
+
 describe("the old waitlist", () => {
   const tables = async (d: Db) =>
     (await d.query<{ t: string }>("SELECT tablename AS t FROM pg_tables WHERE tablename LIKE 'waitlist%' ORDER BY 1")).map((r) => r.t);

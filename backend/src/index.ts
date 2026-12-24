@@ -24,6 +24,12 @@ if (config.testEmails.length > 0) {
   console.warn(`TEST_EMAILS is set (${config.testEmails.length} addresses get their sign-in code in the API response). Remove it after testing.`);
 }
 
+if (config.hiddenEmails?.length) {
+  // A typo would leave a test account in everyone's Discover, so say how many were found.
+  const [{ found }] = await db.query<{ found: number }>("SELECT count(*)::int AS found FROM users WHERE email = ANY($1)", [config.hiddenEmails]);
+  console.log(`HIDDEN_EMAILS: ${found} of ${config.hiddenEmails.length} addresses have an account.`);
+}
+
 // Without a mail server, sign-in codes would only be written to the log, where anyone who can read
 // the logs could sign in as anyone. Refuse to start unless this is a development setup.
 if (!config.smtpUrl && !config.devOtp) {

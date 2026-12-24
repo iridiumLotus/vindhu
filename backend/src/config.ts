@@ -45,6 +45,11 @@ export interface Config {
    */
   reviewContacts?: string[];
   /**
+   * Our own test accounts, by email: Discover shows them only to each other and to the review
+   * account, never to anyone else. They see everyone and otherwise work like any account.
+   */
+  hiddenEmails?: string[];
+  /**
    * Test accounts for our own end-to-end testing: these emails get their sign-in code back in the
    * API response (and the apps fill it in) instead of by email. Leave empty in normal operation.
    */
@@ -125,6 +130,7 @@ export function loadConfig(): Config {
     reviewEmail: process.env.REVIEW_EMAIL?.trim().toLowerCase() || null,
     reviewCode: /^\d{6}$/.test(process.env.REVIEW_CODE ?? "") ? process.env.REVIEW_CODE! : null,
     reviewContacts: (process.env.REVIEW_CONTACTS ?? "").split(",").map((e) => e.trim().toLowerCase()).filter(Boolean),
+    hiddenEmails: (process.env.HIDDEN_EMAILS ?? "").split(",").map((e) => e.trim().toLowerCase()).filter(Boolean),
     testEmails: (process.env.TEST_EMAILS ?? "").split(",").map((e) => e.trim().toLowerCase()).filter(Boolean),
     adminEmails: (process.env.ADMIN_EMAILS ?? "").split(",").map((e) => e.trim().toLowerCase()).filter(Boolean),
     blockedWords: (process.env.BLOCKED_WORDS ?? "").split(",").map((w) => w.trim()).filter(Boolean),

@@ -979,6 +979,9 @@ export async function buildApp(deps: AppDeps) {
          AND ($12::text[] IS NULL OR p.looking_for = ANY($12))
          -- The store reviewers' account never shows up for real users.
          AND ($7::text IS NULL OR u.email IS DISTINCT FROM $7)
+         -- Our own test accounts show up only for each other and the store reviewers.
+         AND (u.email IS NULL OR u.email <> ALL($13::text[])
+           OR EXISTS (SELECT 1 FROM users v WHERE v.id = $1 AND (v.email = ANY($13) OR v.email = $7)))
          -- With REVIEW_CONTACTS set, the reviewers see only our own test accounts.
          AND ($10::text[] IS NULL OR u.email = ANY($10))
          -- Keyset paging: everything after the last profile of the previous page.
@@ -986,7 +989,7 @@ export async function buildApp(deps: AppDeps) {
        ORDER BY p.updated_at DESC, p.user_id DESC
        LIMIT $6`,
       [req.uid, want, q.minAge, q.maxAge, q.atoll ?? null, q.limit, config.reviewEmail, afterTime, afterId, (await reviewerLimit(req.uid)) ?? null,
-        q.maritalStatus ?? null, q.lookingFor ?? null],
+        q.maritalStatus ?? null, q.lookingFor ?? null, config.hiddenEmails ?? []],
     );
     const last = rows.length === q.limit ? rows[rows.length - 1].cursor : null;
     return { profiles: rows.map((r) => publicProfile(r)), nextCursor: last };
