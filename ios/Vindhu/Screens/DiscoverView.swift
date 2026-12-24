@@ -163,6 +163,7 @@ struct DiscoverView: View {
         if !swiped, !loading, profiles.count > 1 { return "Swipe up to see the next person" }
         // Only a real total: with more to load, the number here would just be the first page.
         if loading || profiles.isEmpty || nextCursor != nil || loadedKey == nil { return "" }
+        guard filtering else { return profiles.count == 1 ? "1 person to meet" : "\(profiles.count) people to meet" }
         return profiles.count == 1 ? "1 person matches your filters" : "\(profiles.count) people match your filters"
     }
 

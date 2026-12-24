@@ -270,7 +270,9 @@ fun DiscoverScreen(memory: DiscoverMemory, myGender: String, openFirst: Boolean 
             // Only a real total: with more to load, the number here would just be the first page.
             val count = profiles.size.takeIf { it > 0 && memory.nextCursor == null && state is Loadable.Loaded }
             val howTo = "Swipe up to see the next person".takeIf { !swiped && profiles.size > 1 && state is Loadable.Loaded }
-            ScreenHeader("Discover", howTo ?: count?.let { if (it == 1) "1 person matches your filters" else "$it people match your filters" }) {
+            ScreenHeader("Discover", howTo ?: count?.let {
+                if (it == 1) (if (filtering) "1 person matches your filters" else "1 person to meet") else if (filtering) "$it people match your filters" else "$it people to meet"
+            }) {
                 Box {
                     GlassIconButton(Icons.Rounded.Tune, if (filtering) "Filters, on" else "Filters", { showFilter = true })
                     if (filtering) Box(Modifier.align(Alignment.TopEnd).size(12.dp).background(LocalPalette.current.accent, CircleShape))
