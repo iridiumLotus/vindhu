@@ -680,16 +680,16 @@ export async function buildApp(deps: AppDeps) {
       if (overCap) {
         // Sent in the background: waiting for the mail server only for some addresses would show
         // which ones have accounts.
-        // The email is made either way, since drawing its image takes time.
+        // The email is made either way, so both take the same time.
         const message = signInEmail(code, OTP_TTL_MINUTES, config.siteUrl);
         if (deliver) {
-          mailer.send(email, message.subject, message.text, message.html, undefined, message.images).catch((e) => app.log.error({ err: e }, "sending sign-in email failed"));
+          mailer.send(email, message.subject, message.text, message.html).catch((e) => app.log.error({ err: e }, "sending sign-in email failed"));
         }
         return { sent: true };
       }
       try {
         const message = signInEmail(code, OTP_TTL_MINUTES, config.siteUrl);
-        await mailer.send(email, message.subject, message.text, message.html, undefined, message.images);
+        await mailer.send(email, message.subject, message.text, message.html);
       } catch (e) {
         app.log.error({ err: e }, "sending sign-in email failed");
         // Nothing went out: the request doesn't count against the limits or start the 30-second

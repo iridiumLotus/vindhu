@@ -2,21 +2,9 @@ import nodemailer from "nodemailer";
 import { EMAIL_LOGO_PNG_BASE64 } from "./emailLogo.js";
 import { LOGO_CID } from "./emails.js";
 
-/** An image attached to the email and shown in its HTML part as `cid:<cid>`. */
-export interface InlineImage {
-  cid: string;
-  filename: string;
-  contentType: string;
-  content: Buffer;
-}
-
-/**
- * Sends email. `html` is optional; `text` is always sent as the plain-text part. `headers` are
- * extra headers we set ourselves (e.g. List-Unsubscribe), never user input.
- * `images` are shown by the HTML part; the logo is always added to it.
- */
+/** Sends email. `html` is optional and gets the logo attached; `text` is always sent as the plain-text part. */
 export interface Mailer {
-  send(to: string, subject: string, text: string, html?: string, headers?: Record<string, string>, images?: InlineImage[]): Promise<void>;
+  send(to: string, subject: string, text: string, html?: string): Promise<void>;
 }
 
 /** Local development: prints the email instead of sending it. */
@@ -65,22 +53,18 @@ export class SmtpMailer implements Mailer {
     Object.assign(options, { connectionTimeout: 15_000, greetingTimeout: 15_000, socketTimeout: 30_000 });
   }
 
-  async send(to: string, subject: string, text: string, html?: string, headers?: Record<string, string>, images: InlineImage[] = []): Promise<void> {
-    // The recipient is a single address that already passed normalizeEmail. Images are attached
-    // inline (cid:) so mail apps show them without loading remote content.
+  async send(to: string, subject: string, text: string, html?: string): Promise<void> {
+    // The recipient is a single address that already passed normalizeEmail. The logo is attached
+    // inline (cid:) so mail apps show it without loading remote content.
     await this.transport.sendMail({
       from: this.from,
       to,
       subject,
       text,
-      ...(headers ? { headers } : {}),
       ...(html
         ? {
             html,
-            attachments: [{ filename: "vindhu.png", content: logo, contentType: "image/png", cid: LOGO_CID }, ...images].map((image) => ({
-              ...image,
-              contentDisposition: "inline" as const,
-            })),
+            attachments: [{ filename: "vindhu.png", content: logo, contentType: "image/png", cid: LOGO_CID, contentDisposition: "inline" as const }],
           }
         : {}),
       disableFileAccess: true,
