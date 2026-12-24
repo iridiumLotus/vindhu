@@ -18,9 +18,9 @@ A free, open-source marriage app with end-to-end encrypted chat, for Android and
 
 ## How it works
 
-1. **Sign in with email.** The API emails a one-time code. Codes are stored hashed, expire after 5 minutes, and both guesses and emails are rate limited per address.
-2. **Create a profile.** Required: name, gender, birth date and marital status. Optional: atoll and island, job, education, height, what you're looking for (marriage, not sure yet, friendship) and an "about you". After sign-up, Edit profile offers more optional answers (smoking, children, moving islands, who you live with, exercise, early bird or night owl, personality) and up to five interests. There is no completion meter.
-3. **Discover** people of the opposite gender, **send an interest**, or save them as a favourite.
+1. **Sign in with email.** The API emails a one-time code. Codes are stored hashed, expire after 5 minutes, and both guesses and emails are rate limited. New accounts need an address from a big mail provider (see `EMAIL_PROVIDERS` below), and everyone agrees to the terms of use once.
+2. **Create a profile.** Required: name, gender, birth date and marital status. Optional: atoll and island, job, education, height, what you're looking for (marriage, not sure yet, friendship; men can also choose a second, third or fourth wife) and an "about you". After sign-up, Edit profile offers more optional answers (smoking, children, moving islands, who you live with, exercise, early bird or night owl, personality) and up to five interests. There is no completion meter.
+3. **Discover** people of the opposite gender, with filters for age, atoll, marital status and what they're looking for. **Send an interest**, save someone as a favourite, or choose *Not for me* to stop seeing them for a while. Anyone can be blocked or reported.
 4. When an interest is accepted, or both people send one, it's a **match**.
 5. Once there's a match, each phone sets up its chat keys by itself while the app is open. The first person to open the chat creates an **encrypted Matrix room** and invites the other. A Synapse module ([`synapse/modules/vindhu_match_gate.py`](synapse/modules/vindhu_match_gate.py)) only allows invites between matched, unblocked people, one room per match, and refuses joins without an invite or any change that would open a room up. Unmatching or blocking deletes the room.
 6. **Hidden names:** someone who hides their name shows as "Anonymous". In a chat, either person can tap *Share my name*. A hidden name appears once the other person has shared theirs too, or never hid it.
@@ -68,7 +68,7 @@ adb shell am start -n org.vindhu.app/.MainActivity -e demo chats -e theme dark
 xcrun simctl launch booted org.vindhu.app -demo chats -theme dark
 ```
 
-Screens: `welcome`, `discover`, `interests`, `chats`, `chat`, `verify`, `me`, `profile`.
+Screens: `welcome`, `terms`, `discover`, `detail`, `interests`, `chats`, `chat`, `verify`, `me`, `profile`.
 
 ## Running your own server
 
