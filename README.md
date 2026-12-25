@@ -1,8 +1,5 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/logo-dark.svg">
-    <img src="docs/images/logo-light.svg" width="300" alt="The Vindhu logo: blossoms circle a heart and fill it with flowers">
-  </picture>
+  <img src="docs/images/logo.svg" width="300" alt="Vindhu logo">
 </p>
 
 <h1 align="center">Vindhu<br>ވިންދު</h1>

@@ -10,7 +10,7 @@ only shown while the blossom is on the near half of the ring, and it comes and g
 and right of the ring, where the blossom is clear of the heart.
 
 Usage:  python make_logo.py <repository root> [output folder] [--at SECONDS]
-Needs Pillow. Reads ios/Vindhu/Assets.xcassets/Logo, writes logo-dark.svg and logo-light.svg
+Needs Pillow. Reads ios/Vindhu/Assets.xcassets/Logo, writes logo.svg
 (to docs/images of the repository unless an output folder is given). --at writes a paused copy of
 the loop at that time instead, for checking single frames (give it another output folder).
 """
@@ -235,7 +235,7 @@ def simplify(samples, tol):
 
 
 def build(root, at=None):
-    """The two files' text: {"logo-dark.svg": ..., "logo-light.svg": ...}."""
+    """The file's text: {"logo.svg": ...}."""
     heart, heart_piece, hbox = whole_heart(root)
     hp = heart.load()
     fl = flowers()
@@ -320,21 +320,17 @@ def build(root, at=None):
     style += "</style>"
     head = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {VW} {VH}" width="{VW}" height="{VH}" '
             f'role="img" aria-label="Vindhu">')
-    # The pieces make a mask over a fill: white for dark pages (the mark as it sits on the app icon),
-    # the icon's gradient for light pages.
+    # The pieces make a mask over a fill: the icon's gradient, or white on dark pages (the mark as
+    # it sits on the app icon). One file that switches by itself, because some code hosts only
+    # resolve the plain <img> of a <picture>.
     gx0, gy0, gx1, gy1 = hbox[0] + ox, hbox[1] + oy, hbox[2] + ox, hbox[3] + oy
-    fills = {
-        "logo-dark.svg": ("", "#FFFFFF"),
-        "logo-light.svg": (f'<linearGradient id="g" gradientUnits="userSpaceOnUse" x1="{fmt(gx0)}" y1="{fmt(gy0)}" '
-                           f'x2="{fmt(gx1)}" y2="{fmt(gy1)}"><stop offset="0" stop-color="#382585"/>'
-                           '<stop offset="1" stop-color="#E33D7A"/></linearGradient>', "url(#g)"),
-    }
-    out = {}
-    for name, (gdef, fill) in fills.items():
-        out[name] = (f'{head}<title>Vindhu</title><defs>{"".join(defs)}{gdef}'
-                     f'<mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="{VW}" height="{VH}">{pieces}</mask></defs>'
-                     f'{style}<rect width="{VW}" height="{VH}" fill="{fill}" mask="url(#m)"/></svg>\n')
-    return out
+    gradient = (f'<linearGradient id="g" gradientUnits="userSpaceOnUse" x1="{fmt(gx0)}" y1="{fmt(gy0)}" '
+                f'x2="{fmt(gx1)}" y2="{fmt(gy1)}"><stop offset="0" stop-color="#382585"/>'
+                '<stop offset="1" stop-color="#E33D7A"/></linearGradient>')
+    dark = "<style>@media (prefers-color-scheme:dark){#g stop{stop-color:#FFF}}</style>"
+    return {"logo.svg": (f'{head}<title>Vindhu</title><defs>{"".join(defs)}{gradient}'
+                         f'<mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="{VW}" height="{VH}">{pieces}</mask></defs>'
+                         f'{style}{dark}<rect width="{VW}" height="{VH}" fill="url(#g)" mask="url(#m)"/></svg>\n')}
 
 
 def main(argv):
