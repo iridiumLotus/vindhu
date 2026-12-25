@@ -47,6 +47,7 @@ private object Men {
             art = 0,
             details = mapOf("smoking" to "no", "children" to "none", "wantsChildren" to "yes", "moveIsland" to "maybe", "livesWith" to "family", "schedule" to "early"),
             interests = listOf("reading", "snorkelling", "baking", "travel"),
+            idChecked = true,
         ),
         Profile(
             "p2", "Mariyam", "female", 27, "Seenu", "Hithadhoo", "Nurse", "Diploma", 158, "never_married",

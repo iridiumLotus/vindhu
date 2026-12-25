@@ -241,7 +241,7 @@ enum DemoData {
                 job: "Teacher", education: "Degree", heightCm: 160, maritalStatus: "never_married",
                 about: "Happiest by the sea with a good book. Teaching is my calling, and family comes first.",
                 details: ["smoking": "no", "children": "none", "wantsChildren": "yes", "moveIsland": "maybe", "livesWith": "family", "schedule": "early"],
-                interests: ["reading", "snorkelling", "baking", "travel"]),
+                interests: ["reading", "snorkelling", "baking", "travel"], idChecked: true),
         Profile(id: "p2", displayName: "Mariyam", gender: "female", age: 27, atoll: "Seenu", island: "Hithadhoo",
                 job: "Nurse", education: "Diploma", heightCm: 158, maritalStatus: "never_married",
                 about: "Night shifts taught me patience. Family means everything to me. I make the best mas huni on Addu."),
