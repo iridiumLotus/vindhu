@@ -2,6 +2,7 @@ import { createPrivateKey, createSign, sign, type KeyObject } from "node:crypto"
 import { readFileSync } from "node:fs";
 import { connect, constants, type ClientHttp2Session } from "node:http2";
 import type { Db } from "./db.js";
+import { RELAY_MARK, type Relay } from "./relay.js";
 
 /**
  * Phone notifications for a new interest, a new match and a new message.
@@ -45,6 +46,8 @@ export interface ApnsSettings {
   topic: string;
   /** Apple's production server, unless a test says otherwise. TestFlight uses production too. */
   url?: string;
+  /** Goes to Apple through this instead. */
+  relay?: Relay;
 }
 
 export class ApnsSender implements PushSender {
@@ -55,7 +58,7 @@ export class ApnsSender implements PushSender {
 
   constructor(private readonly settings: ApnsSettings, private readonly warn: Warn = console.warn) {
     this.key = createPrivateKey(settings.key);
-    this.url = settings.url ?? "https://api.push.apple.com";
+    this.url = settings.relay?.url ?? settings.url ?? "https://api.push.apple.com";
   }
 
   /** Apple wants the same token used for 20 to 60 minutes. */
@@ -92,7 +95,8 @@ export class ApnsSender implements PushSender {
     let answer: { status: number; reason: string };
     try {
       answer = await this.post(address);
-    } catch {
+    } catch (e) {
+      this.settings.relay?.failed("apple", e);
       return "later";
     }
     const { status, reason } = answer;
@@ -110,9 +114,11 @@ export class ApnsSender implements PushSender {
   private post(address: string): Promise<{ status: number; reason: string }> {
     return new Promise((resolve, reject) => {
       const session = this.connection();
+      const { relay } = this.settings;
       const request = session.request({
+        ...relay?.headers,
         [constants.HTTP2_HEADER_METHOD]: "POST",
-        [constants.HTTP2_HEADER_PATH]: `/3/device/${address}`,
+        [constants.HTTP2_HEADER_PATH]: `${relay ? "/apple" : ""}/3/device/${address}`,
         authorization: this.authorization(),
         "apns-topic": this.settings.topic,
         "apns-push-type": "alert",
@@ -122,6 +128,7 @@ export class ApnsSender implements PushSender {
         "apns-collapse-id": "new",
       });
       let status = 0;
+      let mark: unknown;
       let body = "";
       request.setEncoding("utf8");
       request.setTimeout(TIMEOUT_MS, () => {
@@ -131,12 +138,20 @@ export class ApnsSender implements PushSender {
         request.destroy(new Error("timeout"));
         session.close();
       });
-      request.on("response", (headers) => (status = Number(headers[constants.HTTP2_HEADER_STATUS])));
+      request.on("response", (headers) => {
+        status = Number(headers[constants.HTTP2_HEADER_STATUS]);
+        mark = headers[RELAY_MARK];
+      });
       request.on("data", (chunk: string) => (body += chunk));
       request.on("error", reject);
       request.on("close", () => reject(new Error("closed early")));
       request.on("end", () => {
         if (!status) return reject(new Error("no answer"));
+        try {
+          relay?.check("apple", mark, status);
+        } catch (e) {
+          return reject(e);
+        }
         let reason = "";
         try {
           reason = String((JSON.parse(body || "{}") as { reason?: unknown }).reason ?? "");
@@ -166,6 +181,8 @@ export interface FcmSettings {
   /** Google's servers, unless a test says otherwise. */
   url?: string;
   authUrl?: string;
+  /** Goes to Google through this instead. */
+  relay?: Relay;
 }
 
 export class FcmSender implements PushSender {
@@ -174,6 +191,23 @@ export class FcmSender implements PushSender {
 
   constructor(private readonly settings: FcmSettings, private readonly warn: Warn = console.warn) {
     this.key = createPrivateKey(settings.privateKey);
+  }
+
+  private async post(place: "google" | "google-auth", path: string, headers: Record<string, string>, body: string): Promise<Response> {
+    const { relay, url, authUrl } = this.settings;
+    const direct = place === "google" ? (url ?? "https://fcm.googleapis.com") : (authUrl ?? "https://oauth2.googleapis.com");
+    const res = await fetch(`${relay ? `${relay.url}/${place}` : direct}${path}`, {
+      method: "POST",
+      headers: { ...headers, ...relay?.headers },
+      body,
+      redirect: "error",
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    }).catch((e: unknown) => {
+      relay?.failed(place, e);
+      throw e;
+    });
+    relay?.check(place, res.headers.get(RELAY_MARK), res.status);
+    return res;
   }
 
   private async accessToken(): Promise<string> {
@@ -189,12 +223,8 @@ export class FcmSender implements PushSender {
     };
     const unsigned = `${base64url({ alg: "RS256", typ: "JWT" })}.${base64url(claims)}`;
     const signature = createSign("RSA-SHA256").update(unsigned).sign(this.key).toString("base64url");
-    const res = await fetch(this.settings.authUrl ?? "https://oauth2.googleapis.com/token", {
-      method: "POST",
-      headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion: `${unsigned}.${signature}` }).toString(),
-      signal: AbortSignal.timeout(TIMEOUT_MS),
-    });
+    const body = new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion: `${unsigned}.${signature}` });
+    const res = await this.post("google-auth", "/token", { "content-type": "application/x-www-form-urlencoded" }, body.toString());
     if (!res.ok) {
       await res.body?.cancel();
       if (res.status < 500 && res.status !== 429) this.warn(`Google refused our notification key: ${res.status}`);
@@ -207,10 +237,11 @@ export class FcmSender implements PushSender {
 
   async send(address: string): Promise<PushResult> {
     try {
-      const res = await fetch(`${this.settings.url ?? "https://fcm.googleapis.com"}/v1/projects/${this.settings.projectId}/messages:send`, {
-        method: "POST",
-        headers: { authorization: `Bearer ${await this.accessToken()}`, "content-type": "application/json" },
-        body: JSON.stringify({
+      const res = await this.post(
+        "google",
+        `/v1/projects/${this.settings.projectId}/messages:send`,
+        { authorization: `Bearer ${await this.accessToken()}`, "content-type": "application/json" },
+        JSON.stringify({
           message: {
             fid: address,
             // No text: the app writes the notification itself, so Google only learns that there is one.
@@ -223,8 +254,7 @@ export class FcmSender implements PushSender {
             },
           },
         }),
-        signal: AbortSignal.timeout(TIMEOUT_MS),
-      });
+      );
       if (res.ok) {
         await res.body?.cancel();
         return "sent";
@@ -249,19 +279,28 @@ export interface PushConfig {
   fcm: { serviceAccountFile: string } | null;
   /** Bundle ID and package name of the apps. */
   appId: string;
+  /** Straight to Apple and Google, which then see this server's address. */
+  direct: boolean;
 }
 
 /**
  * Opens the keys named in the settings. A missing or broken one only turns notifications off for
  * that platform, and says so: it must never keep the whole service from starting. The keys
- * themselves are never logged.
+ * themselves are never logged. Going straight to Apple and Google has to be asked for: a relay
+ * that's missing or wrongly set must not give this server's address away.
  */
-export function openPushSenders(config: PushConfig, warn: Warn = console.warn): PushSenders {
+export function openPushSenders(config: PushConfig, relaySetting: Relay | "unusable" | null, warn: Warn = console.warn): PushSenders {
   const senders: PushSenders = {};
+  if (!config.apns && !config.fcm) return senders;
+  if (relaySetting === "unusable" || (!relaySetting && !config.direct)) {
+    warn(relaySetting ? "RELAY_URL and RELAY_SECRET can't be used, so there are no notifications." : "Notifications need RELAY_URL and RELAY_SECRET, or PUSH_DIRECT=true. There are none until then.");
+    return senders;
+  }
+  const relay = relaySetting ?? undefined;
   if (config.apns) {
     try {
       const { keyFile, keyId, teamId } = config.apns;
-      senders.ios = new ApnsSender({ key: readFileSync(keyFile, "utf8"), keyId, teamId, topic: config.appId }, warn);
+      senders.ios = new ApnsSender({ key: readFileSync(keyFile, "utf8"), keyId, teamId, topic: config.appId, relay }, warn);
     } catch (e) {
       warn(`APNS_KEY_FILE can't be used (${problem(e)}), so there are no iOS notifications.`);
     }
@@ -271,7 +310,7 @@ export function openPushSenders(config: PushConfig, warn: Warn = console.warn): 
       const account = JSON.parse(readFileSync(config.fcm.serviceAccountFile, "utf8")) as Record<string, unknown>;
       const { project_id: projectId, client_email: clientEmail, private_key: privateKey } = account;
       if (typeof projectId !== "string" || typeof clientEmail !== "string" || typeof privateKey !== "string") throw new Error("not a service account file");
-      senders.android = new FcmSender({ projectId, clientEmail, privateKey, packageName: config.appId }, warn);
+      senders.android = new FcmSender({ projectId, clientEmail, privateKey, packageName: config.appId, relay }, warn);
     } catch (e) {
       warn(`FCM_SERVICE_ACCOUNT_FILE can't be used (${problem(e)}), so there are no Android notifications.`);
     }

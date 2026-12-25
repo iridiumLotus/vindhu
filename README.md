@@ -85,6 +85,8 @@ See [docs/SELF_HOSTING.md](docs/SELF_HOSTING.md). Besides the database, Matrix a
 | `REPORT_DISCORD_WEBHOOK` | Optional Discord webhook link (a secret). A notice that a report came in, without names or details, then goes to that channel, and by email only when Discord doesn't take it. |
 | `APNS_KEY_FILE`, `APNS_KEY_ID`, `APNS_TEAM_ID` | Optional: notifications on iOS. An Apple push key (`.p8`) for your build of the app, its ID and your team's. See [docs/SELF_HOSTING.md](docs/SELF_HOSTING.md#notifications). |
 | `FCM_SERVICE_ACCOUNT_FILE` | Optional: notifications on Android. The key file of a Google service account that may send through your Firebase project. |
+| `RELAY_URL`, `RELAY_SECRET` | Optional: a small Cloudflare Worker ([deploy/relay](deploy/relay/worker.js)) that notifications and Discord notices go through, so Apple, Google and Discord don't see the server's address. See [docs/SELF_HOSTING.md](docs/SELF_HOSTING.md#relay). |
+| `PUSH_DIRECT` | `true` sends notifications straight from the server. Without this or a relay there are none. |
 | `SITE_URL` | The public website, for links in emails and on the privacy and terms pages. The deploy kit sets it to `https://$DOMAIN` unless you set it. |
 | `BLOCKED_WORDS` | Optional comma-separated words or phrases to keep off profiles, on top of the built-in list, for example in your language. Text with them is swapped for something silly. Whole words only. |
 | `EMAIL_PROVIDERS` | Mail domains new accounts may use, comma-separated. Empty means the big providers (Gmail, iCloud, Outlook, Yahoo, Proton), which keeps out throwaway addresses; `any` accepts every address. Existing accounts always keep working. |

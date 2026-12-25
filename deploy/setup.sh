@@ -36,6 +36,11 @@ MAIL_FROM=
 # APNS_KEY_ID=
 # APNS_TEAM_ID=
 # FCM_SERVICE_ACCOUNT_FILE=
+# They go out through a relay, so Apple and Google don't see this server's address (keep the secret secret) ...
+# RELAY_URL=
+# RELAY_SECRET=
+# ... or straight from this server:
+# PUSH_DIRECT=true
 # APP_ID=
 # Addresses of a Cloudflare Tunnel connector or Cloudflare's proxy in front of Caddy (empty = none;
 # see docs/SELF_HOSTING.md). Separate them with spaces and keep the double quotes, for example:

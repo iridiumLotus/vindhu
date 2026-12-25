@@ -12,6 +12,7 @@ import { parsePush, type Config } from "../src/config.js";
 import { migrate, type Db } from "../src/db.js";
 import { matrixUserId, type MatrixAdmin } from "../src/matrix.js";
 import { ApnsSender, FcmSender, openPushSenders, type PushPlatform, type PushResult } from "../src/push.js";
+import { parseRelay } from "../src/relay.js";
 
 const config: Config = {
   port: 0,
@@ -445,7 +446,7 @@ describe("Google", () => {
     });
     await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
     url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-    sender = new FcmSender({ projectId: "proj", clientEmail: "push@proj.test", privateKey: pem, packageName: "org.vindhu.app", url, authUrl: `${url}/token` }, (m) => warnings.push(m));
+    sender = new FcmSender({ projectId: "proj", clientEmail: "push@proj.test", privateKey: pem, packageName: "org.vindhu.app", url, authUrl: url }, (m) => warnings.push(m));
   });
   afterEach(() => { seen = []; reply = { status: 200, body: {} }; });
   afterAll(() => server.close());
@@ -490,7 +491,7 @@ describe("settings", () => {
       const warnings: string[] = [];
       const bad = join(dir, "bad");
       writeFileSync(bad, "TOP-SECRET-KEY");
-      const open = (env: Record<string, string>) => Object.keys(openPushSenders(parsePush(env), (m) => warnings.push(m)));
+      const open = (env: Record<string, string>) => Object.keys(openPushSenders(parsePush({ PUSH_DIRECT: "true", ...env }), parseRelay(env), (m) => warnings.push(m)));
       expect(open({})).toEqual([]);
       expect(warnings).toEqual([]);
       expect(open({ APNS_KEY_FILE: bad, APNS_KEY_ID: "a", APNS_TEAM_ID: "b", FCM_SERVICE_ACCOUNT_FILE: bad })).toEqual([]);
@@ -501,6 +502,14 @@ describe("settings", () => {
       writeFileSync(ec, generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({ type: "pkcs8", format: "pem" }));
       expect(open({ APNS_KEY_FILE: ec, APNS_KEY_ID: "a", APNS_TEAM_ID: "b" })).toEqual(["ios"]);
       expect(open({ APNS_KEY_FILE: ec })).toEqual([]);
+      // Never straight to Apple unless that was asked for, whatever is wrong with the relay's settings.
+      const ios = { APNS_KEY_FILE: ec, APNS_KEY_ID: "a", APNS_TEAM_ID: "b", PUSH_DIRECT: "" };
+      const secret = "s".repeat(40);
+      expect(open(ios)).toEqual([]);
+      expect(open({ ...ios, RELAY_URL: "https://relay.vindhu.test", RELAY_SECRET: secret })).toEqual(["ios"]);
+      for (const wrong of [{ RELAY_URL: "https://relay.vindhu.test" }, { RELAY_SECRET: secret }, { RELAY_URL: "http://relay.vindhu.test", RELAY_SECRET: secret }, { RELAY_URL: "https://relay.vindhu.test/x", RELAY_SECRET: secret }, { RELAY_URL: "https://relay.vindhu.test", RELAY_SECRET: "short" }])
+        expect(open({ ...ios, PUSH_DIRECT: "true", ...wrong })).toEqual([]);
+      expect(warnings.join()).not.toContain(secret);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

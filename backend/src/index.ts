@@ -45,7 +45,7 @@ if (!config.smtpUrl && !config.devOtp) {
 }
 const mailer = config.smtpUrl ? new SmtpMailer(config.smtpUrl, config.mailFrom) : new LogMailer();
 
-const push = openPushSenders(config.push!);
+const push = openPushSenders(config.push!, config.relay ?? null);
 if (process.env.APNS_KEY_FILE?.trim() && !config.push!.apns) {
   console.warn("APNS_KEY_FILE also needs APNS_KEY_ID and APNS_TEAM_ID, so there are no iOS notifications.");
 }

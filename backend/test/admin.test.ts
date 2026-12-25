@@ -3,6 +3,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { makeSession, notifyModerators, readSession } from "../src/admin.js";
 import { buildApp } from "../src/app.js";
 import { parseDiscordWebhook, readDefaultGateway, type Config } from "../src/config.js";
+import { Relay } from "../src/relay.js";
 import { migrate, type Db } from "../src/db.js";
 import { matrixUserId, type MatrixAdmin } from "../src/matrix.js";
 
@@ -491,6 +492,18 @@ describe("moderating reports", () => {
         expect(errors).toHaveLength(1);
         expect(String((errors[0] as Error).stack)).not.toContain("secret");
       }
+    });
+
+    it("goes through the relay when there is one, and by email rather than past it", async () => {
+      const relay = new Relay("https://relay.vindhu.test", "a-secret-of-the-right-length-0123456789", () => {});
+      const passed = await run(async () => new Response(null, { status: 204, headers: { "x-relay-answer": "discord" } }), { relay });
+      expect(passed.fetchMock.mock.calls.map((c) => c[0])).toEqual(["https://relay.vindhu.test/discord/api/webhooks/123456789/abc-DEF_secret"]);
+      expect(passed.fetchMock.mock.calls[0]![1].headers).toMatchObject({ "x-relay-secret": "a-secret-of-the-right-length-0123456789" });
+      expect(passed.emails).toBe(0);
+      const lost = await run(async () => new Response(null, { status: 200 }), { relay });
+      expect([lost.fetchMock.mock.calls.length, lost.emails, lost.errors.length]).toEqual([1, 1, 1]);
+      const unusable = await run(async () => new Response(null, { status: 204 }), { relay: "unusable" });
+      expect([unusable.fetchMock.mock.calls.length, unusable.emails]).toEqual([0, 1]);
     });
 
     it("only accepts real webhook links", () => {

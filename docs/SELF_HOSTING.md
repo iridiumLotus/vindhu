@@ -44,4 +44,16 @@ Put the key files in `deploy/keys/` (never in git; the API must be able to read 
 - **Android:** a Firebase project with an Android app under your app ID. The app needs its `google-services.json` when it is built (see [RELEASING.md](RELEASING.md)). The server needs the key of a service account with only the role *Firebase Cloud Messaging API Admin*.
   `FCM_SERVICE_ACCOUNT_FILE=/keys/<file>.json`
 
-The API says at start which of the two are on. The server has to reach `api.push.apple.com`, `fcm.googleapis.com` and `oauth2.googleapis.com`. New messages also need the match-gate module from this repo in Synapse (the kit has it).
+Then choose how they go out: `PUSH_DIRECT=true` sends them straight from your server, or set up the relay below. With neither, there are none.
+
+The API says at start which of the two are on. To send directly, the server has to reach `api.push.apple.com`, `fcm.googleapis.com` and `oauth2.googleapis.com`. New messages also need the match-gate module from this repo in Synapse (the kit has it).
+
+### Relay
+
+Whoever a server contacts sees its address. If yours shouldn't be known to Apple, Google and Discord, let `deploy/relay/worker.js` stand in between. It's a Cloudflare Worker (the free plan is enough) that passes requests on to those three and nowhere else, and only with your secret. The API still holds the keys and signs everything; the relay keeps and logs nothing. They do still learn the name of the domain the relay is on: Cloudflare adds it to every request. If your server's DNS records point straight at it, put the relay on a domain that has nothing to do with it, or anyone can look the address up. The link in Discord notices (`ADMIN_URL`) names a host too. Cloudflare carries the requests, so it could see what is in them, which is never more than that there's something new for a phone.
+
+1. Make a secret and its hash: `S=$(openssl rand -hex 32); echo "$S"; printf %s "$S" | sha256sum`
+2. Create a Worker from `deploy/relay/worker.js` with the variable `SECRET_SHA256` set to the hash, on a host name of its own (such as `relay.example.org`). Leave Workers Logs off: phone addresses are part of the paths. Set a [placement region](https://developers.cloudflare.com/workers/configuration/placement/) if the nearest Cloudflare city would say too much.
+3. In `deploy/.env`: `RELAY_URL=https://relay.example.org` and `RELAY_SECRET=` the secret.
+
+When the relay can't be reached or its settings are wrong, notifications wait or are dropped and report notices go by email. Nothing falls back to a direct connection.

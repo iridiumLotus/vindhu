@@ -58,6 +58,9 @@ services:
       APNS_KEY_ID: ${APNS_KEY_ID:-}
       APNS_TEAM_ID: ${APNS_TEAM_ID:-}
       FCM_SERVICE_ACCOUNT_FILE: ${FCM_SERVICE_ACCOUNT_FILE:-}
+      PUSH_DIRECT: ${PUSH_DIRECT:-}
+      RELAY_URL: ${RELAY_URL:-}
+      RELAY_SECRET: ${RELAY_SECRET:-}
     volumes:
       # The key files for notifications, if you use them (see docs/SELF_HOSTING.md).
       - ./keys:/keys:ro

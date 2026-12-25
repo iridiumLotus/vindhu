@@ -7,6 +7,7 @@ import { rateLimitKey, windowLimiter } from "./app.js";
 import { normalizeEmail, type Mailer } from "./mail.js";
 import { matrixUserId, userIdFromMxid, type MatrixAdmin } from "./matrix.js";
 import { escapeHtml as esc } from "./pages.js";
+import { RELAY_MARK, type Relay } from "./relay.js";
 
 /**
  * Moderation dashboard at /admin: review reports (with any messages the reporter chose to
@@ -661,7 +662,7 @@ export async function notifyModerators(deps: { db: Db; config: Config; mailer: M
   const url = config.adminUrl ?? `${config.matrix.publicUrl.replace(/\/+$/, "")}/admin`;
   if (config.reportDiscordWebhook) {
     try {
-      await postToDiscord(config.reportDiscordWebhook, `**New report on Vindhu**\nReview it in the moderation dashboard: ${url}`);
+      await postToDiscord(config.reportDiscordWebhook, config.relay ?? null, `**New report on Vindhu**\nReview it in the moderation dashboard: ${url}`);
       return;
     } catch (e) {
       deps.log(e);
@@ -680,19 +681,25 @@ export async function notifyModerators(deps: { db: Db; config: Config; mailer: M
   }
 }
 
-/** Errors never contain the webhook link, since they end up in the log. */
-async function postToDiscord(webhook: string, content: string) {
+/**
+ * Through the relay when there is one, and never past it. Errors never contain the webhook link,
+ * since they end up in the log.
+ */
+async function postToDiscord(webhook: string, relay: Relay | "unusable" | null, content: string) {
+  if (relay === "unusable") throw new Error("RELAY_URL and RELAY_SECRET can't be used, so report notices go by email");
   let status: number;
   try {
-    const res = await fetch(webhook, {
+    const res = await fetch(relay ? `${relay.url}/discord${new URL(webhook).pathname}` : webhook, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", ...relay?.headers },
       body: JSON.stringify({ content, allowed_mentions: { parse: [] } }),
       redirect: "error",
-      signal: AbortSignal.timeout(10_000),
+      // Longer than the relay waits for Discord, or a slow notice would come by email as well.
+      signal: AbortSignal.timeout(15_000),
     });
     status = res.status;
     await res.body?.cancel();
+    relay?.check("discord", res.headers.get(RELAY_MARK), status);
   } catch (e) {
     throw new Error(`Discord couldn't be reached (${e instanceof Error ? e.name : "unknown error"})`);
   }

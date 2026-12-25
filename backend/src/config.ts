@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { parseEmailProviders } from "./emailProviders.js";
 import type { PushConfig } from "./push.js";
+import { parseRelay, type Relay } from "./relay.js";
 
 export interface Config {
   port: number;
@@ -78,6 +79,8 @@ export interface Config {
   reportDiscordWebhook?: string | null;
   /** Phone notifications. Without a key for Apple or Google, that app simply doesn't offer them. */
   push?: PushConfig;
+  /** Stands between this server and Apple, Google and Discord. See relay.ts for "unusable". */
+  relay?: Relay | "unusable" | null;
   /**
    * This container's default gateway (Docker's bridge address), read from /proc/net/route. Docker
    * hands some visitors' connections to Caddy from this address (IPv6 visitors to an IPv4-only
@@ -147,6 +150,7 @@ export function loadConfig(): Config {
     adminUrl: process.env.ADMIN_URL || null,
     reportDiscordWebhook: parseDiscordWebhook(process.env.REPORT_DISCORD_WEBHOOK),
     push: parsePush(process.env),
+    relay: parseRelay(process.env),
     dockerGateway: readDefaultGateway(),
   };
 }
@@ -164,5 +168,6 @@ export function parsePush(env: Record<string, string | undefined>): PushConfig {
     apns: keyFile && keyId && teamId ? { keyFile, keyId, teamId } : null,
     fcm: serviceAccountFile ? { serviceAccountFile } : null,
     appId: env.APP_ID?.trim() || "org.vindhu.app",
+    direct: env.PUSH_DIRECT?.trim() === "true",
   };
 }
