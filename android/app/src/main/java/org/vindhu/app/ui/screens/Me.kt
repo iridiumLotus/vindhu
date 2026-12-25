@@ -29,7 +29,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ChildCare
 import androidx.compose.material.icons.rounded.MailOutline
 import androidx.compose.material.icons.rounded.Gavel
-import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.PrivacyTip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -128,7 +128,7 @@ fun MeScreen(
     }
 }
 
-/** What Vindhu is, who makes it, where to get help, and the policies. */
+/** What Vindhu is, its website, where to get help, and the policies. */
 @Composable
 private fun AboutSection() {
     val palette = LocalPalette.current
@@ -147,7 +147,7 @@ private fun AboutSection() {
                 color = palette.text,
                 modifier = Modifier.padding(horizontal = 22.dp, vertical = 8.dp),
             )
-            MenuRow(Icons.Rounded.Info, "Who makes Vindhu") { uri.openUri("https://vindhu.date/#about") }
+            MenuRow(Icons.Rounded.Language, "Website: vindhu.date") { uri.openUri("https://vindhu.date") }
             MenuRow(Icons.Rounded.MailOutline, "Help: feedback@vindhu.date") { uri.openUri("mailto:feedback@vindhu.date") }
             MenuRow(Icons.Rounded.Gavel, "Terms of use") { uri.openUri("https://vindhu.date/terms") }
             MenuRow(Icons.Rounded.PrivacyTip, "Privacy policy") { uri.openUri("https://vindhu.date/privacy") }

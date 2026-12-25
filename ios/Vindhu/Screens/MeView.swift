@@ -102,7 +102,7 @@ struct MeView: View {
         return p
     }
 
-    /// What Vindhu is, who makes it, where to get help, and the policies.
+    /// What Vindhu is, its website, where to get help, and the policies.
     private var about: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text("About")
@@ -114,7 +114,7 @@ struct MeView: View {
                 .font(.subheadline)
                 .padding(.horizontal, 20)
                 .padding(.vertical, 8)
-            Link(destination: URL(string: "https://vindhu.date/#about")!) { rowLabel("Who makes Vindhu", "info.circle") }
+            Link(destination: URL(string: "https://vindhu.date")!) { rowLabel("Website: vindhu.date", "globe") }
                 .buttonStyle(.plain)
             Divider().padding(.leading, 56)
             Link(destination: URL(string: "mailto:feedback@vindhu.date")!) { rowLabel("Help: feedback@vindhu.date", "envelope") }

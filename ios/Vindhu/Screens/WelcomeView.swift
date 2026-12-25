@@ -44,7 +44,7 @@ struct WelcomeView: View {
             .buttonStyle(.primary)
             // Before anyone types an email address: who is asking for it, and what happens to it.
             HStack(spacing: 24) {
-                Link(destination: URL(string: "https://vindhu.date/#about")!) { linkText("Who makes Vindhu") }
+                Link(destination: URL(string: "https://vindhu.date/#about")!) { linkText("About Vindhu") }
                 Link(destination: URL(string: "https://vindhu.date/privacy")!) { linkText("Privacy policy") }
             }
             .font(.footnote.weight(.medium))

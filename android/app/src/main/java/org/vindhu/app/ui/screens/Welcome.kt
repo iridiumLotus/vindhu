@@ -78,7 +78,7 @@ fun WelcomeScreen(onPhone: () -> Unit) {
         ActionButton("Continue with email", onPhone, Modifier.fillMaxWidth(), prominent = true, icon = Icons.Outlined.Email)
         // Before anyone types an email address: who is asking for it, and what happens to it.
         Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.Center) {
-            TextButton({ uri.openUri("https://vindhu.date/#about") }) { Text("Who makes Vindhu", color = palette.accent) }
+            TextButton({ uri.openUri("https://vindhu.date/#about") }) { Text("About Vindhu", color = palette.accent) }
             TextButton({ uri.openUri("https://vindhu.date/privacy") }) { Text("Privacy policy", color = palette.accent) }
         }
         Text(
