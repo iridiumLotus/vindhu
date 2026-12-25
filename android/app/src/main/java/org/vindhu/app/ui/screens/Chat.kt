@@ -546,6 +546,8 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
                 title = { Text("This chat has ended") },
                 text = { Text("${match.profile.displayName} is no longer your match, so the chat is closed.") },
                 confirmButton = { TextButton({ dismissed = true; onBack() }) { Text("OK") } },
+                // The messages are still here, but can't be reached once this closes.
+                dismissButton = { TextButton({ reporting = true }) { Text("Report") } },
             )
         }
     }

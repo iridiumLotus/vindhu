@@ -371,7 +371,9 @@ struct ChatView: View {
             Text("For your safety, moving chats needs a recent sign-in. Sign in again with your email, then open this chat and tap Move here. Nothing on this phone is deleted.")
         }
         .alert("This chat has ended", isPresented: endedShown) {
-            Button("OK") { dismiss() }
+            // The messages are still here, but can't be reached once this closes.
+            Button("Report") { reporting = true }
+            Button("OK", role: .cancel) { dismiss() }
         } message: {
             Text("\(match.profile.displayName) is no longer your match, so the chat is closed.")
         }
@@ -440,6 +442,8 @@ struct ChatView: View {
                      onDismiss: {
                          reportOpen = false
                          if untrusted && reportThanks == nil { untrustedShown = true }
+                         // Back to that message, once any thanks are read: blocking may have failed.
+                         if ended && !untrusted { showEnded = true }
                      }) { blocked, message in
             reportBlocked = blocked
             if blocked { onLeftMatch() }
