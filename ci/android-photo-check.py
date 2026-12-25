@@ -5,7 +5,7 @@ It must start covered, be reportable while covered, show after a tap, stay shown
 turning the phone, open full screen on a second tap, and be covered again after a restart.
     python3 ci/android-photo-check.py <out-dir>
 """
-import re, subprocess, sys, time
+import html, re, subprocess, sys, time
 
 out = sys.argv[1]
 
@@ -15,7 +15,19 @@ def adb(*args):
 
 
 def screen():
-    """What's on screen: (text or description, x, y) of each node."""
+    """What's on screen: (text or description, x, y) of each node. Closes "isn't responding" messages
+    about the slow emulator's own launcher or System UI, which cover the app."""
+    nodes = dump()
+    for _ in range(5):
+        if not any("isn't responding" in n[0] and "Vindhu" not in n[0] for n in nodes):
+            break
+        tap("Wait" if find("Wait", nodes) else "Close app", nodes)
+        time.sleep(2)
+        nodes = dump()
+    return nodes
+
+
+def dump():
     adb("shell", "uiautomator", "dump", "/sdcard/ui.xml")
     xml = adb("exec-out", "cat", "/sdcard/ui.xml").decode("utf-8", "replace")
     nodes = []
@@ -27,7 +39,7 @@ def screen():
         for name in ("text", "content-desc"):
             label = re.search(rf' {name}="([^"]*)"', tag)
             if label and label.group(1):
-                nodes.append((label.group(1), (x1 + x2) // 2, (y1 + y2) // 2))
+                nodes.append((html.unescape(label.group(1)), (x1 + x2) // 2, (y1 + y2) // 2))
     return nodes
 
 
