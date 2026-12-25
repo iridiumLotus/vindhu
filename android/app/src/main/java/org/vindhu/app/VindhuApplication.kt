@@ -74,10 +74,10 @@ class AppContainer(context: Context) {
             // closed while the rest waits for a connection. Again at the end for anything a chat
             // setup under way saved in between.
             store.clear()
+            notifications.wipe()
             matrixChat.signOut()
             store.clear()
             forgetFilters()
-            notifications.wipe()
         }
         demo = false
     }

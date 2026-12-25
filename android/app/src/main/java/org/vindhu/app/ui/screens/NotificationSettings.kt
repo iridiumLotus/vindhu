@@ -47,9 +47,10 @@ private fun rememberTurnOn(): () -> Unit {
         when {
             notifications.allowed() -> notifications.turnOn()
             // Android asked, and they've just said no: that's an answer. Otherwise it didn't even ask.
-            hadSaidNo || saidNoBefore() -> notifications.answered()
+            !notifications.phoneAsked || hadSaidNo || saidNoBefore() -> notifications.answered()
             else -> notifications.isBlocked()
         }
+        notifications.phoneAsked = true
     }
     return {
         when {

@@ -28,6 +28,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import org.vindhu.app.chat.preparePhoto
 import org.vindhu.app.data.ChatPhoto
 import androidx.compose.foundation.background
@@ -210,10 +213,14 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
             sharedByMe = sharedByMe || it.nameSharedByMe
         }
     }
+    // Only while the chat is on screen: to the server this means they're here, so it doesn't notify them.
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(match.id) {
-        while (true) {
-            delay(20_000)
-            refreshMatch()
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                delay(20_000)
+                refreshMatch()
+            }
         }
     }
     var myNameHidden by remember { mutableStateOf(false) }

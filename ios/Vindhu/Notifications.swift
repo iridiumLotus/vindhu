@@ -55,6 +55,12 @@ final class Notifications {
         set { kept.set(newValue, forKey: "notifications.told") }
     }
 
+    /// Whose notifications the server has said come here.
+    private var toldFor: String? {
+        get { kept.string(forKey: "notifications.toldFor") }
+        set { kept.set(newValue, forKey: "notifications.toldFor") }
+    }
+
     // MARK: Signing in and out
 
     /// Signed in as `userId`, on a server that can notify `platforms`.
@@ -111,21 +117,9 @@ final class Notifications {
                 if !asks, account == who { blocked = true }
                 return
             }
-            await inTurn {
-                do {
-                    if try await self.tell(who), self.account == who {
-                        self.setWants(who, true)
-                        self.on = true
-                        self.settled = true
-                    }
-                } catch {
-                    if self.account == who {
-                        self.problem = friendlyMessage(error, fallback: "Couldn't turn on notifications. Check your connection and try again.")
-                    }
-                }
-                // The server may have heard it even so.
-                if !self.on { self.settled = await self.stop() }
-            }.value
+            guard account == who else { return }
+            setWants(who, true)
+            await inTurn { await self.update() }.value
         }
     }
 
@@ -134,6 +128,8 @@ final class Notifications {
         if let account { setWants(account, false) }
         on = false
         clearShown()
+        // At once, and without needing a connection, as when signing out.
+        UIApplication.shared.unregisterForRemoteNotifications()
         inTurn { await self.update() }
     }
 
@@ -155,12 +151,28 @@ final class Notifications {
 
     /// Makes the server's side fit what's wanted and allowed here.
     private func update() async {
-        guard account != nil || nobody else { return }
         let should = await shouldBeOn()
-        on = should
-        if should, let who = account {
-            settled = (try? await tell(who)) ?? false
-        } else {
+        guard let who = account else {
+            if nobody { settled = await stop() }
+            return
+        }
+        guard should else {
+            on = false
+            settled = await stop()
+            return
+        }
+        // It's on once the server has said so. After that, no connection for a moment changes nothing.
+        on = toldFor == who
+        do {
+            settled = try await tell(who)
+            if settled, account == who, wants(who) { on = true }
+        } catch {
+            settled = false
+            guard account == who, wants(who), toldFor != who else { return }
+            setWants(who, false)
+            on = false
+            problem = friendlyMessage(error, fallback: "Couldn't turn on notifications. Check your connection and try again.")
+            // The server may have heard it even so, or still have this phone for someone else.
             settled = await stop()
         }
     }
@@ -171,20 +183,22 @@ final class Notifications {
         return offered && wants(account) && permitted
     }
 
-    /// False when `who` signed out meanwhile, so the server wasn't told.
+    /// False when `who` signed out or turned them off meanwhile, so the server wasn't told.
     private func tell(_ who: String) async throws -> Bool {
         guard let token = currentToken(), account == who else { return false }
         let mine = try await address()
-        guard account == who else { return false }
+        guard account == who, wants(who) else { return false }
         if let told, told != mine { try await api.notificationsOff(address: told) }
         told = mine
         try await api.notificationsOn(address: mine, token: token)
+        toldFor = who
         return true
     }
 
     /// Whether the server has forgotten this phone.
     private func stop() async -> Bool {
         UIApplication.shared.unregisterForRemoteNotifications()
+        toldFor = nil
         guard let old = told else { return true }
         do {
             try await api.notificationsOff(address: old)

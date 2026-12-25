@@ -67,6 +67,16 @@ class Notifications(
         get() = prefs.getString("told", null)
         set(value) = prefs.edit(commit = true) { putString("told", value) }
 
+    /** Whose notifications the server has said come here. */
+    private var toldFor: String?
+        get() = prefs.getString("toldFor", null)
+        set(value) = prefs.edit(commit = true) { putString("toldFor", value) }
+
+    /** Android has asked for its permission here before. */
+    var phoneAsked: Boolean
+        get() = prefs.getBoolean("phoneAsked", false)
+        set(value) = prefs.edit { putBoolean("phoneAsked", value) }
+
     /** Google may still have given this phone an address. */
     private var live: Boolean
         get() = prefs.getBoolean("live", false)
@@ -137,25 +147,13 @@ class Notifications(
     /** Needs the phone's permission first (see `rememberTurnOn`). Goes on when the screen is left. */
     fun turnOn() {
         answered()
-        val who = account ?: return
+        setWants(account ?: return, true)
         _busy.value = true
         scope.launch {
-            turn.withLock {
-                try {
-                    if (tell(who) && account == who) {
-                        setWants(who, true)
-                        setOn(true)
-                        settled = true
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    if (account == who) problem.value = e.userMessage("Couldn't turn on notifications. Try again.")
-                } finally {
-                    _busy.value = false
-                }
-                // The server may have heard it even so.
-                if (!on.value) settled = stop()
+            try {
+                update()
+            } finally {
+                _busy.value = false
             }
         }
     }
@@ -182,29 +180,53 @@ class Notifications(
     /** Makes the server's and Google's side fit what's wanted and allowed here. */
     private suspend fun update() = turn.withLock {
         val who = account
-        if (who == null && !nobody) return@withLock
-        val should = shouldBeOn()
-        setOn(should)
-        settled = if (should && who != null) quietly { tell(who) } else stop()
+        if (who == null) {
+            if (nobody) settled = stop()
+            return@withLock
+        }
+        if (!shouldBeOn()) {
+            setOn(false)
+            settled = stop()
+            return@withLock
+        }
+        // It's on once the server has said so. After that, no connection for a moment changes nothing.
+        setOn(toldFor == who)
+        try {
+            settled = tell(who)
+            if (settled && account == who && wants(who)) setOn(true)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            settled = false
+            if (account == who && wants(who) && toldFor != who) {
+                setWants(who, false)
+                setOn(false)
+                problem.value = e.userMessage("Couldn't turn on notifications. Try again.")
+                // The server may have heard it even so, or still have this phone for someone else.
+                settled = stop()
+            }
+        }
     }
 
     private fun shouldBeOn(): Boolean = _offered.value && account?.let { wants(it) } == true && allowed()
 
-    /** False when [who] signed out meanwhile, so the server wasn't told. */
+    /** False when [who] signed out or turned them off meanwhile, so the server wasn't told. */
     private suspend fun tell(who: String): Boolean {
         val token = store.apiToken()
         if (address == null || token == null || account != who) return false
         live = true
         val mine = address.get()
-        if (account != who) return false
+        if (account != who || !wants(who)) return false
         told?.let { if (it != mine) api.notificationsOff(it) }
         told = mine
         api.notificationsOn(mine, token)
+        toldFor = who
         return true
     }
 
     /** Whether both have forgotten this phone. Google's part is enough for nothing more to arrive. */
     private suspend fun stop(): Boolean {
+        toldFor = null
         val google = !live || quietly { address?.forget(); live = false }
         val server = told?.let { quietly { api.notificationsOff(it); told = null } } ?: true
         return google && server

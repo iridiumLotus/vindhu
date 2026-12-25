@@ -387,9 +387,13 @@ export function createNotifier(options: {
 
   async function retry(uid: string, platform: PushPlatform, address: string, from: Set<string>, since: number): Promise<void> {
     if ((lastActive.get(uid) ?? 0) > since) return;
+    // Another one has gone out meanwhile, or is about to: that says the same.
+    if ((lastSent.get(uid) ?? 0) > since || waiting.has(uid)) return;
     // They may have signed out or turned notifications off while this waited.
     const still = await db.query("SELECT 1 FROM push_devices WHERE user_id = $1 AND platform = $2 AND address = $3", [uid, platform, address]);
-    if (still.length > 0 && (await stillThere(uid, from))) await toPhone(uid, platform, address);
+    if (still.length === 0 || !(await stillThere(uid, from))) return;
+    lastSent.set(uid, Date.now());
+    await toPhone(uid, platform, address);
   }
 
   return {

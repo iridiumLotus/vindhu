@@ -319,6 +319,19 @@ describe("who gets a notification", () => {
     expect(await db.query("SELECT 1 FROM push_devices WHERE user_id = $1", [b.id])).toEqual([]);
   });
 
+  it("a second try and a later one don't both arrive", async () => {
+    const { a, b, write } = await pair();
+    await on(b.token, "v");
+    answer = () => "later";
+    await write(a);
+    await write(a);
+    await wait(80);
+    answer = () => "sent";
+    await wait(GAP * 2);
+    await settled();
+    expect(sent).toHaveLength(2);
+  });
+
   it("refuses addresses that can't be one, and people who aren't signed in", async () => {
     const a = await person("male");
     for (const body of [
