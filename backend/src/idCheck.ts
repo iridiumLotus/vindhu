@@ -17,6 +17,7 @@ import { RELAY_MARK, type Relay } from "./relay.js";
 /** What the card says. Only ever held in memory. */
 export interface IdCard {
   number: string;
+  name: string;
   /** YYYY-MM-DD */
   birthDate: string;
   gender: "male" | "female";
@@ -66,7 +67,7 @@ export class DiditChecker implements IdChecker {
   constructor(private readonly settings: DiditSettings) {
     this.about =
       `Didit, a company that checks IDs, looks at your ${settings.cardName} and a selfie. You send them to Didit, not to us. ` +
-      "We get the result and compare the birth date and sex on the card with your profile. Then we ask Didit to delete everything.";
+      "We get the result and compare the name, birth date and sex on the card with your profile. Then we ask Didit to delete everything.";
   }
 
   /** Errors only ever hold the status: an answer can have someone's card in it, and errors end up in the log. */
@@ -143,17 +144,22 @@ export class DiditChecker implements IdChecker {
     const cards = passed(json.id_verifications).map((c): IdCard | string => {
       const number = String(c.document_number ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
       const birthDate = String(c.date_of_birth ?? "");
+      const name = String(c.full_name || [c.first_name, c.last_name].filter(Boolean).join(" "));
       const gender = c.gender === "M" ? "male" : c.gender === "F" ? "female" : null;
       if (c.document_type !== DIDIT_CARD) return "document_type";
       if (c.issuing_state !== this.settings.country) return "issuing_state";
       if (number.length < 4) return "document_number";
       if (!/^\d{4}-\d{2}-\d{2}$/.test(birthDate) || Number.isNaN(Date.parse(birthDate))) return "date_of_birth";
       if (!gender) return "gender";
-      return { number, birthDate, gender };
+      if (nameWords(name).length === 0) return "name";
+      return { number, name, birthDate, gender };
     });
     const [first] = cards;
     if (!first) return "id";
-    return cards.every((c) => JSON.stringify(c) === JSON.stringify(first)) ? first : "cards differ";
+    // Not the name: two pictures of one card can be read a letter apart.
+    const same = (c: IdCard | string) => typeof c === "string" || typeof first === "string" ? c === first
+      : c.number === first.number && c.birthDate === first.birthDate && c.gender === first.gender;
+    return cards.every(same) ? first : "cards differ";
   }
 
   /** The person and all their checks: deleting only a check leaves a person behind at Didit. */
@@ -199,6 +205,27 @@ export function openIdChecker(config: IdCheckConfig | null, relay: Relay | "unus
   return new DiditChecker({ ...config, relay });
 }
 
+// ---- Names ----------------------------------------------------------------------
+
+/** In plain capitals. Null for letters that aren't English ones, not even without their accents. */
+function plainWords(name: string): string[] | null {
+  const plain = name.normalize("NFKD").replace(/[\p{M}'’‘`´ʼ]/gu, "").toUpperCase();
+  return /(?![A-Z])\p{L}/u.test(plain) ? null : plain.split(/[^A-Z]+/).filter(Boolean);
+}
+const nameWords = (name: string) => plainWords(name) ?? [];
+
+/**
+ * Whether each part of the name on a profile is on the card. A part of the card's name is enough, an
+ * initial is fine next to it, and so is writing ABDUL RAHMAN as one word or the other way round.
+ */
+export function nameFits(profile: string, card: string): boolean {
+  const words = nameWords(profile);
+  const onCard = nameWords(card);
+  const runs = new Set(onCard.flatMap((_, from) => onCard.slice(from).map((_, n) => onCard.slice(from, from + n + 1).join(""))));
+  if (!words.some((w) => w.length > 1)) return false;
+  return runs.has(words.join("")) || words.every((w) => (w.length === 1 ? onCard.some((c) => c.startsWith(w)) : runs.has(w)));
+}
+
 // ---- Someone's check ------------------------------------------------------------
 
 /** In 30 days: how many checks someone can start, and how many of them can come to a no. They cost money, half ones too. */
@@ -214,7 +241,7 @@ const OVER_AFTER = "2 hours";
 const KEEP_DAYS = 40;
 
 export type IdCheckState =
-  /** "failed": no clear yes. "mismatch": the card is fine, but the profile has another birth date or gender. */
+  /** "failed": no clear yes. "mismatch": the card is fine, but the profile has another name, birth date or gender. */
   { state: "none" | "failed" | "mismatch" | "checked" } | { state: "open"; url: string };
 
 interface Row { token: string; session_id: string | null; url: string | null; result: string | null; over: boolean }
@@ -232,6 +259,8 @@ export function createIdChecks(deps: {
   db: Db; config: Config; mailer: Mailer; matrix: MatrixAdmin; checker?: IdChecker;
   inTurn: <T>(uid: string, work: () => Promise<T>) => Promise<T>;
   warn: (e: unknown, message: string) => void;
+  /** Someone's card is known now: blocks and reports from an account they deleted come back. */
+  recognised: () => Promise<void>;
   /** Something a person has to look at. */
   alarm: (message: string) => void;
 }): IdChecks {
@@ -263,22 +292,31 @@ export function createIdChecks(deps: {
 
   /** Compared here rather than by the company, which this way isn't told anything about the profile. */
   async function match(uid: string, token: string, card: IdCard) {
+    const [me] = await db.query<{ name: string }>("SELECT display_name AS name FROM profiles WHERE user_id = $1", [uid]);
+    const name = me && nameFits(me.name, card.name) ? me.name : null;
+    const hash = cardHash(card.number);
+    // Their own account from before, recognised by its address, counts as this card's too.
+    const [taken] = await db.query("SELECT 1 FROM users WHERE left_card = $2 AND id <> $1", [uid, hash]);
+    if (taken && name) return void (await end(token, "failed"));
     try {
       await db.query(
         `WITH same AS (
-           UPDATE profiles SET id_checked_at = now(), id_hash = $5 WHERE user_id = $1 AND birth_date = $3 AND gender = $4 RETURNING 1
+           UPDATE profiles SET id_checked_at = now(), id_hash = $5 WHERE user_id = $1 AND birth_date = $3 AND gender = $4 AND display_name = $6 RETURNING 1
          )
          UPDATE id_checks SET result = CASE WHEN EXISTS (SELECT 1 FROM same) THEN 'checked' ELSE 'mismatch' END,
            session_id = NULL, url = NULL, delete_at = now()
          WHERE token = $2 AND result IS NULL`,
-        [uid, token, card.birthDate, card.gender, cardHash(card.number)],
+        [uid, token, card.birthDate, card.gender, hash, name],
       );
     } catch (e) {
       // This card already has an account. Not said to whoever holds it now: it would tell them there is one.
       // The error itself isn't logged, since it holds the hash.
       if ((e as { code?: string }).code !== "23505") throw e;
       await end(token, "failed");
+      return;
     }
+    // If this doesn't work, the sweep does it.
+    await deps.recognised().catch((e: unknown) => warn(e, "bringing back blocks failed; will retry"));
   }
 
   /** Closed at once, but not deleted: a moderator hears of it, and can open it again if the check was wrong. */
@@ -386,6 +424,7 @@ export function createIdChecks(deps: {
         "SELECT token FROM id_checks WHERE result IS NOT NULL AND delete_at <= now() ORDER BY delete_at LIMIT 20",
       );
       for (const { token } of due) await forget(token);
+      await deps.recognised();
       await db.query("DELETE FROM id_checks WHERE delete_at IS NULL AND started_at < now() - make_interval(days => $1)", [KEEP_DAYS]);
     },
   };

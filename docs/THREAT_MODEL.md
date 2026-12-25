@@ -18,7 +18,7 @@ Every room is created encrypted, and Synapse also enforces `encryption_enabled_b
 | That two people were matched, and when it ended, for 7 days after | So that ending the match first doesn't keep messages out of a report. This record doesn't say who ended it. |
 | That two people have a chat room, and when messages are sent and how big they are | Matrix metadata. |
 | Where to reach a phone, if its owner turned on notifications | To send them. Deleted when they're turned off, at sign-out, with the account, and when the sign-in runs out after 30 days. A phone without a connection at that moment tells the server the next time the app is opened. |
-| That someone's ID was checked and when, and a keyed hash of the card's number | The badge, and that one card is only used for one account. The card's number, name and photos are never stored. |
+| That someone's ID was checked and when, and a keyed hash of the card's number | The badge, that one card is only used for one account, and that blocks and reports still count when someone has the same card checked on a new account. The card's number, name and photos are never stored. |
 | Report evidence | Only the messages a reporter chooses to share. Their own app decrypts them. |
 
 ## Notifications
@@ -36,9 +36,9 @@ Off until someone turns them on in the app. They come through Apple (iOS) or Goo
 
 Optional, and only on servers that set it up. Someone sends their ID card and a selfie to Didit, a company that checks IDs, on Didit's own page. The server then asks Didit for the result.
 
-- **What it means:** a real person showed a real card that fits the birth date and gender on their profile. Not that they're single, honest, or the one typing today.
+- **What it means:** a real person showed a real card that fits the name, birth date and gender on their profile, which can't be changed afterwards. Not that they're single, honest, or the one typing today.
 - **What Didit learns:** the card and the selfie, and that they were for Vindhu. It gets a random code instead of an account, and nothing from the profile. The server asks it to delete everything as soon as there's a result, asks again after the check has run out, and keeps asking until Didit confirms. Whether Didit does is a matter of trust.
-- **What this server learns:** the card's number, birth date and gender, for a moment. It keeps when the check was, and a hash of the number made with the server's secret. There are few enough card numbers that someone with both the database and that secret could try them all.
+- **What this server learns:** the card's number, name, birth date and gender, for a moment. It keeps when the check was, and a hash of the number made with the server's secret. There are few enough card numbers that someone with both the database and that secret could try them all. The hash goes with the account, unless someone blocked or reported them: then it stays with that.
 - **What the relay sees:** requests to Didit go through the relay too, so Cloudflare could see what the server can, and Didit's API key. The relay keeps neither.
 - **What the page says afterwards is ignored.** Only the server's own question to Didit counts, and no answer is never taken for a no.
 - **Under 18 on the card** closes the account until a moderator has looked at it.

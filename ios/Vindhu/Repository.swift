@@ -226,7 +226,7 @@ enum DemoData {
     }
 
     static let idCheck = IdCheckOffer(by: "Didit", about: "Didit, a company that checks IDs, looks at your national ID card and a selfie. You send them to Didit, not to us. "
-        + "We get the result and compare the birth date and sex on the card with your profile. Then we ask Didit to delete everything.")
+        + "We get the result and compare the name, birth date and sex on the card with your profile. Then we ask Didit to delete everything.")
 
     static let me = Profile(
         id: "demo-me", displayName: "Ahmed", gender: "male", age: 30, atoll: "Kaafu", island: "Malé",

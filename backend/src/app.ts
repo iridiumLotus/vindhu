@@ -619,7 +619,7 @@ export async function buildApp(deps: AppDeps) {
     }
   }
   const idChecks = createIdChecks({
-    db, config, mailer, matrix, inTurn, checker: deps.idChecker,
+    db, config, mailer, matrix, inTurn, checker: deps.idChecker, recognised: meetAgain,
     warn: (e, message) => app.log.warn(e === undefined ? {} : { err: e }, message),
     alarm: (message) => app.log.error(message),
   });
@@ -910,7 +910,10 @@ export async function buildApp(deps: AppDeps) {
         // Someone who deleted their account and comes back meets the blocks and reports they left behind.
         users = await db.query<{ id: string; banned: boolean }>(
           `WITH u AS (
-             INSERT INTO users (email, email_key) VALUES ($1, $2)
+             INSERT INTO users (email, email_key, left_card)
+             SELECT $1, $2, max(left_card) FROM (
+               SELECT left_card FROM left_blocks WHERE left_hash = $3 UNION ALL SELECT left_card FROM reports WHERE left_hash = $3
+             ) AS known
              ON CONFLICT (email) DO UPDATE SET email = EXCLUDED.email RETURNING id, banned
            ), back AS (
              DELETE FROM left_blocks WHERE left_hash = $3 RETURNING blocker, listed, created_at
@@ -918,7 +921,7 @@ export async function buildApp(deps: AppDeps) {
              INSERT INTO blocks (blocker, blocked, listed, created_at)
              SELECT back.blocker, u.id, back.listed, back.created_at FROM back CROSS JOIN u ON CONFLICT DO NOTHING
            ), reported AS (
-             UPDATE reports SET reported = u.id, left_hash = NULL, returned_at = now() FROM u WHERE left_hash = $3
+             UPDATE reports SET reported = u.id, left_hash = NULL, left_card = NULL, returned_at = now() FROM u WHERE left_hash = $3
            )
            SELECT id, banned FROM u`,
           [email, inbox, leftHash(email)],
@@ -1026,8 +1029,8 @@ export async function buildApp(deps: AppDeps) {
       `INSERT INTO profiles (user_id, display_name, gender, birth_date, atoll, island, job, education, height_cm, marital_status, about, looking_for, name_hidden, art, art_hue, details, interests)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, COALESCE($16::jsonb, '{}'), COALESCE($17::text[], '{}'))
        ON CONFLICT (user_id) DO UPDATE SET
-         -- The badge says the birth date is the one on their ID card, so it stays.
-         display_name = EXCLUDED.display_name,
+         -- The badge says the name and birth date are on their ID card, so they stay.
+         display_name = CASE WHEN profiles.id_checked_at IS NULL THEN EXCLUDED.display_name ELSE profiles.display_name END,
          birth_date = CASE WHEN profiles.id_checked_at IS NULL THEN EXCLUDED.birth_date ELSE profiles.birth_date END,
          atoll = EXCLUDED.atoll, island = EXCLUDED.island, job = EXCLUDED.job, education = EXCLUDED.education,
          height_cm = EXCLUDED.height_cm, marital_status = EXCLUDED.marital_status, about = EXCLUDED.about,
@@ -1130,14 +1133,16 @@ export async function buildApp(deps: AppDeps) {
     // Blocks against them and reports about them stay, under a hash of the address: otherwise
     // deleting the account and signing up again would get someone past every block.
     // Their chats go too, as they do after an unmatch: queued in the same step, so none is forgotten.
-    const [me] = await db.query<{ email: string | null }>("SELECT email FROM users WHERE id = $1", [req.uid]);
+    // Along with the hash of their ID card, if one was checked.
+    const [me] = await db.query<{ email: string | null; card: string | null }>(
+      "SELECT u.email, COALESCE(p.id_hash, u.left_card) AS card FROM users u LEFT JOIN profiles p ON p.user_id = u.id WHERE u.id = $1", [req.uid]);
     await db.query(
       `WITH kept AS (
-         INSERT INTO left_blocks (blocker, left_hash, listed, created_at)
-         SELECT blocker, $2, listed, created_at FROM blocks WHERE blocked = $1 AND $2::text IS NOT NULL
+         INSERT INTO left_blocks (blocker, left_hash, left_card, listed, created_at)
+         SELECT blocker, $2, $4, listed, created_at FROM blocks WHERE blocked = $1 AND $2::text IS NOT NULL
          ON CONFLICT DO NOTHING
        ), reported AS (
-         UPDATE reports SET left_hash = $2 WHERE reported = $1
+         UPDATE reports SET left_hash = $2, left_card = $4 WHERE reported = $1
        ), chats AS (
          INSERT INTO room_deletions (room_id, tries, next_at)
          SELECT room_id, 1, now() + interval '2 minutes' FROM unnest($3::text[]) AS room_id
@@ -1147,7 +1152,7 @@ export async function buildApp(deps: AppDeps) {
          WHERE user_id = $1 AND delete_at IS NOT NULL
        )
        DELETE FROM users WHERE id = $1`,
-      [req.uid, me?.email ? leftHash(me.email) : null, rooms],
+      [req.uid, me?.email ? leftHash(me.email) : null, rooms, me?.card ?? null],
     );
     for (const room of rooms) await endRoom(room);
     return { deleted: true };
@@ -1594,6 +1599,54 @@ export async function buildApp(deps: AppDeps) {
 
   // ---- Safety ---------------------------------------------------------------
 
+  /** What a block ends between two people. In their turn; the rooms they share come after it. */
+  async function part(blocker: string, blocked: string) {
+    const matches = await endMatch(blocker, blocked);
+    // A declined interest stays on record: otherwise blocking and unblocking someone who said no
+    // would let the blocker ask them again.
+    await db.query(
+      "DELETE FROM interests WHERE ((from_user = $1 AND to_user = $2) OR (from_user = $2 AND to_user = $1)) AND status <> 'declined'",
+      [blocker, blocked],
+    );
+    // And it can't be undone any more, not even after unblocking.
+    await db.query(
+      "UPDATE interests SET declined_at = NULL WHERE (from_user = $1 AND to_user = $2) OR (from_user = $2 AND to_user = $1)",
+      [blocker, blocked],
+    );
+    await db.query(
+      "DELETE FROM name_shares WHERE (user_id = $1 AND to_user = $2) OR (user_id = $2 AND to_user = $1)",
+      [blocker, blocked],
+    );
+    return matches;
+  }
+
+  /**
+   * People who deleted their account and had the same ID card checked again, with another address:
+   * the blocks and reports they left behind count again. They may have met since, so that ends too.
+   */
+  async function meetAgain() {
+    await db.query(
+      `UPDATE reports r SET reported = p.user_id, left_hash = NULL, left_card = NULL, returned_at = now()
+       FROM profiles p WHERE r.reported IS NULL AND r.left_card = p.id_hash`,
+    );
+    const back = await db.query<{ blocker: string; blocked: string; card: string }>(
+      "SELECT l.blocker, p.user_id AS blocked, l.left_card AS card FROM left_blocks l JOIN profiles p ON p.id_hash = l.left_card LIMIT 200",
+    );
+    for (const { blocker, blocked, card } of back) {
+      const ended = await pairTurn(blocker, blocked, async () => {
+        const matches = blocker === blocked ? [] : await part(blocker, blocked);
+        await db.query(
+          `WITH back AS (DELETE FROM left_blocks WHERE blocker = $1 AND left_card = $3 RETURNING listed, created_at)
+           INSERT INTO blocks (blocker, blocked, listed, created_at)
+           SELECT $1, $2, bool_and(listed), min(created_at) FROM back WHERE $1::uuid <> $2::uuid HAVING count(*) > 0 ON CONFLICT DO NOTHING`,
+          [blocker, blocked, card],
+        );
+        return matches;
+      });
+      if (blocker !== blocked) await endSharedRooms(blocker, blocked, ended[0]?.room_id ?? null);
+    }
+  }
+
   app.post("/v1/blocks/:id", { preHandler: authenticate, config: { rateLimit: { max: 30, timeWindow: "1 hour", keyGenerator: perAccount } } }, async (req, reply) => {
     const target = uuid.parse((req.params as { id: string }).id);
     if (target === req.uid) return reply.code(400).send({ error: "self" });
@@ -1615,23 +1668,7 @@ export async function buildApp(deps: AppDeps) {
         // The name as I saw it: a hidden one only if we had shared names.
         [req.uid, target, ANONYMOUS, await nameVisibleTo(target, req.uid), config.reviewEmail, (await outOfSight(req.uid, target)) || (await keptApart(req.uid, target))],
       );
-      const matches = await endMatch(req.uid, target);
-      // A declined interest stays on record: otherwise blocking and unblocking someone who said no
-      // would let the blocker ask them again.
-      await db.query(
-        "DELETE FROM interests WHERE ((from_user = $1 AND to_user = $2) OR (from_user = $2 AND to_user = $1)) AND status <> 'declined'",
-        [req.uid, target],
-      );
-      // And it can't be undone any more, not even after unblocking.
-      await db.query(
-        "UPDATE interests SET declined_at = NULL WHERE (from_user = $1 AND to_user = $2) OR (from_user = $2 AND to_user = $1)",
-        [req.uid, target],
-      );
-      await db.query(
-        "DELETE FROM name_shares WHERE (user_id = $1 AND to_user = $2) OR (user_id = $2 AND to_user = $1)",
-        [req.uid, target],
-      );
-      return matches;
+      return part(req.uid, target);
     });
     // The blocked person must not be able to keep messaging from the old chat (or any other room).
     await endSharedRooms(req.uid, target, ended[0]?.room_id ?? null);

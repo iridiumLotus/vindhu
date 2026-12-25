@@ -288,7 +288,7 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
             return
         }
         Overlay.IdCheck -> {
-            IdCheckScreen(vm.idCheck, checked = me.idChecked, onChecked = vm::reloadProfile, onBack = { overlay = null })
+            IdCheckScreen(vm.idCheck, me.displayName, checked = me.idChecked, onChecked = vm::reloadProfile, onBack = { overlay = null })
             return
         }
         null -> Unit

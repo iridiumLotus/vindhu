@@ -165,7 +165,13 @@ struct ProfileEditView: View {
                 }
 
                 field("Name", Dv.name) {
-                    TextField("Your first name", text: $name).textInputAutocapitalization(.words).fieldStyle().accessibilityLabel("Name")
+                    // As with the birth date below: with the badge, it's one from their ID card.
+                    if existing?.idChecked == true {
+                        Text(name).padding(.horizontal, 6).padding(.top, 8)
+                        Text("It matches your ID card, so it can't be changed.").font(.caption2).foregroundStyle(Palette.muted)
+                    } else {
+                        TextField("Your first name", text: $name).textInputAutocapitalization(.words).fieldStyle().accessibilityLabel("Name")
+                    }
                     Toggle(isOn: $nameHidden) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Keep my name hidden")

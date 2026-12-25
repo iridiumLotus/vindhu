@@ -1166,7 +1166,8 @@ describe("deleting an account and signing up again", () => {
       // Nothing that says who they were is kept.
       const kept = await db.query<Record<string, unknown>>("SELECT * FROM left_blocks WHERE blocker = $1", [a.id]);
       expect(kept).toHaveLength(1);
-      expect(Object.keys(kept[0]).sort()).toEqual(["blocker", "created_at", "left_hash", "listed"]);
+      expect(Object.keys(kept[0]).sort()).toEqual(["blocker", "created_at", "left_card", "left_hash", "listed"]);
+      expect(kept[0].left_card).toBeNull(); // No ID card was checked.
       expect(kept[0].left_hash).toMatch(/^[0-9a-f]{64}$/);
       const before = b.id;
       b = await person("Nazim", "male");

@@ -131,16 +131,16 @@ ${by ? `<tr><td>Only if you ask for the "Verified" badge: that your ID was check
 </ul>
 ${by ? `<p>One more is involved only if you ask for the "Verified" badge:</p>
 <ul>
-<li><strong>${by}</strong> checks your ID and a selfie for us. You send them to ${by}, not to our servers. We don't tell ${by} your name, your email address or anything else from your profile. The result shows us what's on your card. We use the ID number, birth date and sex to compare the card with your profile and to make the scrambled code, and don't store them. As soon as we have the result, we ask ${by} to delete everything about your check. Our questions to ${by} go through Cloudflare.</li>
+<li><strong>${by}</strong> checks your ID and a selfie for us. You send them to ${by}, not to our servers. We don't tell ${by} your name, your email address or anything else from your profile. The result shows us what's on your card. We compare the name, birth date and sex with your profile, make the scrambled code from the ID number, and store none of them. As soon as we have the result, we ask ${by} to delete everything about your check. Our questions to ${by} go through Cloudflare.</li>
 </ul>
-<p>The badge is optional. It doesn't show that someone is single or honest, and names aren't checked.</p>
+<p>The badge is optional. It doesn't show that someone is single or honest.</p>
 ` : ""}
 <h2>Keeping and deleting your data</h2>
 <p>Profiles are written in English letters: other letters are left out when you save. Offensive words in a profile are swapped for something harmless before anyone sees them. This check runs on our server and never touches your chats, which we cannot read.</p>
 <p>We keep your data while your account exists. You can delete your account at any time in the app (<strong>Me → Delete account</strong>). That permanently deletes your profile, interests, favourites, matches and the blocks you made, your chats on our server, the encrypted photo files you sent, and erases your chat account. See <a href="/delete-account">how to delete your account</a>. Reports you sent about others may be kept to protect other users, without your name attached.</p>
 <p>When a match ends, we remember for 7 days that the two of you were matched, and when it ended. This record doesn't say who ended it. We use it for one thing: messages attached to a report in those days are still kept, even if the other person ended the match first. It's deleted sooner if either of you deletes your account.</p>
 <p>If you unsend a message or photo, it's removed from the chat for both of you, which shows "Message removed" in its place (older versions of the app just leave it out). The other person may have seen it already. The encrypted message is erased from our chat server about a week later. The encrypted file of a photo stays there until you delete your account, but the key that opens it is removed with the message.</p>
-<p>If someone has blocked or reported you, that block or report stays, with a scrambled code made from your email address in place of your account. The code can't be turned back into your address, and we use it for one thing: if you sign up again with the same address, the block and the report still count. The block is deleted when the person who made it deletes their own account.</p>
+<p>If someone has blocked or reported you, that block or report stays, with a scrambled code made from your email address in place of your account. The code can't be turned back into your address, and we use it for one thing: if you sign up again with the same address, the block and the report still count.${by ? " If your ID was checked, the scrambled code made from your ID number stays with them too, and they also count again if you have the same ID checked on a new account." : ""} The block is deleted when the person who made it deletes their own account.</p>
 
 <h2>Age</h2>
 <p>Vindhu is only for adults aged 18 and over. We don't knowingly collect data from anyone younger, and accounts found to belong to minors are removed.${by ? " If an ID check shows that someone is under 18, their account is closed automatically and we keep a note of why. If that's wrong, email us and a person will look at it." : ""}</p>
@@ -210,7 +210,7 @@ export function termsPage(contactEmail: string, siteUrl?: string, idChecksBy?: s
 
 <h2>Stay safe</h2>
 <p>${idChecksBy
-  ? `We don't check people's background or whether what they say is true. Some people have a "Verified" badge: ${escapeHtml(idChecksBy)}, a company that checks IDs, checked their ID card, and the birth date and sex on their profile match it. Their name and everything else aren't checked, and the badge doesn't show that someone is single or honest. Anyone without it hasn't been checked.`
+  ? `We don't check people's background or whether what they say is true. Some people have a "Verified" badge: ${escapeHtml(idChecksBy)}, a company that checks IDs, checked their ID card, and the name, birth date and sex on their profile match it. Nothing else on the profile is checked, and the badge doesn't show that someone is single or honest. Anyone without it hasn't been checked.`
   : "We don't check who people are, their background or whether what they say is true."} Take your time, compare the emoji in the chat to check nobody is listening in (this doesn't confirm who someone is), meet in a public place, tell someone you trust, and never send money to a match.</p>
 
 <h2>The app</h2>
@@ -251,12 +251,12 @@ export function deleteAccountPage(contactEmail: string, siteUrl?: string, idChec
 <li>Your email address and your profile</li>
 <li>Your interests, favourites and matches, and the blocks you made</li>
 <li>Your chat account and your chats, which are erased from the chat server, and the encrypted photo files you sent. Messages and photos were end-to-end encrypted and only ever readable on the phones in the chat.</li>
-${idChecksBy ? `<li>If you have the "Verified" badge: that you were checked, and the scrambled code made from your ID number</li>
+${idChecksBy ? `<li>If you have the "Verified" badge: that you were checked, and the scrambled code made from your ID number (except as below)</li>
 ` : ""}</ul>
 <h2>What stays</h2>
 <ul>
 <li>Reports you sent about others may be kept to protect other users, without your name attached.</li>
-<li>If someone has blocked or reported you, that block or report stays, with a scrambled code made from your email address in place of your account. The code can't be turned back into your address, and we use it for one thing: if you sign up again with the same address, the block and the report still count. The block is deleted when the person who made it deletes their own account.</li>
+<li>If someone has blocked or reported you, that block or report stays, with a scrambled code made from your email address in place of your account. The code can't be turned back into your address, and we use it for one thing: if you sign up again with the same address, the block and the report still count.${idChecksBy ? " If your ID was checked, the scrambled code made from your ID number stays with them too, and they also count again if you have the same ID checked on a new account." : ""} The block is deleted when the person who made it deletes their own account.</li>
 </ul>
 <p>Server backups are overwritten within 30 days.</p>`,
 

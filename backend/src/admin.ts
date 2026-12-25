@@ -198,12 +198,13 @@ interface ReportRow {
   reports_against: number;
   matched: boolean | null;
   left_hash: string | null;
+  left_card: boolean;
   returned_at: string | null;
 }
 
 const REPORT_SELECT = `
   SELECT r.id, r.reason, r.details, r.evidence, r.matched, r.created_at, r.status, r.closed_at, r.closed_by, r.reporter, r.reported,
-    r.left_hash, r.returned_at,
+    r.left_hash, r.left_card IS NOT NULL AS left_card, r.returned_at,
     ru.email AS reporter_email, rp.display_name AS reporter_name,
     tu.email AS reported_email, tp.display_name AS reported_name, tu.banned AS reported_banned,
     (SELECT count(DISTINCT x.reporter) FROM reports x WHERE x.reported = r.reported)::int AS reports_against
@@ -474,7 +475,7 @@ export function registerAdmin(
     const gone = r.reported && r.returned_at
       ? `<br><span class="muted small">Deleted their account after this report and signed up again ${esc(when(r.returned_at))}.</span>`
       : !r.reported && r.left_hash
-        ? `<br><span class="muted small">If they sign up again with the same email address, this report is linked to the new account.</span>`
+        ? `<br><span class="muted small">If they sign up again with the same email address${r.left_card ? ", or have the same ID card checked" : ""}, this report is linked to the new account.</span>`
         : "";
     const closed =
       r.status !== "open"

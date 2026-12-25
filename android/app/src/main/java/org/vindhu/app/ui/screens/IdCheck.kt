@@ -61,7 +61,7 @@ import org.vindhu.app.ui.theme.LocalPalette
  * comes from Vindhu's server.
  */
 @Composable
-fun IdCheckScreen(offer: IdCheckOffer?, checked: Boolean, onChecked: suspend () -> Unit, onBack: () -> Unit) {
+fun IdCheckScreen(offer: IdCheckOffer?, name: String, checked: Boolean, onChecked: suspend () -> Unit, onBack: () -> Unit) {
     val palette = LocalPalette.current
     val repo = LocalContainer.current.repository
     val uri = LocalUriHandler.current
@@ -148,17 +148,21 @@ fun IdCheckScreen(offer: IdCheckOffer?, checked: Boolean, onChecked: suspend () 
                     }
                 }
                 Points("The \"Verified\" badge", listOf(
-                    "It shows that your ID card belongs to you, and that the birth date and sex on it are the ones on your profile.",
-                    "It doesn't show that someone is single or honest. Your name and everything else on your profile aren't checked.",
+                    "It shows that your ID card belongs to you, and that the name, birth date and sex on it are the ones on your profile.",
+                    "It doesn't show that someone is single or honest. Nothing else on your profile is checked.",
                     "It's your choice. Without it, only people who chose to see verified people can't find you.",
                     "Others only see the badge. If you hide your name, it stays hidden.",
                 ))
                 Points("What happens with your ID", listOf(
                     offer.about,
-                    "We keep that you were checked and when, and a scrambled code made from your ID number, so one card can't be used for several accounts.",
-                    "Your birth date and sex can't be changed afterwards. If the card says you're under 18, your account is closed.",
+                    "We keep that you were checked and when, and a scrambled code made from your ID number, so one card can't be used for several accounts. If someone blocked or reported you, the code stays with that when you delete your account.",
+                    "Your name, birth date and sex can't be changed afterwards. If the card says you're under 18, your account is closed.",
                 ))
                 TextButton({ uri.openUri("https://vindhu.date/privacy") }) { Text("Privacy policy") }
+                Text(
+                    "Your name on Vindhu is \"$name\". Every part of it has to be on your card. A first name alone is fine, a nickname isn't. You can change it first under Edit profile.",
+                    style = MaterialTheme.typography.bodyMedium, color = palette.text, modifier = Modifier.padding(horizontal = 6.dp),
+                )
                 error?.let { Text(it, color = palette.danger, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(horizontal = 6.dp).semantics { liveRegion = LiveRegionMode.Polite }) }
                 ActionButton(
                     when { starting -> "Opening…"; open -> "Continue the check"; else -> "I agree, start the check" },
@@ -193,7 +197,7 @@ private fun Points(title: String, points: List<String>) {
 internal fun idCheckNews(state: String?): Pair<String, String>? = when (state) {
     "open" -> "Your check is open" to "Finish it on the page in your browser, then come back here. The result can take a few minutes."
     "failed" -> "The check didn't work" to "Try again in good light, with the whole card in the picture and nothing covering your face. It has to be your own card, and one card can only be used for one account."
-    "mismatch" -> "Your card and your profile don't match" to "The birth date or sex on the card isn't the one on your profile. Correct your birth date under Edit profile and try again. If the sex is wrong, write to feedback@vindhu.date."
+    "mismatch" -> "Your card and your profile don't match" to "The name, birth date or sex on the card isn't the one on your profile. Correct your name or birth date under Edit profile and try again. If the sex is wrong, write to feedback@vindhu.date."
     else -> null
 }
 

@@ -235,8 +235,14 @@ fun ProfileEditScreen(
             Spacer(Modifier.height(20.dp))
 
             Field("Name", Dv.NAME) {
-                TextInput(name, { name = englishLetters(it).take(40) }, "Your first name",
-                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words))
+                // As with the birth date below: with the badge, it's one from their ID card.
+                if (existing?.idChecked == true) {
+                    Text(name, color = palette.text, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp))
+                    Text("It matches your ID card, so it can't be changed.", style = MaterialTheme.typography.labelSmall, color = palette.textMuted, modifier = Modifier.padding(start = 6.dp))
+                } else {
+                    TextInput(name, { name = englishLetters(it).take(40) }, "Your first name",
+                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words))
+                }
                 Row(
                     Modifier.fillMaxWidth().toggleable(nameHidden, role = Role.Switch) { nameHidden = it }.padding(start = 6.dp, top = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,

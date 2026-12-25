@@ -59,17 +59,20 @@ struct IdCheckView: View {
             .accessibilityElement(children: .combine)
         }
         points("The \"Verified\" badge", [
-            "It shows that your ID card belongs to you, and that the birth date and sex on it are the ones on your profile.",
-            "It doesn't show that someone is single or honest. Your name and everything else on your profile aren't checked.",
+            "It shows that your ID card belongs to you, and that the name, birth date and sex on it are the ones on your profile.",
+            "It doesn't show that someone is single or honest. Nothing else on your profile is checked.",
             "It's your choice. Without it, only people who chose to see verified people can't find you.",
             "Others only see the badge. If you hide your name, it stays hidden.",
         ])
         points("What happens with your ID", [
             offer.about,
-            "We keep that you were checked and when, and a scrambled code made from your ID number, so one card can't be used for several accounts.",
-            "Your birth date and sex can't be changed afterwards. If the card says you're under 18, your account is closed.",
+            "We keep that you were checked and when, and a scrambled code made from your ID number, so one card can't be used for several accounts. If someone blocked or reported you, the code stays with that when you delete your account.",
+            "Your name, birth date and sex can't be changed afterwards. If the card says you're under 18, your account is closed.",
         ])
         Link("Privacy policy", destination: URL(string: "https://vindhu.date/privacy")!)
+            .font(.subheadline)
+            .padding(.horizontal, 6)
+        Text("Your name on Vindhu is \"\(me.displayName)\". Every part of it has to be on your card. A first name alone is fine, a nickname isn't. You can change it first under Edit profile.")
             .font(.subheadline)
             .padding(.horizontal, 6)
         if let error { Text(error).font(.subheadline).foregroundStyle(.red).padding(.horizontal, 6) }
@@ -148,7 +151,7 @@ private func idCheckNews(_ state: String) -> (title: String, text: String)? {
     case "failed":
         ("The check didn't work", "Try again in good light, with the whole card in the picture and nothing covering your face. It has to be your own card, and one card can only be used for one account.")
     case "mismatch":
-        ("Your card and your profile don't match", "The birth date or sex on the card isn't the one on your profile. Correct your birth date under Edit profile and try again. If the sex is wrong, write to feedback@vindhu.date.")
+        ("Your card and your profile don't match", "The name, birth date or sex on the card isn't the one on your profile. Correct your name or birth date under Edit profile and try again. If the sex is wrong, write to feedback@vindhu.date.")
     default: nil
     }
 }

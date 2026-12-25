@@ -291,6 +291,15 @@ ALTER TABLE profiles ADD COLUMN IF NOT EXISTS checked_only boolean NOT NULL DEFA
 ALTER TABLE profiles DROP CONSTRAINT IF EXISTS profiles_checked_only_check;
 ALTER TABLE profiles ADD CONSTRAINT profiles_checked_only_check CHECK (NOT checked_only OR id_checked_at IS NOT NULL);
 
+-- Someone who had a card checked is also recognised by it when they come back with another address.
+-- The card's hash is only kept along with a block or a report that is.
+ALTER TABLE left_blocks ADD COLUMN IF NOT EXISTS left_card text;
+ALTER TABLE reports ADD COLUMN IF NOT EXISTS left_card text;
+CREATE INDEX IF NOT EXISTS left_blocks_card ON left_blocks (left_card) WHERE left_card IS NOT NULL;
+CREATE INDEX IF NOT EXISTS reports_left_card ON reports (left_card) WHERE left_card IS NOT NULL;
+-- From an account they deleted, when they were recognised by their address: or deleting this one too would lose it.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS left_card text;
+
 -- ID checks under way, and ones the company still has to delete (delete_at, null once it has). The
 -- token is a random name, all the company knows someone by. Without its owner when they delete their account.
 CREATE TABLE IF NOT EXISTS id_checks (
