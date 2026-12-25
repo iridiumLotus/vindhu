@@ -255,7 +255,7 @@ ${idChecksBy ? `<li>If you have the "Verified" badge: that you were checked, and
 ` : ""}</ul>
 <h2>What stays</h2>
 <ul>
-${idChecksBy ? `<li>If you had your ID checked: when, and how it ended, for about 40 days. It's kept with a scrambled code made from your email address, to limit how many checks one person can start.</li>
+${idChecksBy ? `<li>If you had your ID checked: when, how it ended, and which of your name, birth date and sex didn't match your card, for about 40 days. It's kept with a scrambled code made from your email address, to limit how many checks one person can start.</li>
 ` : ""}<li>Reports you sent about others may be kept to protect other users, without your name attached.</li>
 <li>If someone has blocked or reported you, that block or report stays, with a scrambled code made from your email address in place of your account. The code can't be turned back into your address, and we use it for one thing: if you sign up again with the same address, the block and the report still count.${idChecksBy ? " If your ID was checked, the scrambled code made from your ID number stays with them too, and they also count again if you have the same ID checked on a new account." : ""} The block is deleted when the person who made it deletes their own account.</li>
 </ul>
