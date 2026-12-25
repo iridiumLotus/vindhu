@@ -162,7 +162,7 @@ export function termsPage(contactEmail: string, siteUrl?: string): string {
     "Terms of use",
     "The rules for using Vindhu, a free, private marriage app for adults.",
     `<h1>Terms of use</h1>
-<p class="meta">Last updated 22 December 2026</p>
+<p class="meta">Last updated 25 December 2026</p>
 
 <p>These are the rules for using Vindhu. You agree to them in the app before you make a profile. If you don't agree, please don't use Vindhu. How we handle your data is in our separate <a href="/privacy">privacy policy</a>.</p>
 
@@ -200,7 +200,7 @@ export function termsPage(contactEmail: string, siteUrl?: string): string {
 <p>We look at reports and can remove content or accounts, without warning if it's serious. We may tell the police or other authorities when someone is in danger or the law requires it. If you think we got it wrong, email us.</p>
 
 <h2>Stay safe</h2>
-<p>We don't check who people are, their background or whether what they say is true. Take your time, compare the emojis in the chat to check you're talking to the right phone, meet in a public place, tell someone you trust, and never send money to a match.</p>
+<p>We don't check who people are, their background or whether what they say is true. Take your time, compare the emoji in the chat to check nobody is listening in (this doesn't confirm who someone is), meet in a public place, tell someone you trust, and never send money to a match.</p>
 
 <h2>The app</h2>
 <p>Vindhu is free. We work to keep it running and safe, but we provide it as it is and can't promise that it will always work, that you'll find a match, or how other people behave. As far as the law allows, we aren't responsible for losses caused by other users or by the app being unavailable. Nothing here takes away rights the law gives you.</p>
