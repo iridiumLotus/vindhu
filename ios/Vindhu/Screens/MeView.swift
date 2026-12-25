@@ -102,7 +102,7 @@ struct MeView: View {
         return p
     }
 
-    /// What Vindhu is, where to send feedback, and the policies.
+    /// What Vindhu is, who makes it, where to get help, and the policies.
     private var about: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text("About")
@@ -110,11 +110,14 @@ struct MeView: View {
                 .foregroundStyle(Palette.muted)
                 .padding(.horizontal, 20)
                 .padding(.top, 16)
-            Text("Vindhu is a free, open-source marriage app. Chats are end-to-end encrypted.")
+            Text("Vindhu is a free, open-source marriage app made by an independent developer. There are no ads and nothing to buy. Chats are end-to-end encrypted.")
                 .font(.subheadline)
                 .padding(.horizontal, 20)
                 .padding(.vertical, 8)
-            Link(destination: URL(string: "mailto:feedback@vindhu.date")!) { rowLabel("Feedback: feedback@vindhu.date", "envelope") }
+            Link(destination: URL(string: "https://vindhu.date/#about")!) { rowLabel("Who makes Vindhu", "info.circle") }
+                .buttonStyle(.plain)
+            Divider().padding(.leading, 56)
+            Link(destination: URL(string: "mailto:feedback@vindhu.date")!) { rowLabel("Help: feedback@vindhu.date", "envelope") }
                 .buttonStyle(.plain)
             Divider().padding(.leading, 56)
             Link(destination: URL(string: "https://vindhu.date/terms")!) { rowLabel("Terms of use", "doc.text") }
@@ -227,7 +230,7 @@ struct SecurityView: View {
                     "The keys that unlock your chats. Your chat backup on the server is encrypted with a recovery key only you have.",
                 ])
                 section("What it does see", "checkmark.circle", [
-                    "Your email address (to sign in; never shown to anyone).",
+                    "Your email address (to sign in; other people on Vindhu never see it).",
                     "Your profile, so it can show it to possible matches, and whether you're taking a break.",
                     "Who sent interests to whom, who matched, and when.",
                     "That a chat exists and when messages are sent, but not what they say.",

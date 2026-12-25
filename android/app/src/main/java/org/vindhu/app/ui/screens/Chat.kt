@@ -292,6 +292,7 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
             ) {
                 item {
                     Column(Modifier.fillMaxWidth().padding(bottom = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        if (!ended) SafetyNote()
                         EncryptedBadge("Messages are end-to-end encrypted. Vindhu can't read them.")
                         // Encryption only keeps others out if this really is the match's phone.
                         if (!verified && !ended && theyHaveChat == true) {
@@ -837,6 +838,22 @@ private fun Modifier.bubbleHold(onHold: () -> Unit): Modifier {
     return pointerInput(Unit) {
         detectTapGestures(onLongPress = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); hold() })
     }.semantics { onLongClick("Unsend") { hold(); true } }
+}
+
+/** At the top of every chat: nobody's identity is checked, so say how to stay safe. */
+@Composable
+private fun SafetyNote() {
+    val palette = LocalPalette.current
+    Panel(Modifier.fillMaxWidth().padding(bottom = 14.dp), shape = RoundedCornerShape(16.dp)) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Stay safe", style = MaterialTheme.typography.labelLarge, color = palette.text)
+            Text(
+                "Vindhu doesn't check who people are. Never send money to a match. Be careful if someone soon asks you to chat on another app. Meet in a public place or with family.",
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.textMuted,
+            )
+        }
+    }
 }
 
 /** The line under one of my messages that isn't sent (yet); null once it is. */

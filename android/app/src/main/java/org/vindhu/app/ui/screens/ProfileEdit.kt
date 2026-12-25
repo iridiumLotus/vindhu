@@ -228,6 +228,10 @@ fun ProfileEditScreen(
                 Text("Create your profile", style = MaterialTheme.typography.headlineMedium, color = palette.text)
             }
             Text("Shown to people you might match with. Please write in English letters.", style = MaterialTheme.typography.bodyMedium, color = palette.textMuted)
+            if (existing == null) {
+                Text("Profiles have no photos. People see a flower instead. Later you can choose another flower or a sea picture. You can only send photos in a chat, after you match.", style = MaterialTheme.typography.bodyMedium, color = palette.textMuted,
+                    modifier = Modifier.padding(top = 8.dp))
+            }
             Spacer(Modifier.height(20.dp))
 
             Field("Name", Dv.NAME) {

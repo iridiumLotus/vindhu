@@ -56,7 +56,7 @@ fun SecurityScreen(onBack: () -> Unit) {
         Section(
             "What it does see", Icons.Rounded.CheckCircle,
             listOf(
-                "Your email address (to sign in; never shown to anyone).",
+                "Your email address (to sign in; other people on Vindhu never see it).",
                 "Your profile, so it can show it to possible matches, and whether you're taking a break.",
                 "Who sent interests to whom, who matched, and when.",
                 "That a chat exists and when messages are sent, but not what they say.",

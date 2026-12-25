@@ -87,7 +87,7 @@ private struct ReportSheet: View {
     private func evidence(_ messages: [ChatMessage]) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Share messages (optional)").font(.headline)
-            Text("Chats are encrypted, so moderators only see the messages you tick here.")
+            Text("Chats are encrypted, so we only see the messages you tick here. We can't see photos.")
                 .font(.footnote)
                 .foregroundStyle(Palette.muted)
         }
@@ -106,7 +106,7 @@ private struct ReportSheet: View {
                 tick(on, on: "checkmark.circle.fill")
                 VStack(alignment: .leading, spacing: 2) {
                     Text(m.isOwn ? "You" : profile.displayName).font(.caption).foregroundStyle(Palette.muted)
-                    // A photo itself is never shared with moderators, only the fact that one was sent.
+                    // A photo itself is never shared with us, only the fact that one was sent.
                     Text(m.photo != nil ? "📷 Photo" : m.body).font(.subheadline).lineLimit(3)
                 }
                 Spacer(minLength: 0)
@@ -155,10 +155,10 @@ private struct ReportSheet: View {
                 self.error = friendlyMessage(error, fallback: "Couldn't send your report. Check your connection and try again.")
                 return
             }
-            guard alsoBlock else { return onDone(false, "Thanks. Our team will review this profile.") }
+            guard alsoBlock else { return onDone(false, "Thanks. We'll review your report. You may not hear back from us.") }
             do {
                 try await model.repository.block(profile.id)
-                onDone(true, "Thanks. Our team will review this profile.")
+                onDone(true, "Thanks. We'll review your report. You may not hear back from us.")
             } catch {
                 onDone(false, "Your report was sent, but we couldn't block \(profile.displayName). Try again.")
             }

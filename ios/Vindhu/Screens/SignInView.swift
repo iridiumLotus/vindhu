@@ -34,7 +34,7 @@ struct SignInView: View {
                 .font(.largeTitle.weight(.semibold))
             Text(codeSent
                  ? "We sent a 6-digit code to \(trimmedEmail). Check your spam folder if you don't see it."
-                 : "We'll email you a code. Your email is never shown to anyone. New accounts need a Gmail, iCloud, Outlook, Yahoo or Proton email address.")
+                 : "We'll email you a code. Other people on Vindhu never see your email. New accounts need a Gmail, iCloud, Outlook, Yahoo or Proton address. This helps keep out temporary email addresses.")
                 .foregroundStyle(Palette.muted)
                 .padding(.top, 6)
 

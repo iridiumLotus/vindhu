@@ -296,7 +296,7 @@ fun DiscoverScreen(
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         CenteredMessage(
                             "That's everyone for now",
-                            if (filtering) "Your filters may be leaving people out." else "New people join all the time. Check back later.",
+                            if (filtering) "Your filters may be leaving people out." else "Vindhu is new and still small. Check back later.",
                         )
                         if (filtering) ActionButton("Clear filters", { applyFilter(DiscoverFilter()) })
                     }
