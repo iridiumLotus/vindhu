@@ -68,7 +68,9 @@ describe("the badge", () => {
     return me;
   }
   type Person = Awaited<ReturnType<typeof person>>;
-  const start = (p: Person) => call("POST", "/v1/me/id-check", p.token, { agreed: true });
+  const start = (p: Person, fullName?: string) => call("POST", "/v1/me/id-check", p.token, { agreed: true, fullName });
+  const mine = async (p: Person) => (await call("GET", "/v1/me", p.token)).body.profile;
+  const fullNames = async () => (await db.query<{ full_name: string | null }>("SELECT full_name FROM profiles")).map((r) => r.full_name);
   const state = async (p: Person) => (await call("GET", "/v1/me/id-check", p.token)).body;
   const says = (seen: Seen) => company.seen.set(company.started.at(-1)!, seen);
   const card = (number: string, gender: "male" | "female", birthDate = born, name = "TEST PERSON"): Seen => ({ state: "yes", card: { number, name, gender, birthDate } });
@@ -100,7 +102,7 @@ describe("the badge", () => {
     expect(await state(p)).toEqual({ state: "none" });
     expect((await call("POST", "/v1/me/id-check", p.token, {})).status).toBe(400);
     const first = await start(p);
-    expect(first.body).toEqual({ state: "open", url: `https://check.test/${company.started[0]}` });
+    expect(first.body).toEqual({ state: "open", url: `https://check.test/${company.started[0]}`, fullName: "Test" });
     expect(company.started[0]).toMatch(/^[0-9a-f]{32}$/);
     // Again while it's open: the same one.
     expect((await start(p)).body).toEqual(first.body);
@@ -116,9 +118,84 @@ describe("the badge", () => {
     expect(kept).not.toContain("check.test");
     expect((await start(p)).body).toEqual({ error: "already_checked" });
     expect(kept).not.toMatch(/PERSON/);
-    // The name and birth date are the card's from now on; the rest of the profile isn't.
-    const saved = await call("PUT", "/v1/me/profile", p.token, { ...p.profile, displayName: "Other", birthDate: "1995-01-01", job: "Diver" });
+    // The birth date is the card's from now on; the rest of the profile isn't.
+    const saved = await call("PUT", "/v1/me/profile", p.token, { ...p.profile, birthDate: "1995-01-01", job: "Diver" });
     expect(saved.body).toMatchObject({ displayName: p.profile.displayName, birthDate: born, job: "Diver", idChecked: true });
+  });
+
+  it("keeps the full name they typed for their eyes only, and lets others see any part of it", async () => {
+    const p = await person("female");
+    expect(await start(p, "Test Middle 7")).toMatchObject({ status: 400, body: { error: "full_name_invalid" } });
+    expect(await start(p, " ")).toMatchObject({ status: 400, body: { error: "full_name_invalid" } });
+    expect(await start(p, "Someone Else")).toMatchObject({ status: 400, body: { error: "name_not_in_full_name" } });
+    expect((await start(p, "x".repeat(101))).status).toBe(400);
+    expect([company.started, await db.query("SELECT 1 FROM id_checks")]).toEqual([[], []]);
+
+    // Corrected while the check is open: the same check, with the new name.
+    expect((await start(p, "Test Midle Person")).body.fullName).toBe("Test Midle Person");
+    expect((await start(p, " Test  Middle Person ")).body).toMatchObject({ state: "open", fullName: "Test Middle Person" });
+    expect(company.started).toHaveLength(1);
+    expect((await state(p)).fullName).toBe("Test Middle Person");
+    expect((await mine(p)).fullName).toBeNull();
+    says(card("A1", "female", born, "TEST MIDDLE PERSON OTHER"));
+    expect(await state(p)).toEqual({ state: "checked" });
+    // As typed, not as on the card.
+    expect(await mine(p)).toMatchObject({ displayName: "Test", fullName: "Test Middle Person" });
+
+    const rename = (displayName: string) => call("PUT", "/v1/me/profile", p.token, { ...p.profile, displayName });
+    for (const name of ["Person", "Test Middle", "Middle Person", "Test Middle Person", "Middle"]) {
+      expect((await rename(name)).body).toMatchObject({ displayName: name, fullName: "Test Middle Person", idChecked: true });
+    }
+    for (const name of ["Other", "Middle Other", "Mid", "M", "Middle Middle", "Middle 7", "\u{1F338}"]) {
+      expect(await rename(name)).toMatchObject({ status: 400, body: { error: "name_not_in_full_name" } });
+    }
+
+    // Nobody else is told, wherever they come across the profile, nor the chat server or the moderators' page.
+    const him = await person("male");
+    const seen: unknown[] = [];
+    const look = async (method: string, url: string, body?: unknown) => { const a = await call(method, url, him.token, body); expect(a.status).toBe(200); seen.push(a.body); };
+    await look("GET", "/v1/discover");
+    await look("GET", `/v1/profiles/${p.id}`);
+    await look("PUT", `/v1/favorites/${p.id}`);
+    await look("GET", "/v1/favorites");
+    await call("POST", `/v1/interests/${him.id}`, p.token);
+    await look("GET", "/v1/interests");
+    await look("POST", `/v1/interests/${p.id}/accept`);
+    await look("GET", "/v1/matches");
+    await look("POST", `/v1/blocks/${p.id}`);
+    await look("GET", "/v1/blocks");
+    expect(JSON.stringify(seen)).toContain("Middle");
+    expect(JSON.stringify(seen)).not.toMatch(/fullName|full_name|Test Middle Person/);
+    expect((await call("DELETE", "/v1/me", p.token)).status).toBe(200);
+    expect(JSON.stringify([await db.query("SELECT * FROM profiles"), await db.query("SELECT * FROM id_checks"), await db.query("SELECT * FROM users"), logs])).not.toContain("Middle");
+  });
+
+  it("forgets the full name when a check doesn't come to a yes", async () => {
+    const p = await person("male");
+    const young = new Date(Date.now() - 17 * 366 * 86_400_000).toISOString().slice(0, 10);
+    for (const seen of [{ state: "no" }, { state: "over" }, card("A1", "male", born, "TEST OTHER"), card("A1", "male", young, "TEST PERSON")] as Seen[]) {
+      expect((await start(p, "Test Person")).status).toBe(200);
+      expect(await fullNames()).toEqual(["Test Person"]);
+      says(seen);
+      await state(p);
+      expect(await fullNames()).toEqual([null]);
+    }
+  });
+
+  it("doesn't let the name change to something else while the check is open", async () => {
+    const p = await person("male");
+    await start(p, "Test Person");
+    await call("PUT", "/v1/me/profile", p.token, { ...p.profile, displayName: "Doctor" });
+    says(card("A1", "male"));
+    expect(await state(p)).toEqual({ state: "mismatch", wrong: ["name"] });
+    expect((await mine(p)).idChecked).toBe(false);
+  });
+
+  it("gives people who had the badge before their name as the full name", async () => {
+    const p = await checked(await person("male"));
+    await db.query("UPDATE profiles SET full_name = NULL");
+    await migrate(db);
+    expect(await mine(p)).toMatchObject({ displayName: "Test", fullName: "Test" });
   });
 
   it("is asked to be deleted again once nobody can add to the check any more, and until it works", async () => {
@@ -435,7 +512,7 @@ describe("the badge", () => {
   it("keeps to the month's limit when many start at once", async () => {
     const many = [];
     for (let i = 0; i < 9; i++) many.push(await person("male"));
-    const got = (await Promise.all(many.map(start))).map((r) => r.status).sort();
+    const got = (await Promise.all(many.map((p) => start(p)))).map((r) => r.status).sort();
     expect(got).toEqual([200, 200, 200, 200, 200, 200, 503, 503, 503]);
   });
 

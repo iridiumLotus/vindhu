@@ -35,6 +35,8 @@ data class Profile(
     val idChecked: Boolean = false,
     /** Only on my own profile: I only see, and am only seen by, people with the badge. */
     val checkedOnly: Boolean? = null,
+    /** Only on my own profile, with the badge: the full name I gave for it. Others never get it. */
+    val fullName: String? = null,
 )
 
 @Serializable
@@ -75,11 +77,13 @@ data class Me(
 @Serializable
 data class IdCheckOffer(val by: String, val about: String)
 
-/** "none", "failed", "mismatch" (with the profile), "checked", or "open" with the [url] of its page. */
+/** "none", "failed", "mismatch" (with what they gave), "checked", or "open" with the [url] of its page. */
 @Serializable
 data class IdCheck(
     val state: String,
     val url: String? = null,
+    /** With "open": the full name given for it. */
+    val fullName: String? = null,
     /** With "mismatch": which of name, birth_date and sex. */
     val wrong: List<String> = emptyList(),
 )

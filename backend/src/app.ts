@@ -13,7 +13,7 @@ import { signInEmail } from "./emails.js";
 import { acceptsProvider, inboxKey } from "./emailProviders.js";
 import { isPrivateAddress, notifyModerators, registerAdmin } from "./admin.js";
 import { createNotifier, SIGN_IN_DAYS, type PushSenders } from "./push.js";
-import { createIdChecks, type IdChecker } from "./idCheck.js";
+import { createIdChecks, nameFits, type IdChecker } from "./idCheck.js";
 import { cleanAbout, createWordFilter, englishLetters, STAND_INS } from "./wordFilter.js";
 
 declare module "@fastify/jwt" {
@@ -167,6 +167,8 @@ interface ProfileRow {
   interests: string[];
   paused: boolean;
   id_checked: boolean;
+  /** For their own eyes only. */
+  full_name: string | null;
   checked_only: boolean;
   favorite?: boolean;
   /** Favourites only: "matched", "sent" (I've asked them), or null. */
@@ -175,7 +177,7 @@ interface ProfileRow {
 
 const PROFILE_COLS = `p.user_id, p.display_name, p.gender, p.birth_date, p.atoll, p.island, p.job, p.education,
   p.height_cm, p.marital_status, p.about, p.looking_for, p.name_hidden, p.art, p.art_hue, p.details, p.interests, p.paused,
-  p.id_checked_at IS NOT NULL AS id_checked, p.checked_only, date_part('year', age(p.birth_date))::int AS age`;
+  p.id_checked_at IS NOT NULL AS id_checked, p.full_name, p.checked_only, date_part('year', age(p.birth_date))::int AS age`;
 
 /**
  * How a profile looks to someone else. A hidden name shows as "Anonymous" unless `nameVisible`
@@ -206,8 +208,10 @@ function publicProfile(r: ProfileRow, nameVisible = false) {
   };
 }
 
-/** My own profile. Only I'm told of a break, or that I only see verified people: to others I'm just not there. */
-const ownProfile = (r: ProfileRow) => ({ ...publicProfile(r, true), birthDate: isoDate(r.birth_date), paused: r.paused, checkedOnly: r.checked_only });
+/** My own profile. Only I'm told of a break, or that I only see verified people: to others I'm just not there. Nobody else gets the full name. */
+const ownProfile = (r: ProfileRow) => ({
+  ...publicProfile(r, true), birthDate: isoDate(r.birth_date), paused: r.paused, checkedOnly: r.checked_only, fullName: r.id_checked ? r.full_name : null,
+});
 
 function isoDate(d: string | Date): string {
   return typeof d === "string" ? d.slice(0, 10) : d.toISOString().slice(0, 10);
@@ -1040,7 +1044,12 @@ export async function buildApp(deps: AppDeps) {
       const english = englishLetters(text);
       return isRude(english) ? standIn : english;
     };
-    p.displayName = swap(p.displayName, saved?.display_name, STAND_INS.name[randomInt(STAND_INS.name.length)]!);
+    if (saved?.id_checked) {
+      // With the badge it's any part of the full name, which was on their card: so never swapped either.
+      if (p.displayName !== saved.display_name && !nameFits(p.displayName, saved.full_name ?? saved.display_name)) {
+        return reply.code(400).send({ error: "name_not_in_full_name" });
+      }
+    } else p.displayName = swap(p.displayName, saved?.display_name, STAND_INS.name[randomInt(STAND_INS.name.length)]!);
     if (!p.displayName) return reply.code(400).send({ error: "english_letters_only" });
     p.job = swap(p.job, saved?.job, STAND_INS.job);
     p.education = swap(p.education, saved?.education, STAND_INS.education);
@@ -1051,8 +1060,9 @@ export async function buildApp(deps: AppDeps) {
       `INSERT INTO profiles (user_id, display_name, gender, birth_date, atoll, island, job, education, height_cm, marital_status, about, looking_for, name_hidden, art, art_hue, details, interests)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, COALESCE($16::jsonb, '{}'), COALESCE($17::text[], '{}'))
        ON CONFLICT (user_id) DO UPDATE SET
-         -- The badge says the name and birth date are on their ID card, so they stay.
-         display_name = CASE WHEN profiles.id_checked_at IS NULL THEN EXCLUDED.display_name ELSE profiles.display_name END,
+         -- The badge says the birth date is on their ID card, so it stays, and the name only becomes one
+         -- compared with the full name above.
+         display_name = CASE WHEN profiles.id_checked_at IS NULL OR profiles.full_name = $18 THEN EXCLUDED.display_name ELSE profiles.display_name END,
          birth_date = CASE WHEN profiles.id_checked_at IS NULL THEN EXCLUDED.birth_date ELSE profiles.birth_date END,
          atoll = EXCLUDED.atoll, island = EXCLUDED.island, job = EXCLUDED.job, education = EXCLUDED.education,
          height_cm = EXCLUDED.height_cm, marital_status = EXCLUDED.marital_status, about = EXCLUDED.about,
@@ -1063,7 +1073,7 @@ export async function buildApp(deps: AppDeps) {
                             THEN profiles.looking_for ELSE EXCLUDED.looking_for END,
          updated_at = now()`,
       [req.uid, p.displayName, p.gender, p.birthDate, p.atoll, p.island, p.job, p.education, p.heightCm ?? null, p.maritalStatus, p.about, p.lookingFor, p.nameHidden, p.art, p.artHue,
-        p.details ? JSON.stringify(p.details) : null, p.interests ?? null],
+        p.details ? JSON.stringify(p.details) : null, p.interests ?? null, saved?.id_checked ? saved.full_name : null],
     );
     // A public name is shown to every match, so it counts as shared with them for good. Otherwise
     // someone could turn their name public for a moment to read a match's shared name, then hide
@@ -1094,8 +1104,8 @@ export async function buildApp(deps: AppDeps) {
   );
 
   /**
-   * The "Verified" badge. Starting needs a yes to what /v1/me says about it, and gives the page to
-   * open; the app asks for the state when it's back in front. Someone who already has one open goes on
+   * The "Verified" badge. Starting needs a yes to what /v1/me says about it and the full name on the
+   * card, and gives the page to open; the app asks for the state when it's back in front. Someone who already has one open goes on
    * with that. What comes back from the page itself is never believed: the server asks for the result.
    */
   app.get(
@@ -1108,12 +1118,12 @@ export async function buildApp(deps: AppDeps) {
     "/v1/me/id-check",
     { preHandler: authenticate, config: { rateLimit: { max: 10, timeWindow: "1 hour", keyGenerator: perAccount } } },
     async (req, reply) => {
-      z.object({ agreed: z.literal(true) }).parse(req.body);
+      const { fullName } = z.object({ agreed: z.literal(true), fullName: z.string().max(100).optional() }).parse(req.body);
       if (!idChecks.offer) return reply.code(404).send({ error: "not_offered" });
       if (!(await myProfile(req.uid))) return reply.code(409).send({ error: "profile_required" });
-      const started = await idChecks.start(req.uid, { at: req.user.iat ?? 0, works: () => tokenWorks(req.user) });
+      const started = await idChecks.start(req.uid, { at: req.user.iat ?? 0, works: () => tokenWorks(req.user) }, fullName);
       if (!("error" in started)) return started;
-      return reply.code({ unauthorized: 401, already_checked: 409, too_many_tries: 429, none_left: 503, try_later: 503 }[started.error]).send(started);
+      return reply.code({ full_name_invalid: 400, name_not_in_full_name: 400, unauthorized: 401, already_checked: 409, too_many_tries: 429, none_left: 503, try_later: 503 }[started.error]).send(started);
     },
   );
 

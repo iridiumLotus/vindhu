@@ -87,8 +87,8 @@ class ApiClient(
     @Serializable data class Break(val paused: Boolean)
     suspend fun setPaused(paused: Boolean) { raw("PUT", "/v1/me/break", json.encodeToString(Break.serializer(), Break(paused))) }
     suspend fun idCheck(): IdCheck = get("/v1/me/id-check")
-    @Serializable data class Agreed(val agreed: Boolean)
-    suspend fun startIdCheck(): IdCheck = send("POST", "/v1/me/id-check", Agreed(true))
+    @Serializable data class StartIdCheck(val agreed: Boolean, val fullName: String)
+    suspend fun startIdCheck(fullName: String): IdCheck = send("POST", "/v1/me/id-check", StartIdCheck(true, fullName))
     @Serializable data class Switch(val on: Boolean)
     suspend fun setCheckedOnly(on: Boolean) { raw("PUT", "/v1/me/checked-only", json.encodeToString(Switch.serializer(), Switch(on))) }
     suspend fun acceptTerms() { raw("POST", "/v1/me/terms") }

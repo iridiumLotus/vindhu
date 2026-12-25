@@ -108,7 +108,7 @@ export function privacyPage(contactEmail: string, siteUrl?: string, idChecksBy?:
 <tr><td>Chat metadata: that a chat exists between two matches, when encrypted messages are sent, and the size of encrypted photo files</td><td>Needed to deliver messages and photos. We can't see what they say or show.</td></tr>
 <tr><td>Reports you send, including any messages you choose to attach</td><td>To keep people safe. Messages are only included if you pick them. Photos are never attached: we only see that a photo was sent.</td></tr>
 <tr><td>Only if you turn on notifications: an address that lets Apple or Google reach the app on your phone</td><td>To tell you when there's a new interest, match or message. The notification only says there's something new, never who or what. Notifications are off until you turn them on, and we delete the address when you turn them off, sign out or delete your account. If your phone has no connection when you turn them off or sign out, we delete it the next time you open the app. In any case we delete it 30 days after you signed in.</td></tr>
-${by ? `<tr><td>Only if you ask for the "Verified" badge: that your ID was checked and when, and a scrambled code made from your ID number</td><td>To show the badge, and so that one ID can't be used for several accounts. We don't keep the number itself, or your ID or selfie. We also remember each try and how it ended for about 40 days, to limit how many checks one person can start. That includes a scrambled code made from your email address, so it still counts if you delete your account and sign up again.</td></tr>
+${by ? `<tr><td>Only if you ask for the "Verified" badge: your full name as you type it for the check, that your ID was checked and when, and a scrambled code made from your ID number</td><td>To show the badge, to make sure the name others see is part of your full name, and so that one ID can't be used for several accounts. The app shows your full name only to you. If the check doesn't end with the badge, we delete it. We don't keep the ID number itself, or your ID or selfie. We also remember each try and how it ended for about 40 days, to limit how many checks one person can start. That includes a scrambled code made from your email address, so it still counts if you delete your account and sign up again.</td></tr>
 ` : ""}<tr><td>Technical data: your IP address and the requests your app makes (in server logs), and the IP address, device type and app version of each phone signed in to chat</td><td>To keep the service working and secure and to stop abuse such as spam and repeated sign-in attempts. Server logs are rotated automatically and are not used for anything else.</td></tr>
 </table>
 
@@ -131,7 +131,7 @@ ${by ? `<tr><td>Only if you ask for the "Verified" badge: that your ID was check
 </ul>
 ${by ? `<p>One more is involved only if you ask for the "Verified" badge:</p>
 <ul>
-<li><strong>${by}</strong> checks your ID and a selfie for us. You send them to ${by}, not to our servers. We don't tell ${by} your name, your email address or anything else from your profile. The result shows us what's on your card. We compare the name, birth date and sex with your profile, make the scrambled code from the ID number, and store none of them. As soon as we have the result, we ask ${by} to delete everything about your check. Our questions to ${by} go through Cloudflare.</li>
+<li><strong>${by}</strong> checks your ID and a selfie for us. You send them to ${by}, not to our servers. We don't tell ${by} your name, your email address or anything else from your profile. The result shows us what's on your card. We compare it with the full name you typed and with the birth date and sex on your profile, make the scrambled code from the ID number, and store nothing else from the card. As soon as we have the result, we ask ${by} to delete everything about your check. Our questions to ${by} go through Cloudflare.</li>
 </ul>
 <p>The badge is optional. It doesn't show that someone is single or honest.</p>
 ` : ""}
@@ -251,7 +251,7 @@ export function deleteAccountPage(contactEmail: string, siteUrl?: string, idChec
 <li>Your email address and your profile</li>
 <li>Your interests, favourites and matches, and the blocks you made</li>
 <li>Your chat account and your chats, which are erased from the chat server, and the encrypted photo files you sent. Messages and photos were end-to-end encrypted and only ever readable on the phones in the chat.</li>
-${idChecksBy ? `<li>If you have the "Verified" badge: that you were checked, and the scrambled code made from your ID number (except as below)</li>
+${idChecksBy ? `<li>If you have the "Verified" badge: your full name, that you were checked, and the scrambled code made from your ID number (except as below)</li>
 ` : ""}</ul>
 <h2>What stays</h2>
 <ul>

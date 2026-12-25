@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -28,6 +30,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -36,6 +39,7 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -55,6 +59,7 @@ import org.vindhu.app.ui.components.Loading
 import org.vindhu.app.ui.glass.ActionButton
 import org.vindhu.app.ui.glass.GlassIconButton
 import org.vindhu.app.ui.glass.Panel
+import org.vindhu.app.ui.glass.TextInput
 import org.vindhu.app.ui.theme.LocalPalette
 
 /**
@@ -76,6 +81,7 @@ fun IdCheckScreen(offer: IdCheckOffer?, name: String, checked: Boolean, onChecke
     var retries by remember { mutableStateOf(0) }
     var starting by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var fullName by rememberSaveable { mutableStateOf("") }
     val open = check?.state == "open"
 
     // How the check went is said at the top, and the button that started it is at the bottom.
@@ -91,6 +97,7 @@ fun IdCheckScreen(offer: IdCheckOffer?, name: String, checked: Boolean, onChecke
                     if (now.state == "checked" && !checked) onChecked()
                     // Closed halfway, or it ran out. Without a word it would look as if nothing had happened.
                     check = if (now.state == "none" && (check?.state == "open" || check?.state == "unfinished")) IdCheck("unfinished") else now
+                    if (fullName.isBlank()) fullName = now.fullName.orEmpty()
                     loadError = null
                     if (now.state != "open") break
                 } catch (e: CancellationException) {
@@ -113,7 +120,7 @@ fun IdCheckScreen(offer: IdCheckOffer?, name: String, checked: Boolean, onChecke
         error = null
         scope.launch {
             try {
-                val now = repo.startIdCheck()
+                val now = repo.startIdCheck(fullName.trim())
                 if (now.state == "checked") onChecked()
                 check = now
                 now.url?.takeIf { it.startsWith("https://") }?.let(context::openOnTop)
@@ -127,7 +134,7 @@ fun IdCheckScreen(offer: IdCheckOffer?, name: String, checked: Boolean, onChecke
         }
     }
 
-    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()) {
         Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             GlassIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", onBack)
             Spacer(Modifier.width(12.dp))
@@ -156,25 +163,30 @@ fun IdCheckScreen(offer: IdCheckOffer?, name: String, checked: Boolean, onChecke
                     }
                 }
                 Points("The \"Verified\" badge", listOf(
-                    "It shows that your ID card belongs to you, and that the name, birth date and sex on it are the ones on your profile.",
+                    "It shows that your ID card belongs to you, and that the name, birth date and sex on your profile are on it.",
                     "It doesn't show that someone is single or honest. Nothing else on your profile is checked.",
                     "It's your choice. Without it, only people who chose to see verified people can't find you.",
-                    "Others only see the badge. If you hide your name, it stays hidden.",
+                    "Others only see the badge, not your full name. If you hide your name, it stays hidden.",
                 ))
                 Points("What happens with your ID", listOf(
                     offer.about,
-                    "We keep that you were checked and when, and a scrambled code made from your ID number, so one card can't be used for several accounts. If someone blocked or reported you, the code stays with that when you delete your account.",
-                    "Your name, birth date and sex can't be changed afterwards. If the card says you're under 18, your account is closed.",
+                    "We keep that you were checked and when, your full name as you type it below, and a scrambled code made from your ID number, so one card can't be used for several accounts. If someone blocked or reported you, the code stays with that when you delete your account.",
+                    "Your full name, birth date and sex can't be changed afterwards. The name others see can be any part of your full name. If the card says you're under 18, your account is closed.",
                 ))
                 TextButton({ uri.openUri("https://vindhu.date/privacy") }) { Text("Privacy policy") }
-                Text(
-                    "Your name on Vindhu is \"$name\". Every part of it has to be on your card. A first name alone is fine. A nickname, a number or an emoji isn't. You can change it first under Edit profile.",
-                    style = MaterialTheme.typography.bodyMedium, color = palette.text, modifier = Modifier.padding(horizontal = 6.dp),
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Your full name, as it is on your card", style = MaterialTheme.typography.titleMedium, color = palette.text, modifier = Modifier.padding(horizontal = 6.dp))
+                    TextInput(fullName, { fullName = englishLetters(it).take(100) }, "Full name",
+                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, autoCorrectEnabled = false), label = "Your full name, as it is on your card")
+                    Text(
+                        "Only you see it. Your name for others, \"$name\", has to be part of it. You can change that one under Edit profile.",
+                        style = MaterialTheme.typography.bodySmall, color = palette.textMuted, modifier = Modifier.padding(horizontal = 6.dp),
+                    )
+                }
                 error?.let { Text(it, color = palette.danger, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(horizontal = 6.dp).semantics { liveRegion = LiveRegionMode.Polite }) }
                 ActionButton(
                     when { starting -> "Opening…"; open -> "Continue the check"; else -> "I agree, start the check" },
-                    ::start, Modifier.fillMaxWidth(), prominent = true, enabled = !starting,
+                    ::start, Modifier.fillMaxWidth(), prominent = true, enabled = !starting && fullName.isNotBlank(),
                 )
                 Text(
                     "Opens a page of ${offer.by} here in the app. Have your card ready.",
@@ -205,24 +217,23 @@ private fun Points(title: String, points: List<String>) {
 internal fun idCheckNews(check: IdCheck?): Pair<String, String>? = when (check?.state) {
     "open" -> "Your check is open" to "Finish it on the page that opens, then close it. The result shows here and can take a few minutes."
     "failed" -> "The check didn't work" to "Try again in good light, with the whole card in the picture and nothing covering your face. It has to be your own card, and one card can only be used for one account."
-    "mismatch" -> "Your card and your profile don't match" to idCheckMismatch(check.wrong)
+    "mismatch" -> "Your card doesn't match" to idCheckMismatch(check.wrong)
     "unfinished" -> "The check wasn't finished" to "There's no result, and nothing on your profile has changed. You can start again."
     else -> null
 }
 
 /** Which details differ and what to do about each. A server that doesn't say which gets the general text. */
 private fun idCheckMismatch(wrong: List<String>): String {
-    val named = wrong.mapNotNull { mapOf("name" to "name", "birth_date" to "birth date", "sex" to "sex")[it] }
+    val named = wrong.mapNotNull { mapOf("name" to "full name", "birth_date" to "birth date", "sex" to "sex")[it] }
     val which = when (named.size) {
-        0 -> "The name, birth date or sex on your card isn't the one on your profile."
-        1 -> "The ${named[0]} on your card isn't the one on your profile."
-        else -> "The ${named.dropLast(1).joinToString()} and ${named.last()} on your card aren't the ones on your profile."
+        0 -> "The full name, birth date or sex on your card isn't the one you gave."
+        1 -> "The ${named[0]} on your card isn't the one you gave."
+        else -> "The ${named.dropLast(1).joinToString()} and ${named.last()} on your card aren't the ones you gave."
     }
-    val own = named.filter { it != "sex" }.ifEmpty { if (named.isEmpty()) listOf("name", "birth date") else emptyList() }
     return listOfNotNull(
         which,
-        if (own.isNotEmpty()) "Correct your ${own.joinToString(" and ")} under Edit profile and try again." else null,
-        if ("name" in own) "Every part of your name has to be on the card." else null,
+        if (named.isEmpty() || "full name" in named) "Write your full name below exactly as it is on the card." else null,
+        if (named.isEmpty() || "birth date" in named) "Correct your birth date under Edit profile." else null,
         if (named.isEmpty() || "sex" in named) "If the sex on your profile is wrong, write to feedback@vindhu.date." else null,
     ).joinToString(" ")
 }
@@ -233,5 +244,7 @@ internal fun Throwable.idCheckMessage(): String = when ((this as? ApiException)?
     "none_left" -> "All ID checks for this month are used up. Try again next month."
     "try_later" -> "ID checks aren't working right now. Try again later."
     "not_offered" -> "ID checks aren't offered right now."
+    "full_name_invalid" -> "Write your full name in English letters, as it is on your card. No numbers or emoji."
+    "name_not_in_full_name" -> "The name others see has to be part of your full name. Check your full name, or change the other one first under Edit profile."
     else -> userMessage("Couldn't start the check. Try again.")
 }

@@ -165,12 +165,11 @@ struct ProfileEditView: View {
                 }
 
                 field("Name", Dv.name) {
-                    // As with the birth date below: with the badge, it's one from their ID card.
-                    if existing?.idChecked == true {
-                        Text(name).padding(.horizontal, 6).padding(.top, 8)
-                        Text("It matches your ID card, so it can't be changed.").font(.caption2).foregroundStyle(Palette.muted)
-                    } else {
-                        TextField("Your first name", text: $name).textInputAutocapitalization(.words).fieldStyle().accessibilityLabel("Name")
+                    TextField("Your first name", text: $name).textInputAutocapitalization(.words).fieldStyle().accessibilityLabel("Name")
+                    // With the badge, the name others see can be any part of the one that was on their ID card.
+                    if let fullName = existing?.fullName {
+                        Text("The name others see. It can be any part of your full name, \(fullName). Only you see your full name, and it can't be changed because it matches your ID card.")
+                            .font(.caption2).foregroundStyle(Palette.muted)
                     }
                     Toggle(isOn: $nameHidden) {
                         VStack(alignment: .leading, spacing: 2) {
@@ -403,6 +402,8 @@ struct ProfileEditView: View {
             } else {
                 model.profileSaved(saved)
             }
+        } catch let e as APIError where e.code == "name_not_in_full_name" {
+            error = "Your name has to be part of your full name. Nothing was saved."
         } catch let e as APIError where e.status == 400 {
             error = "Check your details. You must be 18 or older."
         } catch {
@@ -582,7 +583,7 @@ private struct HuePicker: View {
     }
 }
 
-private extension String {
+extension String {
     var trimmed: String { trimmingCharacters(in: .whitespacesAndNewlines) }
 
     /// Without letters of other scripts (Thaana, Arabic…), as the server saves it; digits, punctuation and emoji stay.
@@ -591,7 +592,7 @@ private extension String {
     }
 }
 
-private extension View {
+extension View {
     /// Drops other letters as they're typed. `saved` text from before this rule loads untouched.
     func englishLetters(_ text: Binding<String>, saved: String?) -> some View {
         onChange(of: text.wrappedValue) { _, new in

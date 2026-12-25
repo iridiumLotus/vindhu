@@ -40,6 +40,18 @@ struct MeView: View {
                                   // Shows where it's going while the server is told.
                                   on: Binding(get: { paused != changingBreak }, set: { setPaused($0) }))
                 }
+                if let fullName = me.fullName {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Your full name").font(.subheadline.weight(.medium)).foregroundStyle(Palette.muted)
+                        Text(fullName)
+                        Text("Only you see this. Others see \"\(asOthersSee.displayName)\".").font(.caption).foregroundStyle(Palette.muted)
+                    }
+                    .padding(.horizontal, 22)
+                    .padding(.vertical, 16)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .surface(20)
+                    .accessibilityElement(children: .combine)
+                }
                 if me.idChecked == true {
                     let only = me.checkedOnly == true
                     SettingSwitch(title: "Verified people only",
@@ -274,7 +286,7 @@ struct SecurityView: View {
                     "That a chat exists and when messages are sent, but not what they say.",
                     "Messages you choose to include when you report someone.",
                     "If you turn on notifications: where Apple can reach the app on your phone. Apple passes on that there's something new, and isn't told who or what.",
-                ] + (idChecks ? ["If you get the \"Verified\" badge: that you were checked and when, and a scrambled code made from your ID number. It compares your card with your profile and forgets it, and never gets your selfie."] : []))
+                ] + (idChecks ? ["If you get the \"Verified\" badge: your full name, that you were checked and when, and a scrambled code made from your ID number. Other people never see your full name. The server compares your card with what you gave and forgets it, and never gets your selfie."] : []))
                 BackupSection()
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Check it yourself").font(.headline)

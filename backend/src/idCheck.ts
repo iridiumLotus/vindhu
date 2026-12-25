@@ -10,8 +10,9 @@ import { RELAY_MARK, type Relay } from "./relay.js";
 /**
  * The optional "Verified" badge: another company looks at someone's ID card and a selfie, and tells
  * us whether they belong together. People send both to that company, never to this server. What stays
- * here is that they were checked and when, and a keyed hash of the card's number, so that one card
- * can't be used for several accounts. The company is asked to delete everything right away.
+ * here is that they were checked and when, the full name they typed for it (which only they see), and
+ * a keyed hash of the card's number, so that one card can't be used for several accounts. The company
+ * is asked to delete everything right away.
  */
 
 /** What the card says. Only ever held in memory. */
@@ -67,7 +68,7 @@ export class DiditChecker implements IdChecker {
   constructor(private readonly settings: DiditSettings) {
     this.about =
       `Didit, a company that checks IDs, looks at your ${settings.cardName} and a selfie. You send them to Didit, not to us. ` +
-      "We get the result and compare the name, birth date and sex on the card with your profile. Then we ask Didit to delete everything.";
+      "We get the result and compare the card with the full name you type here, and with the birth date and sex on your profile. Then we ask Didit to delete everything.";
   }
 
   /** Errors only ever hold the status: an answer can have someone's card in it, and errors end up in the log. */
@@ -236,13 +237,13 @@ const BETWEEN = new Set(["AL", "EL", "BIN", "BINT", "BINTI", "IBN", "ABU", "UM",
 const JOINS = new Set([...BETWEEN, "ABD", "ABDUL", "ABDU", "NUR", "NOOR", "ALI", "AHMED", "MOHAMED", "MOHAMMED", "MUHAMMAD"]);
 
 /**
- * Whether each part of the name on a profile is on the card, each part of the card counting once. A
+ * Whether each part of a name is on the card (or in someone's full name), each part of the card counting once. A
  * part of the card's name is enough, an initial is fine next to it, and so is writing ABDUL RAHMAN as
  * one word or the other way round.
  */
-export function nameFits(profile: string, card: string): boolean {
-  if (!NAME.test(profile.normalize("NFC").replace(/[ \u00A0]+/g, " ").trim())) return false;
-  const words = wordsOf(profile);
+export function nameFits(name: string, card: string): boolean {
+  if (!NAME.test(name.normalize("NFC").replace(/[ \u00A0]+/g, " ").trim())) return false;
+  const words = wordsOf(name);
   if (!words.every(isPlain) || !words.some((w) => w.length > 1 && !BETWEEN.has(w))) return false;
   const left: (string | null)[] = cardWords(card);
   /** Takes words next to each other on the card that read `text` together. */
@@ -295,8 +296,8 @@ const OVER_AFTER = "2 hours";
 const KEEP_DAYS = 40;
 
 export type IdCheckState =
-  /** "failed": no clear yes. "mismatch": the card is fine, but the profile has another name, birth date or sex: `wrong` says which. */
-  { state: "none" | "failed" | "checked" } | { state: "mismatch"; wrong: Detail[] } | { state: "open"; url: string };
+  /** "failed": no clear yes. "mismatch": the card is fine, but they gave another name, birth date or sex: `wrong` says which. */
+  { state: "none" | "failed" | "checked" } | { state: "mismatch"; wrong: Detail[] } | { state: "open"; url: string; fullName: string | null };
 type Detail = "name" | "birth_date" | "sex";
 
 interface Row { token: string; session_id: string | null; url: string | null; result: string | null; wrong: string | null; over: boolean }
@@ -307,8 +308,13 @@ export interface SignIn { at: number; works: () => Promise<boolean> }
 export interface IdChecks {
   offer: { by: string; about: string } | null;
   status(uid: string): Promise<IdCheckState>;
-  /** Starts one, or goes on with the one that's open. */
-  start(uid: string, by: SignIn): Promise<IdCheckState | { error: "already_checked" | "too_many_tries" | "none_left" | "try_later" | "unauthorized" }>;
+  /**
+   * Starts one, or goes on with the one that's open. `fullName` is what the card should say; apps from
+   * before it was asked for don't send it, and the name others see stands in.
+   */
+  start(uid: string, by: SignIn, fullName?: string): Promise<IdCheckState | {
+    error: "already_checked" | "too_many_tries" | "none_left" | "try_later" | "unauthorized" | "full_name_invalid" | "name_not_in_full_name";
+  }>;
   /** Every minute: results of people who didn't come back to the app, and what still has to be deleted. */
   sweep(): Promise<void>;
 }
@@ -333,9 +339,12 @@ export function createIdChecks(deps: {
     `SELECT c.token, c.session_id, c.url, c.result, c.wrong, c.expires_at <= now() OR COALESCE(c.signed_in_at < u.tokens_valid_after, false) AS over
      FROM id_checks c JOIN users u ON u.id = c.user_id WHERE c.user_id = $1 ORDER BY c.started_at DESC LIMIT 1`, [uid]))[0];
 
-  /** Ends a check and queues its deletion in one step, so there's no result without one. */
+  /** Ends a check and queues its deletion in one step, so there's no result without one. The full name goes: it was only for this. */
   const end = (token: string, result: string) => db.query(
-    `UPDATE id_checks SET result = $2, session_id = NULL, url = NULL, delete_at = now() WHERE token = $1 AND result IS NULL`, [token, result]);
+    `WITH ended AS (
+       UPDATE id_checks SET result = $2, session_id = NULL, url = NULL, delete_at = now() WHERE token = $1 AND result IS NULL RETURNING user_id
+     )
+     UPDATE profiles SET full_name = NULL WHERE user_id IN (SELECT user_id FROM ended) AND id_checked_at IS NULL`, [token, result]);
 
   /** The rest is for whoever holds the person's turn. */
   async function settle(uid: string, row: Row): Promise<void> {
@@ -353,9 +362,10 @@ export function createIdChecks(deps: {
 
   /** Compared here rather than by the company, which this way isn't told anything about the profile. */
   async function match(uid: string, token: string, card: IdCard) {
-    const [me] = await db.query<{ name: string; born: string; gender: string }>(
-      "SELECT display_name AS name, birth_date::text AS born, gender FROM profiles WHERE user_id = $1", [uid]);
-    const name = me && nameFits(me.name, card.name) ? me.name : null;
+    const [me] = await db.query<{ name: string; full_name: string; born: string; gender: string }>(
+      "SELECT display_name AS name, COALESCE(full_name, display_name) AS full_name, birth_date::text AS born, gender FROM profiles WHERE user_id = $1", [uid]);
+    // The full name has to be on the card, and the name others see in the full name: it may have been changed since the start.
+    const name = me && nameFits(me.full_name, card.name) && nameFits(me.name, me.full_name) ? me.name : null;
     const hash = cardHash(card.number);
     // Told to the person, whose card it is: they passed the selfie. Only which ones, never what the card says.
     const wrong: Detail[] = [];
@@ -367,19 +377,22 @@ export function createIdChecks(deps: {
     try {
       await db.query(
         `WITH fits AS (
-           SELECT 1 FROM profiles WHERE user_id = $1 AND birth_date = $3 AND gender = $4 AND display_name = $6
+           SELECT 1 FROM profiles WHERE user_id = $1 AND birth_date = $3 AND gender = $4 AND display_name = $6 AND COALESCE(full_name, display_name) = $8
          ), same AS (
-           UPDATE profiles SET id_checked_at = now() WHERE user_id = $1 AND birth_date = $3 AND gender = $4 AND display_name = $6
+           UPDATE profiles SET id_checked_at = now(), full_name = $8
+           WHERE user_id = $1 AND birth_date = $3 AND gender = $4 AND display_name = $6 AND COALESCE(full_name, display_name) = $8
              AND EXISTS (SELECT 1 FROM users WHERE id = $1 AND (card_hash IS NULL OR card_hash = $5))
              AND EXISTS (SELECT 1 FROM id_checks WHERE token = $2 AND result IS NULL)
            RETURNING 1
          ), held AS (
            UPDATE users SET card_hash = $5 WHERE id = $1 AND EXISTS (SELECT 1 FROM same)
+         ), cleared AS (
+           UPDATE profiles SET full_name = NULL WHERE user_id = $1 AND id_checked_at IS NULL AND NOT EXISTS (SELECT 1 FROM same)
          )
          UPDATE id_checks SET result = CASE WHEN EXISTS (SELECT 1 FROM same) THEN 'checked' WHEN EXISTS (SELECT 1 FROM fits) THEN 'failed' ELSE 'mismatch' END,
            wrong = CASE WHEN NOT EXISTS (SELECT 1 FROM fits) THEN $7 END, session_id = NULL, url = NULL, delete_at = now()
          WHERE token = $2 AND result IS NULL`,
-        [uid, token, card.birthDate, card.gender, hash, name, wrong.join(",") || null],
+        [uid, token, card.birthDate, card.gender, hash, name, wrong.join(",") || null, me?.full_name ?? null],
       );
     } catch (e) {
       // Another account has this card. That's only noticed when everything on it fits the profile, and
@@ -399,6 +412,8 @@ export function createIdChecks(deps: {
          UPDATE id_checks SET result = 'failed', session_id = NULL, url = NULL, delete_at = now() WHERE token = $2 AND result IS NULL RETURNING 1
        ), banned AS (
          UPDATE users SET banned = true, banned_at = now() WHERE id = $1 AND EXISTS (SELECT 1 FROM ended)
+       ), cleared AS (
+         UPDATE profiles SET full_name = NULL WHERE user_id = $1 AND id_checked_at IS NULL AND EXISTS (SELECT 1 FROM ended)
        )
        INSERT INTO reports (reported, reason, details, from_id_check) SELECT $1, 'underage', $3, true FROM ended`,
       [uid, token, "The ID card says they are under 18. The account was banned. Unban it if this is wrong."],
@@ -435,10 +450,10 @@ export function createIdChecks(deps: {
   }
 
   async function state(uid: string): Promise<IdCheckState> {
-    const [p] = await db.query("SELECT 1 FROM profiles WHERE user_id = $1 AND id_checked_at IS NOT NULL", [uid]);
-    if (p) return { state: "checked" };
+    const [p] = await db.query<{ checked: boolean; full_name: string | null }>("SELECT id_checked_at IS NOT NULL AS checked, full_name FROM profiles WHERE user_id = $1", [uid]);
+    if (p?.checked) return { state: "checked" };
     const row = await latest(uid);
-    if (row?.url && row.result === null && !row.over) return { state: "open", url: row.url };
+    if (row?.url && row.result === null && !row.over) return { state: "open", url: row.url, fullName: p?.full_name ?? null };
     if (row?.result === "mismatch") return { state: "mismatch", wrong: (row.wrong?.split(",") ?? []) as Detail[] };
     return { state: row?.result === "failed" ? "failed" : "none" };
   }
@@ -457,13 +472,22 @@ export function createIdChecks(deps: {
       return state(uid);
     }),
 
-    start: (uid, by) => inTurn(uid, async () => {
+    start: (uid, by, typed) => inTurn(uid, async () => {
       if (!checker) return { error: "try_later" as const };
       if (!(await by.works())) return { error: "unauthorized" as const };
       await lookAgain(uid);
       const now = await state(uid);
-      if (now.state === "open") return now;
       if (now.state === "checked") return { error: "already_checked" as const };
+      // Said before a check is spent on it.
+      const [me] = await db.query<{ name: string }>("SELECT display_name AS name FROM profiles WHERE user_id = $1", [uid]);
+      const fullName = (typed ?? me?.name ?? "").normalize("NFC").replace(/\s+/g, " ").trim();
+      if (!nameFits(fullName, fullName)) return { error: "full_name_invalid" as const };
+      if (!me || !nameFits(me.name, fullName)) return { error: "name_not_in_full_name" as const };
+      const remember = () => db.query("UPDATE profiles SET full_name = $2 WHERE user_id = $1 AND id_checked_at IS NULL", [uid, fullName]);
+      if (now.state === "open") {
+        await remember();
+        return { ...now, fullName };
+      }
       const token = randomBytes(16).toString("hex");
       const inbox = await deps.inbox(uid);
       // Counted and written down one at a time, or many at once would all still fit under the limit.
@@ -492,8 +516,9 @@ export function createIdChecks(deps: {
       if (no) return { error: no };
       try {
         const { sessionId, url } = await checker.start(token, returnTo);
+        await remember();
         await db.query("UPDATE id_checks SET session_id = $2, url = $3 WHERE token = $1", [token, sessionId, url]);
-        return { state: "open" as const, url };
+        return { state: "open" as const, url, fullName };
       } catch (e) {
         warn(e, "starting an ID check failed");
         await end(token, "not_started");

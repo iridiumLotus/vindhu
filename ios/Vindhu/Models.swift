@@ -32,6 +32,8 @@ struct Profile: Codable, Identifiable, Hashable {
     var idChecked: Bool?
     /// Only on my own profile: I only see, and am only seen by, people with the badge.
     var checkedOnly: Bool?
+    /// Only on my own profile, with the badge: the full name I gave for it. Others never get it.
+    var fullName: String?
 
     /// Shown instead of "I'm interested" to someone already asked or matched.
     var contactLine: String? {
@@ -111,10 +113,12 @@ struct IdCheckOffer: Codable {
     var about: String
 }
 
-/// "none", "failed", "mismatch" (with the profile), "checked", or "open" with the `url` of its page.
+/// "none", "failed", "mismatch" (with what they gave), "checked", or "open" with the `url` of its page.
 struct IdCheck: Codable {
     var state: String
     var url: String?
+    /// With "open": the full name given for it.
+    var fullName: String?
     /// With "mismatch": which of name, birth_date and sex.
     var wrong: [String]?
 }

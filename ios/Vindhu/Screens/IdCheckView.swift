@@ -16,6 +16,7 @@ struct IdCheckView: View {
     @State private var starting = false
     @State private var going: Task<Void, Never>?
     @State private var error: String?
+    @State private var fullName = ""
     /// The company's page, while it's on top of this one.
     @State private var page: CheckPage?
 
@@ -61,6 +62,7 @@ struct IdCheckView: View {
             .padding(.bottom, 24)
             .id("top")
         }
+        .scrollDismissesKeyboard(.interactively)
     }
 
     @ViewBuilder
@@ -76,29 +78,37 @@ struct IdCheckView: View {
             .accessibilityElement(children: .combine)
         }
         points("The \"Verified\" badge", [
-            "It shows that your ID card belongs to you, and that the name, birth date and sex on it are the ones on your profile.",
+            "It shows that your ID card belongs to you, and that the name, birth date and sex on your profile are on it.",
             "It doesn't show that someone is single or honest. Nothing else on your profile is checked.",
             "It's your choice. Without it, only people who chose to see verified people can't find you.",
-            "Others only see the badge. If you hide your name, it stays hidden.",
+            "Others only see the badge, not your full name. If you hide your name, it stays hidden.",
         ])
         points("What happens with your ID", [
             offer.about,
-            "We keep that you were checked and when, and a scrambled code made from your ID number, so one card can't be used for several accounts. If someone blocked or reported you, the code stays with that when you delete your account.",
-            "Your name, birth date and sex can't be changed afterwards. If the card says you're under 18, your account is closed.",
+            "We keep that you were checked and when, your full name as you type it below, and a scrambled code made from your ID number, so one card can't be used for several accounts. If someone blocked or reported you, the code stays with that when you delete your account.",
+            "Your full name, birth date and sex can't be changed afterwards. The name others see can be any part of your full name. If the card says you're under 18, your account is closed.",
         ])
         Link("Privacy policy", destination: URL(string: "https://vindhu.date/privacy")!)
             .font(.subheadline)
             .padding(.horizontal, 6)
-        Text("Your name on Vindhu is \"\(me.displayName)\". Every part of it has to be on your card. A first name alone is fine. A nickname, a number or an emoji isn't. You can change it first under Edit profile.")
-            .font(.subheadline)
-            .padding(.horizontal, 6)
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Your full name, as it is on your card").font(.headline).padding(.horizontal, 6)
+            TextField("Full name", text: $fullName)
+                .textInputAutocapitalization(.words)
+                .autocorrectionDisabled()
+                .englishLetters($fullName, saved: nil)
+                .fieldStyle()
+                .accessibilityLabel("Your full name, as it is on your card")
+            Text("Only you see it. Your name for others, \"\(me.displayName)\", has to be part of it. You can change that one under Edit profile.")
+                .font(.footnote).foregroundStyle(Palette.muted).padding(.horizontal, 6)
+        }
         if let error { Text(error).font(.subheadline).foregroundStyle(.red).padding(.horizontal, 6) }
         Button { going = Task { await start() } } label: {
             Text(starting ? "Opening…" : open ? "Continue the check" : "I agree, start the check")
                 .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 8)
         }
         .buttonStyle(.primary)
-        .disabled(starting)
+        .disabled(starting || fullName.trimmed.isEmpty)
         Text("Opens a page of \(offer.by) here in the app. Have your card ready.")
             .font(.footnote)
             .foregroundStyle(Palette.muted)
@@ -128,6 +138,7 @@ struct IdCheckView: View {
                 // Closed halfway, or it ran out. Without a word it would look as if nothing had happened.
                 let before = check?.state
                 check = now.state == "none" && (before == "open" || before == "unfinished") ? IdCheck(state: "unfinished") : now
+                if fullName.trimmed.isEmpty { fullName = now.fullName ?? "" }
                 loadError = nil
                 // Done: the page has nothing more to say, and the result is under it.
                 if now.state != "open" { page = nil; return }
@@ -155,7 +166,7 @@ struct IdCheckView: View {
         error = nil
         defer { starting = false }
         do {
-            let now = try await model.repository.startIdCheck()
+            let now = try await model.repository.startIdCheck(fullName: fullName.trimmed)
             try Task.checkCancellation()
             if now.state == "checked" { try await reload() }
             check = now
@@ -205,7 +216,7 @@ private func idCheckNews(_ check: IdCheck) -> (title: String, text: String)? {
     case "failed":
         ("The check didn't work", "Try again in good light, with the whole card in the picture and nothing covering your face. It has to be your own card, and one card can only be used for one account.")
     case "mismatch":
-        ("Your card and your profile don't match", idCheckMismatch(check.wrong ?? []))
+        ("Your card doesn't match", idCheckMismatch(check.wrong ?? []))
     case "unfinished":
         ("The check wasn't finished", "There's no result, and nothing on your profile has changed. You can start again.")
     default: nil
@@ -214,16 +225,15 @@ private func idCheckNews(_ check: IdCheck) -> (title: String, text: String)? {
 
 /// Which details differ and what to do about each. A server that doesn't say which gets the general text.
 private func idCheckMismatch(_ wrong: [String]) -> String {
-    let named = wrong.compactMap { ["name": "name", "birth_date": "birth date", "sex": "sex"][$0] }
+    let named = wrong.compactMap { ["name": "full name", "birth_date": "birth date", "sex": "sex"][$0] }
     let which = switch named.count {
-    case 0: "The name, birth date or sex on your card isn't the one on your profile."
-    case 1: "The \(named[0]) on your card isn't the one on your profile."
-    default: "The \(named.dropLast().joined(separator: ", ")) and \(named[named.count - 1]) on your card aren't the ones on your profile."
+    case 0: "The full name, birth date or sex on your card isn't the one you gave."
+    case 1: "The \(named[0]) on your card isn't the one you gave."
+    default: "The \(named.dropLast().joined(separator: ", ")) and \(named[named.count - 1]) on your card aren't the ones you gave."
     }
-    let own = named.isEmpty ? ["name", "birth date"] : named.filter { $0 != "sex" }
     var text = [which]
-    if !own.isEmpty { text.append("Correct your \(own.joined(separator: " and ")) under Edit profile and try again.") }
-    if own.contains("name") { text.append("Every part of your name has to be on the card.") }
+    if named.isEmpty || named.contains("full name") { text.append("Write your full name below exactly as it is on the card.") }
+    if named.isEmpty || named.contains("birth date") { text.append("Correct your birth date under Edit profile.") }
     if named.isEmpty || named.contains("sex") { text.append("If the sex on your profile is wrong, write to feedback@vindhu.date.") }
     return text.joined(separator: " ")
 }
@@ -235,6 +245,8 @@ private func idCheckMessage(_ error: Error) -> String {
     case "none_left": "All ID checks for this month are used up. Try again next month."
     case "try_later": "ID checks aren't working right now. Try again later."
     case "not_offered": "ID checks aren't offered right now."
+    case "full_name_invalid": "Write your full name in English letters, as it is on your card. No numbers or emoji."
+    case "name_not_in_full_name": "The name others see has to be part of your full name. Check your full name, or change the other one first under Edit profile."
     default: friendlyMessage(error, fallback: "Couldn't start the check. Try again.")
     }
 }

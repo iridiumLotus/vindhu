@@ -285,6 +285,10 @@ CREATE TABLE IF NOT EXISTS ended_matches (
 -- one account. The number itself, and anything else on the card, is never written down. An account
 -- can have the hash without the badge: when it's recognised by its address as the one that had it.
 ALTER TABLE profiles ADD COLUMN IF NOT EXISTS id_checked_at timestamptz;
+-- The full name as they typed it for the check, never as it was read from the card. Only its owner is
+-- shown it; display_name has to be part of it. Without the badge it's only here while a check is open.
+ALTER TABLE profiles ADD COLUMN IF NOT EXISTS full_name text;
+UPDATE profiles SET full_name = display_name WHERE id_checked_at IS NOT NULL AND full_name IS NULL;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS card_hash text;
 CREATE UNIQUE INDEX IF NOT EXISTS users_card_hash ON users (card_hash) WHERE card_hash IS NOT NULL;
 -- "Verified people only": sees and can be reached by nobody without the badge. Needs the badge.

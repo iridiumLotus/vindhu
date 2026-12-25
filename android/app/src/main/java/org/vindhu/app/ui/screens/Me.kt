@@ -108,6 +108,15 @@ fun MeScreen(
                 modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp),
             )
         }
+        me.fullName?.let { fullName ->
+            Panel(Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp).fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+                Column(Modifier.padding(horizontal = 22.dp, vertical = 16.dp)) {
+                    Text("Your full name", style = MaterialTheme.typography.labelLarge, color = palette.textMuted)
+                    Text(fullName, style = MaterialTheme.typography.bodyLarge, color = palette.text, modifier = Modifier.padding(top = 4.dp))
+                    Text("Only you see this. Others see \"${shown.displayName}\".", style = MaterialTheme.typography.labelMedium, color = palette.textMuted, modifier = Modifier.padding(top = 4.dp))
+                }
+            }
+        }
         if (me.idChecked) {
             val only = me.checkedOnly == true
             SwitchPanel(

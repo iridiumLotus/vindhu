@@ -12,7 +12,7 @@ protocol VindhuRepository: AnyObject {
     /// How my ID check stands.
     func idCheck() async throws -> IdCheck
     /// Agrees to the ID check and starts one, or goes on with the one that's open.
-    func startIdCheck() async throws -> IdCheck
+    func startIdCheck(fullName: String) async throws -> IdCheck
     /// See, and be seen by, verified people only.
     func setCheckedOnly(_ on: Bool) async throws
     /// `cursor` is the previous page's `nextCursor`; nil starts from the top.
@@ -52,7 +52,7 @@ final class RemoteRepository: VindhuRepository {
     func saveProfile(_ input: ProfileInput) async throws -> Profile { try await api.saveProfile(input) }
     func setPaused(_ paused: Bool) async throws { try await api.setPaused(paused) }
     func idCheck() async throws -> IdCheck { try await api.idCheck() }
-    func startIdCheck() async throws -> IdCheck { try await api.startIdCheck() }
+    func startIdCheck(fullName: String) async throws -> IdCheck { try await api.startIdCheck(fullName: fullName) }
     func setCheckedOnly(_ on: Bool) async throws { try await api.setCheckedOnly(on) }
     func discover(_ filter: DiscoverFilter, cursor: String?) async throws -> DiscoverPage { try await api.discover(filter, cursor: cursor) }
     func sendInterest(_ id: String) async throws -> InterestResult { try await api.sendInterest(id) }
@@ -113,6 +113,7 @@ final class DemoRepository: VindhuRepository {
         p.paused = myProfile?.paused ?? false
         p.idChecked = myProfile?.idChecked
         p.checkedOnly = myProfile?.checkedOnly
+        p.fullName = myProfile?.fullName
         myProfile = p
         return p
     }
@@ -128,8 +129,9 @@ final class DemoRepository: VindhuRepository {
     }
 
     /// Passes at once: there's no page to open in the demo.
-    func startIdCheck() async throws -> IdCheck {
+    func startIdCheck(fullName: String) async throws -> IdCheck {
         await pause()
+        myProfile?.fullName = fullName
         myProfile?.idChecked = true
         myProfile?.checkedOnly = false
         return IdCheck(state: "checked")
@@ -226,7 +228,7 @@ enum DemoData {
     }
 
     static let idCheck = IdCheckOffer(by: "Didit", about: "Didit, a company that checks IDs, looks at your national ID card and a selfie. You send them to Didit, not to us. "
-        + "We get the result and compare the name, birth date and sex on the card with your profile. Then we ask Didit to delete everything.")
+        + "We get the result and compare the card with the full name you type here, and with the birth date and sex on your profile. Then we ask Didit to delete everything.")
 
     static let me = Profile(
         id: "demo-me", displayName: "Ahmed", gender: "male", age: 30, atoll: "Kaafu", island: "Malé",

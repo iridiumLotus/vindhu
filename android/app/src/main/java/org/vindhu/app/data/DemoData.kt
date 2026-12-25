@@ -10,7 +10,7 @@ import java.time.ZoneId
  */
 object DemoData {
     val idCheck = IdCheckOffer("Didit", "Didit, a company that checks IDs, looks at your national ID card and a selfie. You send them to Didit, not to us. " +
-        "We get the result and compare the name, birth date and sex on the card with your profile. Then we ask Didit to delete everything.")
+        "We get the result and compare the card with the full name you type here, and with the birth date and sex on your profile. Then we ask Didit to delete everything.")
 
     fun ageFrom(birthDate: String): Int =
         runCatching { Period.between(LocalDate.parse(birthDate), LocalDate.now()).years }.getOrDefault(0)

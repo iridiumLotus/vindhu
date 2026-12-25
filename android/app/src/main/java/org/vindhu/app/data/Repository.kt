@@ -13,7 +13,7 @@ interface VindhuRepository {
     /** How my ID check stands. */
     suspend fun idCheck(): IdCheck
     /** Agrees to the ID check and starts one, or goes on with the one that's open. */
-    suspend fun startIdCheck(): IdCheck
+    suspend fun startIdCheck(fullName: String): IdCheck
     /** See, and be seen by, verified people only. */
     suspend fun setCheckedOnly(on: Boolean)
     /** One page of people; pass the page's [DiscoverPage.nextCursor] back for the next one. */
@@ -48,7 +48,7 @@ class RemoteRepository(private val api: ApiClient) : VindhuRepository {
     override suspend fun saveProfile(input: ProfileInput) = api.saveProfile(input)
     override suspend fun setPaused(paused: Boolean) = api.setPaused(paused)
     override suspend fun idCheck() = api.idCheck()
-    override suspend fun startIdCheck() = api.startIdCheck()
+    override suspend fun startIdCheck(fullName: String) = api.startIdCheck(fullName)
     override suspend fun setCheckedOnly(on: Boolean) = api.setCheckedOnly(on)
     override suspend fun discover(filter: DiscoverFilter, cursor: String?) = api.discover(filter, cursor)
     override suspend fun sendInterest(userId: String) = api.sendInterest(userId)
@@ -101,7 +101,7 @@ class DemoRepository : VindhuRepository {
             maritalStatus = input.maritalStatus, about = input.about, birthDate = input.birthDate,
             lookingFor = input.lookingFor, nameHidden = input.nameHidden, art = input.art, artHue = input.artHue,
             details = input.details ?: myProfile?.details.orEmpty(), interests = input.interests ?: myProfile?.interests.orEmpty(),
-            paused = myProfile?.paused ?: false, idChecked = myProfile?.idChecked ?: false, checkedOnly = myProfile?.checkedOnly,
+            paused = myProfile?.paused ?: false, idChecked = myProfile?.idChecked ?: false, checkedOnly = myProfile?.checkedOnly, fullName = myProfile?.fullName,
         )
         myProfile = p
         return p
@@ -115,9 +115,9 @@ class DemoRepository : VindhuRepository {
     override suspend fun idCheck(): IdCheck { pause(); return IdCheck(if (myProfile?.idChecked == true) "checked" else "none") }
 
     /** Passes at once: there's no page to open in the demo. */
-    override suspend fun startIdCheck(): IdCheck {
+    override suspend fun startIdCheck(fullName: String): IdCheck {
         pause()
-        myProfile = myProfile?.copy(idChecked = true, checkedOnly = false)
+        myProfile = myProfile?.copy(idChecked = true, checkedOnly = false, fullName = fullName)
         return IdCheck("checked")
     }
 
