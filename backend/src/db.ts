@@ -281,12 +281,12 @@ CREATE TABLE IF NOT EXISTS ended_matches (
   CHECK (user_a < user_b)
 );
 
--- The "ID checked" badge (see idCheck.ts): when, and a keyed hash of the card's number, so one card is
+-- The "Verified" badge (see idCheck.ts): when, and a keyed hash of the card's number, so one card is
 -- one account. The number itself, and anything else on the card, is never written down.
 ALTER TABLE profiles ADD COLUMN IF NOT EXISTS id_checked_at timestamptz;
 ALTER TABLE profiles ADD COLUMN IF NOT EXISTS id_hash text;
 CREATE UNIQUE INDEX IF NOT EXISTS profiles_id_hash ON profiles (id_hash) WHERE id_hash IS NOT NULL;
--- "ID-checked people only": sees and can be reached by nobody without the badge. Needs the badge.
+-- "Verified people only": sees and can be reached by nobody without the badge. Needs the badge.
 ALTER TABLE profiles ADD COLUMN IF NOT EXISTS checked_only boolean NOT NULL DEFAULT false;
 ALTER TABLE profiles DROP CONSTRAINT IF EXISTS profiles_checked_only_check;
 ALTER TABLE profiles ADD CONSTRAINT profiles_checked_only_check CHECK (NOT checked_only OR id_checked_at IS NOT NULL);

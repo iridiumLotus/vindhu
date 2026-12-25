@@ -13,7 +13,7 @@ protocol VindhuRepository: AnyObject {
     func idCheck() async throws -> IdCheck
     /// Agrees to the ID check and starts one, or goes on with the one that's open.
     func startIdCheck() async throws -> IdCheck
-    /// See, and be seen by, ID-checked people only.
+    /// See, and be seen by, verified people only.
     func setCheckedOnly(_ on: Bool) async throws
     /// `cursor` is the previous page's `nextCursor`; nil starts from the top.
     func discover(_ filter: DiscoverFilter, cursor: String?) async throws -> DiscoverPage

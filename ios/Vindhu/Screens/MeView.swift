@@ -11,7 +11,7 @@ struct MeView: View {
     @State private var changingBreak = false
     @State private var breakError: String?
     @State private var checkingId = false
-    /// While the server is told about seeing only ID-checked people.
+    /// While the server is told about seeing only verified people.
     @State private var changingCheckedOnly = false
     /// Applied app-wide in VindhuApp.
     @AppStorage(ThemeMode.storageKey) private var themeMode = ThemeMode.system.rawValue
@@ -42,10 +42,10 @@ struct MeView: View {
                 }
                 if me.idChecked == true {
                     let only = me.checkedOnly == true
-                    SettingSwitch(title: "ID-checked people only",
+                    SettingSwitch(title: "Verified people only",
                                   about: only
                                       ? "You and people without the badge can't find each other. Your matches, and interests still waiting for an answer, stay."
-                                      : "Only see people with the \"ID checked\" badge, and only be seen by them.",
+                                      : "Only see people with the \"Verified\" badge, and only be seen by them.",
                                   busy: changingCheckedOnly,
                                   on: Binding(get: { only != changingCheckedOnly }, set: { setCheckedOnly($0) }))
                 }
@@ -58,7 +58,7 @@ struct MeView: View {
                     row("Edit profile", "pencil") { editing = true }
                     Divider().padding(.leading, 56)
                     if model.idCheck != nil, me.idChecked != true {
-                        row("Get the \"ID checked\" badge", "person.text.rectangle") { checkingId = true }
+                        row("Get the \"Verified\" badge", "checkmark.seal") { checkingId = true }
                         Divider().padding(.leading, 56)
                     }
                     NavigationLink { SecurityView(idChecks: model.idCheck != nil || me.idChecked == true) } label: { rowLabel("Privacy & security", "lock.shield") }
@@ -274,7 +274,7 @@ struct SecurityView: View {
                     "That a chat exists and when messages are sent, but not what they say.",
                     "Messages you choose to include when you report someone.",
                     "If you turn on notifications: where Apple can reach the app on your phone. Apple passes on that there's something new, and isn't told who or what.",
-                ] + (idChecks ? ["If you get the \"ID checked\" badge: that you were checked and when, and a scrambled code made from your ID number. Never your ID or your selfie."] : []))
+                ] + (idChecks ? ["If you get the \"Verified\" badge: that you were checked and when, and a scrambled code made from your ID number. Never your ID or your selfie."] : []))
                 BackupSection()
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Check it yourself").font(.headline)

@@ -23,7 +23,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.size
-import androidx.compose.material.icons.outlined.Badge
+import androidx.compose.material.icons.outlined.Verified
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Person
@@ -285,7 +285,7 @@ fun DiscoverScreen(
             ScreenHeader("Discover", if (onBreak) "You're taking a break: nobody new sees you" else howTo ?: count?.let {
                 if (it > 1 && memory.page >= it - 1) "That's everyone for now"
                 else if (it == 1) (if (filtering) "1 person matches your filters" else "1 person to meet") else if (filtering) "$it people match your filters" else "$it people to meet"
-            } ?: "Showing ID-checked people only".takeIf { checkedOnly }) {
+            } ?: "Showing verified people only".takeIf { checkedOnly }) {
                 Box {
                     GlassIconButton(Icons.Rounded.Tune, if (filtering) "Filters, on" else "Filters", { showFilter = true })
                     if (filtering) Box(Modifier.align(Alignment.TopEnd).size(12.dp).background(LocalPalette.current.accent, CircleShape))
@@ -651,7 +651,7 @@ private val CardFade = 88.dp
 @Composable
 internal fun FactFlow(profile: Profile, wrap: Boolean = false) {
     FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (profile.idChecked) FactChip(Icons.Outlined.Badge, "ID checked", strong = true)
+        if (profile.idChecked) FactChip(Icons.Outlined.Verified, "Verified", strong = true)
         if (profile.nameHidden) FactChip(Icons.Outlined.VisibilityOff, "Name hidden")
         profile.place().takeIf { it.isNotEmpty() }?.let { FactChip(Icons.Outlined.LocationOn, it) }
         profile.heightCm?.let { FactChip(Icons.Outlined.Straighten, "$it cm") }

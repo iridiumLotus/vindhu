@@ -8,7 +8,7 @@ import type { MatrixAdmin } from "./matrix.js";
 import { RELAY_MARK, type Relay } from "./relay.js";
 
 /**
- * The optional "ID checked" badge: another company looks at someone's ID card and a selfie, and tells
+ * The optional "Verified" badge: another company looks at someone's ID card and a selfie, and tells
  * us whether they belong together. People send both to that company, never to this server. What stays
  * here is that they were checked and when, and a keyed hash of the card's number, so that one card
  * can't be used for several accounts. The company is asked to delete everything right away.

@@ -14,7 +14,7 @@ interface VindhuRepository {
     suspend fun idCheck(): IdCheck
     /** Agrees to the ID check and starts one, or goes on with the one that's open. */
     suspend fun startIdCheck(): IdCheck
-    /** See, and be seen by, ID-checked people only. */
+    /** See, and be seen by, verified people only. */
     suspend fun setCheckedOnly(on: Boolean)
     /** One page of people; pass the page's [DiscoverPage.nextCursor] back for the next one. */
     suspend fun discover(filter: DiscoverFilter, cursor: String? = null): DiscoverPage

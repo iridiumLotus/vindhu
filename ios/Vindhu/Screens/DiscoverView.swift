@@ -172,7 +172,7 @@ struct DiscoverView: View {
         if onBreak { return "You're taking a break: nobody new sees you" }
         if !swiped, !loading, profiles.count > 1 { return "Swipe up to see the next person" }
         // Only a real total: with more to load, the number here would just be the first page.
-        if loading || profiles.isEmpty || nextCursor != nil || loadedKey == nil { return checkedOnly ? "Showing ID-checked people only" : "" }
+        if loading || profiles.isEmpty || nextCursor != nil || loadedKey == nil { return checkedOnly ? "Showing verified people only" : "" }
         if atEnd, profiles.count > 1 { return "That's everyone for now" }
         guard filtering else { return profiles.count == 1 ? "1 person to meet" : "\(profiles.count) people to meet" }
         return profiles.count == 1 ? "1 person matches your filters" : "\(profiles.count) people match your filters"
@@ -449,7 +449,7 @@ struct ProfileCard: View {
                     .foregroundStyle(Palette.muted)
             }
             if facts { ChipFlow(spacing: 8) {
-                if profile.idChecked == true { FactChip(icon: "person.text.rectangle", text: "ID checked", strong: true) }
+                if profile.idChecked == true { FactChip(icon: "checkmark.seal", text: "Verified", strong: true) }
                 if profile.nameHidden { FactChip(icon: "eye.slash", text: "Name hidden") }
                 if !profile.place.isEmpty { FactChip(icon: "mappin", text: profile.place) }
                 if let cm = profile.heightCm { FactChip(icon: "ruler", text: "\(cm) cm") }

@@ -171,7 +171,7 @@ struct ChatView: View {
     private var safetyNote: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("Stay safe").font(.footnote.weight(.semibold))
-            Text((current.profile.idChecked == true ? "Their ID was checked. That doesn't show they're single or honest. " : "Vindhu hasn't checked who this person is. ")
+            Text((current.profile.idChecked == true ? "Their age and sex were checked with their ID card. Their name and the rest weren't, so this doesn't show they're single or honest. " : "Vindhu hasn't checked who this person is. ")
                 + "Never send money to a match. Be careful if someone soon asks you to chat on another app. Meet in a public place or with family.")
                 .font(.footnote)
                 .foregroundStyle(Palette.muted)

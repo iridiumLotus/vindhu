@@ -31,7 +31,7 @@ data class Profile(
     val contact: String? = null,
     /** Only on my own profile: I'm taking a break. Null from a server that doesn't know breaks. */
     val paused: Boolean? = null,
-    /** Has the "ID checked" badge. */
+    /** Has the "Verified" badge. */
     val idChecked: Boolean = false,
     /** Only on my own profile: I only see, and am only seen by, people with the badge. */
     val checkedOnly: Boolean? = null,

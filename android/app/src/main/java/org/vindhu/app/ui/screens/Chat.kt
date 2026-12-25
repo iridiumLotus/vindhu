@@ -850,7 +850,7 @@ private fun SafetyNote(idChecked: Boolean) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("Stay safe", style = MaterialTheme.typography.labelLarge, color = palette.text)
             Text(
-                (if (idChecked) "Their ID was checked. That doesn't show they're single or honest. " else "Vindhu hasn't checked who this person is. ") +
+                (if (idChecked) "Their age and sex were checked with their ID card. Their name and the rest weren't, so this doesn't show they're single or honest. " else "Vindhu hasn't checked who this person is. ") +
                     "Never send money to a match. Be careful if someone soon asks you to chat on another app. Meet in a public place or with family.",
                 style = MaterialTheme.typography.bodySmall,
                 color = palette.textMuted,

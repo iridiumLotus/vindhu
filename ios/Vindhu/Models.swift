@@ -28,7 +28,7 @@ struct Profile: Codable, Identifiable, Hashable {
     var contact: String?
     /// Only on my own profile: I'm taking a break. Nil from a server that doesn't know breaks.
     var paused: Bool?
-    /// Has the "ID checked" badge. Nil from a server that doesn't know it.
+    /// Has the "Verified" badge. Nil from a server that doesn't know it.
     var idChecked: Bool?
     /// Only on my own profile: I only see, and am only seen by, people with the badge.
     var checkedOnly: Bool?

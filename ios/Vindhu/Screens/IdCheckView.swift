@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The optional "ID checked" badge: what it means, what happens with someone's ID, and starting a check.
+/// The optional "Verified" badge: what it means, what happens with someone's ID, and starting a check.
 /// The check itself is a page of the company that does it, opened in the browser. The result only ever
 /// comes from Vindhu's server.
 struct IdCheckView: View {
@@ -23,7 +23,7 @@ struct IdCheckView: View {
             VStack(alignment: .leading, spacing: 14) {
                 if me.idChecked == true || check?.state == "checked" {
                     points("You have the badge", [
-                        "People see \"ID checked\" on your profile.",
+                        "People see \"Verified\" on your profile.",
                         "Under Me you can choose to see, and be seen by, only people who have it too.",
                     ])
                     Button { dismiss() } label: {
@@ -58,16 +58,16 @@ struct IdCheckView: View {
             .surface(20)
             .accessibilityElement(children: .combine)
         }
-        points("The \"ID checked\" badge", [
+        points("The \"Verified\" badge", [
             "It shows that your ID card belongs to you, and that the birth date and sex on it are the ones on your profile.",
-            "It doesn't show that someone is single or honest.",
-            "It's your choice. Without it, only people who chose to see ID-checked people can't find you.",
+            "It doesn't show that someone is single or honest. Your name and everything else on your profile aren't checked.",
+            "It's your choice. Without it, only people who chose to see verified people can't find you.",
             "Others only see the badge. If you hide your name, it stays hidden.",
         ])
         points("What happens with your ID", [
             offer.about,
             "We keep that you were checked and when, and a scrambled code made from your ID number, so one card can't be used for several accounts.",
-            "Your birth date can't be changed afterwards. If the card says you're under 18, your account is closed.",
+            "Your birth date and sex can't be changed afterwards. If the card says you're under 18, your account is closed.",
         ])
         Link("Privacy policy", destination: URL(string: "https://vindhu.date/privacy")!)
             .font(.subheadline)

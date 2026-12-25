@@ -32,7 +32,7 @@ Off until someone turns them on in the app. They come through Apple (iOS) or Goo
 - On Android nothing of Firebase runs before notifications are turned on, and its statistics are switched off.
 - Someone holding the phone can see that there's something new in Vindhu, so the name of the app shows on the lock screen if the phone is set to show notifications there.
 
-## The "ID checked" badge
+## The "Verified" badge
 
 Optional, and only on servers that set it up. Someone sends their ID card and a selfie to Didit, a company that checks IDs, on Didit's own page. The server then asks Didit for the result.
 
@@ -42,7 +42,7 @@ Optional, and only on servers that set it up. Someone sends their ID card and a 
 - **What the relay sees:** requests to Didit go through the relay too, so Cloudflare could see what the server can, and Didit's API key. The relay keeps neither.
 - **What the page says afterwards is ignored.** Only the server's own question to Didit counts, and no answer is never taken for a no.
 - **Under 18 on the card** closes the account until a moderator has looked at it.
-- **ID-checked people only:** someone with the badge can choose to see, and be seen by, only others with it. People who already have an interest or a match with them stay.
+- **Verified people only:** someone with the badge can choose to see, and be seen by, only others with it. People who already have an interest or a match with them stay.
 
 ## Keys on the device
 

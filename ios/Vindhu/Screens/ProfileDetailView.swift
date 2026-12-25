@@ -158,7 +158,7 @@ struct ProfileDetailView: View {
                             .foregroundStyle(Palette.muted)
                     }
                     ChipFlow(spacing: 8) {
-                        if profile.idChecked == true { FactChip(icon: "person.text.rectangle", text: "ID checked", strong: true) }
+                        if profile.idChecked == true { FactChip(icon: "checkmark.seal", text: "Verified", strong: true) }
                         if profile.nameHidden { FactChip(icon: "eye.slash", text: "Name hidden") }
                         if !profile.place.isEmpty { FactChip(icon: "mappin", text: profile.place) }
                         if let cm = profile.heightCm { FactChip(icon: "ruler", text: "\(cm) cm") }

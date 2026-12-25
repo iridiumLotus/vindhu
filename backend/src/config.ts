@@ -80,7 +80,7 @@ export interface Config {
   reportDiscordWebhook?: string | null;
   /** Phone notifications. Without a key for Apple or Google, that app simply doesn't offer them. */
   push?: PushConfig;
-  /** The optional "ID checked" badge. Unset = not offered. */
+  /** The optional "Verified" badge. Unset = not offered. */
   idCheck?: IdCheckConfig | null;
   /** Stands between this server and Apple, Google, Discord and Didit. See relay.ts for "unusable". */
   relay?: Relay | "unusable" | null;

@@ -60,7 +60,7 @@ When the relay can't be reached or its settings are wrong, notifications wait or
 
 ### ID checks
 
-Optional: people can have their ID card and a selfie checked by [Didit](https://didit.me), and get an "ID checked" badge. Off unless you set it up, and always optional for them.
+Optional: people can have their ID card and a selfie checked by [Didit](https://didit.me), and get a "Verified" badge. Off unless you set it up, and always optional for them.
 
 1. Set up the relay above: ID checks only go through it. If you had one before ID checks existed, update it from `deploy/relay/worker.js` and keep its `SECRET_SHA256`.
 2. At Didit, make a workflow with ID verification (identity cards of one country), passive liveness and face match, where everything unclear is declined. Have it return the document type, number, issuing country, birth date and gender, and nothing else. Turn off the use of your checks for training their models.

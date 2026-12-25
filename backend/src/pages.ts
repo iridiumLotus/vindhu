@@ -82,7 +82,7 @@ export function page(title: string, description: string, body: string, siteUrl =
 </html>`;
 }
 
-/** `idChecksBy`: the company that checks IDs, on servers that offer the "ID checked" badge. The same for the pages below. */
+/** `idChecksBy`: the company that checks IDs, on servers that offer the "Verified" badge. The same for the pages below. */
 export function privacyPage(contactEmail: string, siteUrl?: string, idChecksBy?: string): string {
   const email = escapeHtml(contactEmail);
   const by = idChecksBy && escapeHtml(idChecksBy);
@@ -108,7 +108,7 @@ export function privacyPage(contactEmail: string, siteUrl?: string, idChecksBy?:
 <tr><td>Chat metadata: that a chat exists between two matches, when encrypted messages are sent, and the size of encrypted photo files</td><td>Needed to deliver messages and photos. We can't see what they say or show.</td></tr>
 <tr><td>Reports you send, including any messages you choose to attach</td><td>To keep people safe. Messages are only included if you pick them. Photos are never attached: we only see that a photo was sent.</td></tr>
 <tr><td>Only if you turn on notifications: an address that lets Apple or Google reach the app on your phone</td><td>To tell you when there's a new interest, match or message. The notification only says there's something new, never who or what. Notifications are off until you turn them on, and we delete the address when you turn them off, sign out or delete your account. If your phone has no connection when you turn them off or sign out, we delete it the next time you open the app. In any case we delete it 30 days after you signed in.</td></tr>
-${by ? `<tr><td>Only if you ask for the "ID checked" badge: that your ID was checked and when, and a scrambled code made from your ID number</td><td>To show the badge, and so that one ID can't be used for several accounts. We don't keep the number itself, or your ID or selfie. We also remember each try and how it ended for about 40 days, to limit how many checks one person can start.</td></tr>
+${by ? `<tr><td>Only if you ask for the "Verified" badge: that your ID was checked and when, and a scrambled code made from your ID number</td><td>To show the badge, and so that one ID can't be used for several accounts. We don't keep the number itself, or your ID or selfie. We also remember each try and how it ended for about 40 days, to limit how many checks one person can start.</td></tr>
 ` : ""}<tr><td>Technical data: your IP address and the requests your app makes (in server logs), and the IP address, device type and app version of each phone signed in to chat</td><td>To keep the service working and secure and to stop abuse such as spam and repeated sign-in attempts. Server logs are rotated automatically and are not used for anything else.</td></tr>
 </table>
 
@@ -129,11 +129,11 @@ ${by ? `<tr><td>Only if you ask for the "ID checked" badge: that your ID was che
 <ul>
 <li><strong>Apple</strong> (on iOS) or <strong>Google</strong> (on Android, through Firebase Cloud Messaging) brings the notification to your phone. They can see that Vindhu sent your phone a notification, and when. We don't tell them your name, your email address, who it's about, or whether it's an interest, a match or a message. On Android, Google also gives the app on your phone a number of its own and gets basic details such as the app version and phone model.</li>
 </ul>
-${by ? `<p>One more is involved only if you ask for the "ID checked" badge:</p>
+${by ? `<p>One more is involved only if you ask for the "Verified" badge:</p>
 <ul>
 <li><strong>${by}</strong> checks your ID and a selfie for us. You send them to ${by}, not to our servers. We don't tell ${by} your name, your email address or anything else from your profile. The result shows us what's on your card. We use the ID number, birth date and sex to compare the card with your profile and to make the scrambled code, and don't store them. As soon as we have the result, we ask ${by} to delete everything about your check. Our questions to ${by} go through Cloudflare.</li>
 </ul>
-<p>The badge is optional. It doesn't show that someone is single or honest.</p>
+<p>The badge is optional. It doesn't show that someone is single or honest, and names aren't checked.</p>
 ` : ""}
 <h2>Keeping and deleting your data</h2>
 <p>Profiles are written in English letters: other letters are left out when you save. Offensive words in a profile are swapped for something harmless before anyone sees them. This check runs on our server and never touches your chats, which we cannot read.</p>
@@ -210,7 +210,7 @@ export function termsPage(contactEmail: string, siteUrl?: string, idChecksBy?: s
 
 <h2>Stay safe</h2>
 <p>${idChecksBy
-  ? `We don't check people's background or whether what they say is true. Some people have an "ID checked" badge: ${escapeHtml(idChecksBy)}, a company that checks IDs, checked their ID card, and the birth date and sex on their profile match it. The badge doesn't show that someone is single or honest. Anyone without it hasn't been checked.`
+  ? `We don't check people's background or whether what they say is true. Some people have a "Verified" badge: ${escapeHtml(idChecksBy)}, a company that checks IDs, checked their ID card, and the birth date and sex on their profile match it. Their name and everything else aren't checked, and the badge doesn't show that someone is single or honest. Anyone without it hasn't been checked.`
   : "We don't check who people are, their background or whether what they say is true."} Take your time, compare the emoji in the chat to check nobody is listening in (this doesn't confirm who someone is), meet in a public place, tell someone you trust, and never send money to a match.</p>
 
 <h2>The app</h2>
@@ -251,7 +251,7 @@ export function deleteAccountPage(contactEmail: string, siteUrl?: string, idChec
 <li>Your email address and your profile</li>
 <li>Your interests, favourites and matches, and the blocks you made</li>
 <li>Your chat account and your chats, which are erased from the chat server, and the encrypted photo files you sent. Messages and photos were end-to-end encrypted and only ever readable on the phones in the chat.</li>
-${idChecksBy ? `<li>If you have the "ID checked" badge: that you were checked, and the scrambled code made from your ID number</li>
+${idChecksBy ? `<li>If you have the "Verified" badge: that you were checked, and the scrambled code made from your ID number</li>
 ` : ""}</ul>
 <h2>What stays</h2>
 <ul>

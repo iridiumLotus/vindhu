@@ -155,7 +155,7 @@ class AppViewModel(val container: AppContainer, launchDemo: DemoStart? = null) :
         if (state is AppState.Ready) state = AppState.Ready(profile)
     }
 
-    /** While the server is told about seeing only ID-checked people. */
+    /** While the server is told about seeing only verified people. */
     var changingCheckedOnly by mutableStateOf(false)
         private set
 

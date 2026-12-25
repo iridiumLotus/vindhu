@@ -56,7 +56,7 @@ import org.vindhu.app.ui.glass.Panel
 import org.vindhu.app.ui.theme.LocalPalette
 
 /**
- * The optional "ID checked" badge: what it means, what happens with someone's ID, and starting a check.
+ * The optional "Verified" badge: what it means, what happens with someone's ID, and starting a check.
  * The check itself is a page of the company that does it, opened in the browser. The result only ever
  * comes from Vindhu's server.
  */
@@ -129,7 +129,7 @@ fun IdCheckScreen(offer: IdCheckOffer?, checked: Boolean, onChecked: suspend () 
         when {
             checked || check?.state == "checked" -> Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
                 Points("You have the badge", listOf(
-                    "People see \"ID checked\" on your profile.",
+                    "People see \"Verified\" on your profile.",
                     "Under Me you can choose to see, and be seen by, only people who have it too.",
                 ))
                 Spacer(Modifier.height(20.dp))
@@ -147,16 +147,16 @@ fun IdCheckScreen(offer: IdCheckOffer?, checked: Boolean, onChecked: suspend () 
                         }
                     }
                 }
-                Points("The \"ID checked\" badge", listOf(
+                Points("The \"Verified\" badge", listOf(
                     "It shows that your ID card belongs to you, and that the birth date and sex on it are the ones on your profile.",
-                    "It doesn't show that someone is single or honest.",
-                    "It's your choice. Without it, only people who chose to see ID-checked people can't find you.",
+                    "It doesn't show that someone is single or honest. Your name and everything else on your profile aren't checked.",
+                    "It's your choice. Without it, only people who chose to see verified people can't find you.",
                     "Others only see the badge. If you hide your name, it stays hidden.",
                 ))
                 Points("What happens with your ID", listOf(
                     offer.about,
                     "We keep that you were checked and when, and a scrambled code made from your ID number, so one card can't be used for several accounts.",
-                    "Your birth date can't be changed afterwards. If the card says you're under 18, your account is closed.",
+                    "Your birth date and sex can't be changed afterwards. If the card says you're under 18, your account is closed.",
                 ))
                 TextButton({ uri.openUri("https://vindhu.date/privacy") }) { Text("Privacy policy") }
                 error?.let { Text(it, color = palette.danger, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(horizontal = 6.dp).semantics { liveRegion = LiveRegionMode.Polite }) }

@@ -37,7 +37,7 @@ export interface AppDeps {
   mailer?: Mailer;
   /** Sends phone notifications. Without one for a platform, its app doesn't offer them. */
   push?: PushSenders;
-  /** Who checks IDs for the "ID checked" badge. Without one it isn't offered. */
+  /** Who checks IDs for the "Verified" badge. Without one it isn't offered. */
   idChecker?: IdChecker;
   /** Shorter waits between notifications, for tests. */
   pushTiming?: { gapMs?: number; retryMs?: number };
@@ -206,7 +206,7 @@ function publicProfile(r: ProfileRow, nameVisible = false) {
   };
 }
 
-/** My own profile. Only I'm told of a break, or that I only see ID-checked people: to others I'm just not there. */
+/** My own profile. Only I'm told of a break, or that I only see verified people: to others I'm just not there. */
 const ownProfile = (r: ProfileRow) => ({ ...publicProfile(r, true), birthDate: isoDate(r.birth_date), paused: r.paused, checkedOnly: r.checked_only });
 
 function isoDate(d: string | Date): string {
@@ -496,7 +496,7 @@ export async function buildApp(deps: AppDeps) {
 
   /**
    * Whether `target` isn't there for `viewer`: they're taking a break, or one of the two only wants
-   * ID-checked people and the other isn't. Only while there's nothing between the two yet. Someone they're matched with, or who has or gets their interest, still sees them.
+   * verified people and the other isn't. Only while there's nothing between the two yet. Someone they're matched with, or who has or gets their interest, still sees them.
    * So does someone who just declined them, for as long as that can be undone.
    */
   async function keptApart(viewer: string, target: string): Promise<boolean> {
@@ -1069,7 +1069,7 @@ export async function buildApp(deps: AppDeps) {
   );
 
   /**
-   * The "ID checked" badge. Starting needs a yes to what /v1/me says about it, and gives the page to
+   * The "Verified" badge. Starting needs a yes to what /v1/me says about it, and gives the page to
    * open; the app asks for the state when it's back in front. Someone who already has one open goes on
    * with that. What comes back from the page itself is never believed: the server asks for the result.
    */
@@ -1095,7 +1095,7 @@ export async function buildApp(deps: AppDeps) {
   /** Where the check's page sends people when they're done. */
   app.get("/id-check-done", async (_req, reply) => reply.type("text/html; charset=utf-8").send(idCheckDonePage(config.siteUrl)));
 
-  /** See and be seen by ID-checked people only. For people with the badge themselves. */
+  /** See and be seen by verified people only. For people with the badge themselves. */
   app.put(
     "/v1/me/checked-only",
     { preHandler: authenticate, config: { rateLimit: { max: 30, timeWindow: "1 hour", keyGenerator: perAccount } } },
@@ -1253,7 +1253,7 @@ export async function buildApp(deps: AppDeps) {
          AND ($5::text IS NULL OR p.atoll = $5)
          AND ($11::text[] IS NULL OR p.marital_status = ANY($11))
          AND ($12::text[] IS NULL OR p.looking_for = ANY($12))
-         -- One of us only wants ID-checked people: then only if the other is.
+         -- One of us only wants verified people: then only if the other is.
          AND (NOT p.checked_only OR $14::boolean) AND (NOT $15::boolean OR p.id_checked_at IS NOT NULL)
          -- The store reviewers' account never shows up for real users.
          AND ($7::text IS NULL OR u.email IS DISTINCT FROM $7)
@@ -1467,7 +1467,7 @@ export async function buildApp(deps: AppDeps) {
          JOIN users u ON u.id = p.user_id
        WHERE f.user_id = $1 AND NOT u.banned
          -- Someone taking a break is back in the list when they are, unless there's more between us. The
-         -- same while one of us only wants ID-checked people and the other isn't.
+         -- same while one of us only wants verified people and the other isn't.
          AND ((NOT p.paused AND NOT EXISTS (SELECT 1 FROM profiles me WHERE me.user_id = $1
              AND ((p.checked_only AND me.id_checked_at IS NULL) OR (me.checked_only AND p.id_checked_at IS NULL))))
            OR EXISTS (SELECT 1 FROM interests i WHERE i.status = 'pending' AND ((i.from_user = $1 AND i.to_user = p.user_id) OR (i.from_user = p.user_id AND i.to_user = $1)))

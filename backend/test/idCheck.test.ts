@@ -283,7 +283,7 @@ describe("the badge", () => {
     const without = await buildApp({ db, config, matrix });
     for (const url of ["/privacy", "/terms", "/delete-account"]) {
       const text = async (from: typeof app) => (await from.inject({ method: "GET", url })).body;
-      expect(await text(app)).toMatch(/ID checked/);
+      expect(await text(app)).toMatch(/"Verified" badge/);
       expect(await text(app)).not.toMatch(/undefined|We don't check who people are/);
       expect(await text(without)).not.toMatch(/ID check|Checker|ID number|undefined/);
     }
@@ -291,7 +291,7 @@ describe("the badge", () => {
     await without.close();
   });
 
-  it("ID-checked people only: neither sees the other, anywhere, unless there's something between them", async () => {
+  it("Verified people only: neither sees the other, anywhere, unless there's something between them", async () => {
     const [her, him, stranger, admirer, match] = [await person("female"), await person("male"), await person("male"), await person("male"), await person("male")];
     const only = (p: Person, on: boolean) => call("PUT", "/v1/me/checked-only", p.token, { on });
     expect(await only(her, true)).toMatchObject({ status: 409, body: { error: "id_check_required" } });

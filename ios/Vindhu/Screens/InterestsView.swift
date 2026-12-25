@@ -214,7 +214,7 @@ struct InterestsView: View {
 
     private func acceptText(_ p: Profile) -> String {
         let who = [String(p.age), p.place].filter { !$0.isEmpty }.joined(separator: ", ")
-        return "\(who). \(p.maritalLabel). \(seekingPhrase(p.lookingFor)). \(p.idChecked == true ? "ID checked. " : "")You'll be matched and can chat."
+        return "\(who). \(p.maritalLabel). \(seekingPhrase(p.lookingFor)). \(p.idChecked == true ? "Verified. " : "")You'll be matched and can chat."
     }
 
     /// Their status, and that they're looking for another wife when they are: worth knowing before accepting.
@@ -229,7 +229,7 @@ struct InterestsView: View {
                 Avatar(seed: p.id, art: p.art, hue: p.artHue)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(p.displayName).font(.headline).environment(\.layoutDirection, p.displayName.contentDirection)
-                    Text([String(p.age), p.place, p.idChecked == true ? "ID checked" : ""].filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(Palette.muted)
+                    Text([String(p.age), p.place, p.idChecked == true ? "Verified" : ""].filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(Palette.muted)
                     if tab == "received" {
                         Text(statusLine(p)).font(.caption).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
                     }

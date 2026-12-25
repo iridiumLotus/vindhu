@@ -241,7 +241,7 @@ fun InterestsScreen(
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(p.displayName, style = MaterialTheme.typography.titleMedium.merge(ContentDirection), color = palette.text)
-                                Text(listOf("${p.age}", p.place(), if (p.idChecked) "ID checked" else "").filter { it.isNotBlank() }.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = palette.textMuted)
+                                Text(listOf("${p.age}", p.place(), if (p.idChecked) "Verified" else "").filter { it.isNotBlank() }.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = palette.textMuted)
                                 if (tab == InterestTab.Received) {
                                     Text(p.statusLine(), style = MaterialTheme.typography.bodySmall, color = palette.textMuted)
                                 }
@@ -296,7 +296,7 @@ fun InterestsScreen(
             title = { Text("Accept ${p.displayName}'s interest?") },
             text = {
                 val who = listOf("${p.age}", p.place()).filter { it.isNotBlank() }.joinToString(", ")
-                Text("$who. ${p.maritalLabel()}. ${seeking(p.lookingFor)}. ${if (p.idChecked) "ID checked. " else ""}You'll be matched and can chat.")
+                Text("$who. ${p.maritalLabel()}. ${seeking(p.lookingFor)}. ${if (p.idChecked) "Verified. " else ""}You'll be matched and can chat.")
             },
             confirmButton = { TextButton({ accepting = null; accept(p) }) { Text("Accept") } },
             dismissButton = {
