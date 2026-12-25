@@ -280,6 +280,34 @@ CREATE TABLE IF NOT EXISTS ended_matches (
   PRIMARY KEY (user_a, user_b),
   CHECK (user_a < user_b)
 );
+
+-- The "ID checked" badge (see idCheck.ts): when, and a keyed hash of the card's number, so one card is
+-- one account. The number itself, and anything else on the card, is never written down.
+ALTER TABLE profiles ADD COLUMN IF NOT EXISTS id_checked_at timestamptz;
+ALTER TABLE profiles ADD COLUMN IF NOT EXISTS id_hash text;
+CREATE UNIQUE INDEX IF NOT EXISTS profiles_id_hash ON profiles (id_hash) WHERE id_hash IS NOT NULL;
+-- "ID-checked people only": sees and can be reached by nobody without the badge. Needs the badge.
+ALTER TABLE profiles ADD COLUMN IF NOT EXISTS checked_only boolean NOT NULL DEFAULT false;
+ALTER TABLE profiles DROP CONSTRAINT IF EXISTS profiles_checked_only_check;
+ALTER TABLE profiles ADD CONSTRAINT profiles_checked_only_check CHECK (NOT checked_only OR id_checked_at IS NOT NULL);
+
+-- ID checks under way, and ones the company still has to delete (delete_at, null once it has). The
+-- token is a random name, all the company knows someone by. Without its owner when they delete their account.
+CREATE TABLE IF NOT EXISTS id_checks (
+  token         text PRIMARY KEY,
+  user_id       uuid REFERENCES users(id) ON DELETE SET NULL,
+  session_id    text,
+  url           text,
+  result        text CHECK (result IN ('checked', 'failed', 'mismatch', 'dropped')),
+  started_at    timestamptz NOT NULL DEFAULT now(),
+  expires_at    timestamptz NOT NULL,
+  looked_at     timestamptz,
+  delete_at     timestamptz,
+  delete_tries  int NOT NULL DEFAULT 0,
+  CHECK (result IS NOT NULL OR delete_at IS NOT NULL)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS id_checks_one_open ON id_checks (user_id) WHERE result IS NULL;
+CREATE INDEX IF NOT EXISTS id_checks_user ON id_checks (user_id);
 `;
 
 /**

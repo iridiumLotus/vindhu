@@ -50,10 +50,22 @@ The API says at start which of the two are on. To send directly, the server has 
 
 ### Relay
 
-Whoever a server contacts sees its address. If yours shouldn't be known to Apple, Google and Discord, let `deploy/relay/worker.js` stand in between. It's a Cloudflare Worker (the free plan is enough) that passes requests on to those three and nowhere else, and only with your secret. The API still holds the keys and signs everything; the relay keeps and logs nothing. They do still learn the name of the domain the relay is on: Cloudflare adds it to every request. If your server's DNS records point straight at it, put the relay on a domain that has nothing to do with it, or anyone can look the address up. The link in Discord notices (`ADMIN_URL`) names a host too. Cloudflare carries the requests, so it could see what is in them, which is never more than that there's something new for a phone.
+Whoever a server contacts sees its address. If yours shouldn't be known to Apple, Google, Discord and Didit, let `deploy/relay/worker.js` stand in between. It's a Cloudflare Worker (the free plan is enough) that passes requests on to those four and nowhere else, and only with your secret. The API still holds the keys and signs everything; the relay keeps and logs nothing. They do still learn the name of the domain the relay is on: Cloudflare adds it to every request. If your server's DNS records point straight at it, put the relay on a domain that has nothing to do with it, or anyone can look the address up. The link in Discord notices (`ADMIN_URL`) names a host too. Cloudflare carries the requests, so it could see what is in them. For a notification that's never more than that there's something new for a phone. With ID checks (below) it's also your Didit key and what a card says.
 
 1. Make a secret and its hash: `S=$(openssl rand -hex 32); echo "$S"; printf %s "$S" | sha256sum`
 2. Create a Worker from `deploy/relay/worker.js` with the variable `SECRET_SHA256` set to the hash, on a host name of its own (such as `relay.example.org`). Leave Workers Logs off: phone addresses are part of the paths. Set a [placement region](https://developers.cloudflare.com/workers/configuration/placement/) if the nearest Cloudflare city would say too much.
 3. In `deploy/.env`: `RELAY_URL=https://relay.example.org` and `RELAY_SECRET=` the secret.
 
 When the relay can't be reached or its settings are wrong, notifications wait or are dropped and report notices go by email. Nothing falls back to a direct connection.
+
+### ID checks
+
+Optional: people can have their ID card and a selfie checked by [Didit](https://didit.me), and get an "ID checked" badge. Off unless you set it up, and always optional for them.
+
+1. Set up the relay above: ID checks only go through it. If you had one before ID checks existed, update it from `deploy/relay/worker.js` and keep its `SECRET_SHA256`.
+2. At Didit, make a workflow with ID verification (identity cards of one country), passive liveness and face match, where everything unclear is declined. Have it return the document type, number, issuing country, birth date and gender, and nothing else. Turn off the use of your checks for training their models.
+3. Make an API key that can read and write sessions, read decisions and write users (to delete them). Don't limit it to an IP address: the relay's changes.
+4. In `deploy/.env`: `DIDIT_API_KEY=`, `DIDIT_WORKFLOW_ID=`, `ID_CHECK_COUNTRY=` (three letters, as on a passport), and if you like `ID_CHECK_CARD_NAME=` (what the apps call the card) and `ID_CHECK_MONTHLY_LIMIT=` (30 unless set; checks cost money).
+5. Say so in your privacy policy.
+
+The API says at start whether they're on. When you turn them off, leave the key in until `SELECT count(*) FROM id_checks WHERE delete_at IS NOT NULL` is 0, or the last ones aren't deleted at Didit.

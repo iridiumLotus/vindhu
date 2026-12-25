@@ -1,6 +1,7 @@
 import { buildApp } from "./app.js";
 import { loadConfig } from "./config.js";
 import { migrate, pgDb } from "./db.js";
+import { openIdChecker } from "./idCheck.js";
 import { SynapseAdmin } from "./matrix.js";
 import { LogMailer, SmtpMailer } from "./mail.js";
 import { LogPushSender, openPushSenders } from "./push.js";
@@ -55,5 +56,8 @@ if (config.devOtp) {
 }
 console.log(`Notifications: ${Object.keys(push).join(", ") || "off (no APNS_* or FCM_* settings)"}.`);
 
-const app = await buildApp({ db, config, matrix: new SynapseAdmin(config.matrix), mailer, push, logger: true });
+const idChecker = openIdChecker(config.idCheck ?? null, config.relay ?? null);
+console.log(`ID checks: ${idChecker ? `through ${idChecker.by}, at most ${config.idCheck!.monthly} a month` : "off"}.`);
+
+const app = await buildApp({ db, config, matrix: new SynapseAdmin(config.matrix), mailer, push, idChecker, logger: true });
 await app.listen({ host: "0.0.0.0", port: config.port });

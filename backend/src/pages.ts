@@ -252,3 +252,14 @@ export function deleteAccountPage(contactEmail: string, siteUrl?: string): strin
     siteUrl,
   );
 }
+
+/** Where the ID check's page sends people afterwards. Says nothing about the result: the app does. */
+export function idCheckDonePage(siteUrl?: string): string {
+  return page(
+    "Back to Vindhu",
+    "You can go back to the app now.",
+    `<h1>Go back to the app</h1>
+<p>Close this page to go back to Vindhu. The app shows the result.</p>`,
+    siteUrl,
+  );
+}

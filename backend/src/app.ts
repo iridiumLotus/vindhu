@@ -8,11 +8,12 @@ import type { Config } from "./config.js";
 import type { Db } from "./db.js";
 import { matrixLocalpart, matrixUserId, oneTimePassword, roomProblem, userIdFromMxid, type MatrixAdmin } from "./matrix.js";
 import { LogMailer, normalizeEmail, type Mailer } from "./mail.js";
-import { deleteAccountPage, privacyPage, TERMS_VERSION, termsPage } from "./pages.js";
+import { deleteAccountPage, idCheckDonePage, privacyPage, TERMS_VERSION, termsPage } from "./pages.js";
 import { signInEmail } from "./emails.js";
 import { acceptsProvider, inboxKey } from "./emailProviders.js";
 import { isPrivateAddress, notifyModerators, registerAdmin } from "./admin.js";
 import { createNotifier, SIGN_IN_DAYS, type PushSenders } from "./push.js";
+import { createIdChecks, type IdChecker } from "./idCheck.js";
 import { cleanAbout, createWordFilter, englishLetters, STAND_INS } from "./wordFilter.js";
 
 declare module "@fastify/jwt" {
@@ -36,6 +37,8 @@ export interface AppDeps {
   mailer?: Mailer;
   /** Sends phone notifications. Without one for a platform, its app doesn't offer them. */
   push?: PushSenders;
+  /** Who checks IDs for the "ID checked" badge. Without one it isn't offered. */
+  idChecker?: IdChecker;
   /** Shorter waits between notifications, for tests. */
   pushTiming?: { gapMs?: number; retryMs?: number };
   logger?: boolean;
@@ -104,7 +107,7 @@ const ANONYMOUS = "Anonymous";
 /** Matrix display name for every chat account: the apps show names from the API instead. */
 const CHAT_DISPLAY_NAME = "Vindhu member";
 
-function ageOn(birth: Date, today = new Date()): number {
+export function ageOn(birth: Date, today = new Date()): number {
   let age = today.getUTCFullYear() - birth.getUTCFullYear();
   const m = today.getUTCMonth() - birth.getUTCMonth();
   if (m < 0 || (m === 0 && today.getUTCDate() < birth.getUTCDate())) age--;
@@ -163,13 +166,16 @@ interface ProfileRow {
   details: Record<string, string>;
   interests: string[];
   paused: boolean;
+  id_checked: boolean;
+  checked_only: boolean;
   favorite?: boolean;
   /** Favourites only: "matched", "sent" (I've asked them), or null. */
   contact?: string | null;
 }
 
 const PROFILE_COLS = `p.user_id, p.display_name, p.gender, p.birth_date, p.atoll, p.island, p.job, p.education,
-  p.height_cm, p.marital_status, p.about, p.looking_for, p.name_hidden, p.art, p.art_hue, p.details, p.interests, p.paused, date_part('year', age(p.birth_date))::int AS age`;
+  p.height_cm, p.marital_status, p.about, p.looking_for, p.name_hidden, p.art, p.art_hue, p.details, p.interests, p.paused,
+  p.id_checked_at IS NOT NULL AS id_checked, p.checked_only, date_part('year', age(p.birth_date))::int AS age`;
 
 /**
  * How a profile looks to someone else. A hidden name shows as "Anonymous" unless `nameVisible`
@@ -194,13 +200,14 @@ function publicProfile(r: ProfileRow, nameVisible = false) {
     artHue: r.art_hue,
     details: r.details,
     interests: r.interests,
+    idChecked: r.id_checked,
     ...(r.favorite === undefined ? {} : { favorite: r.favorite }),
     ...(r.contact ? { contact: r.contact } : {}),
   };
 }
 
-/** My own profile. Only I'm told that I'm taking a break: to others I'm just not there. */
-const ownProfile = (r: ProfileRow) => ({ ...publicProfile(r, true), birthDate: isoDate(r.birth_date), paused: r.paused });
+/** My own profile. Only I'm told of a break, or that I only see ID-checked people: to others I'm just not there. */
+const ownProfile = (r: ProfileRow) => ({ ...publicProfile(r, true), birthDate: isoDate(r.birth_date), paused: r.paused, checkedOnly: r.checked_only });
 
 function isoDate(d: string | Date): string {
   return typeof d === "string" ? d.slice(0, 10) : d.toISOString().slice(0, 10);
@@ -488,14 +495,15 @@ export async function buildApp(deps: AppDeps) {
   }
 
   /**
-   * Whether `target` is taking a break and there's nothing between the two yet: to `viewer` they
-   * aren't there. Someone they're matched with, or who has or gets their interest, still sees them.
+   * Whether `target` isn't there for `viewer`: they're taking a break, or one of the two only wants
+   * ID-checked people and the other isn't. Only while there's nothing between the two yet. Someone they're matched with, or who has or gets their interest, still sees them.
    * So does someone who just declined them, for as long as that can be undone.
    */
-  async function onBreak(viewer: string, target: string): Promise<boolean> {
+  async function keptApart(viewer: string, target: string): Promise<boolean> {
     if (viewer === target) return false;
     const rows = await db.query(
-      `SELECT 1 FROM profiles t WHERE t.user_id = $2 AND t.paused
+      `SELECT 1 FROM profiles t LEFT JOIN profiles v ON v.user_id = $1
+       WHERE t.user_id = $2 AND (t.paused OR (t.checked_only AND v.id_checked_at IS NULL) OR (v.checked_only AND t.id_checked_at IS NULL))
          AND NOT EXISTS (SELECT 1 FROM interests i WHERE (i.status = 'pending' AND i.from_user = $1 AND i.to_user = $2)
            OR (i.from_user = $2 AND i.to_user = $1 AND (i.status = 'pending' OR (i.status = 'declined' AND i.declined_at > now() - interval '5 minutes'))))
          AND NOT EXISTS (SELECT 1 FROM matches m WHERE (m.user_a = $1 AND m.user_b = $2) OR (m.user_a = $2 AND m.user_b = $1))`,
@@ -610,11 +618,21 @@ export async function buildApp(deps: AppDeps) {
       if (tries === 10) app.log.error({ roomId: room_id }, "a match's chat room still exists after 10 delete attempts");
     }
   }
+  const idChecks = createIdChecks({
+    db, config, mailer, matrix, inTurn, checker: deps.idChecker,
+    warn: (e, message) => app.log.warn({ err: e }, message),
+  });
+  app.decorate("sweepIdChecks", idChecks.sweep);
+  let sweepingIdChecks = false;
   let sweeping = false;
   /** Addresses of phones whose sign-in has run out. They get nothing any more; this forgets them too. */
   const forgetOldPhones = () => db.query("DELETE FROM push_devices WHERE signed_in_at < now() - make_interval(days => $1)", [SIGN_IN_DAYS]);
   const sweepTimer = setInterval(() => {
     forgetOldPhones().catch((e) => app.log.warn({ err: e }, "old phones sweep failed"));
+    if (!sweepingIdChecks) {
+      sweepingIdChecks = true;
+      idChecks.sweep().catch((e) => app.log.warn({ err: e }, "ID check sweep failed")).finally(() => (sweepingIdChecks = false));
+    }
     if (sweeping) return;
     sweeping = true;
     sweepRoomDeletions()
@@ -933,6 +951,8 @@ export async function buildApp(deps: AppDeps) {
       termsAccepted: user?.terms_version === TERMS_VERSION,
       // The platforms this server can send notifications to. The apps only offer them if theirs is here.
       notifications: Object.keys(deps.push ?? {}),
+      // Who does the ID check, and what to agree to before one. Null: not offered here.
+      idCheck: idChecks.offer,
     };
   });
 
@@ -1004,7 +1024,9 @@ export async function buildApp(deps: AppDeps) {
       `INSERT INTO profiles (user_id, display_name, gender, birth_date, atoll, island, job, education, height_cm, marital_status, about, looking_for, name_hidden, art, art_hue, details, interests)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, COALESCE($16::jsonb, '{}'), COALESCE($17::text[], '{}'))
        ON CONFLICT (user_id) DO UPDATE SET
-         display_name = EXCLUDED.display_name, birth_date = EXCLUDED.birth_date,
+         -- The badge says the birth date is the one on their ID card, so it stays.
+         display_name = EXCLUDED.display_name,
+         birth_date = CASE WHEN profiles.id_checked_at IS NULL THEN EXCLUDED.birth_date ELSE profiles.birth_date END,
          atoll = EXCLUDED.atoll, island = EXCLUDED.island, job = EXCLUDED.job, education = EXCLUDED.education,
          height_cm = EXCLUDED.height_cm, marital_status = EXCLUDED.marital_status, about = EXCLUDED.about,
          name_hidden = EXCLUDED.name_hidden, art = EXCLUDED.art, art_hue = EXCLUDED.art_hue,
@@ -1044,6 +1066,45 @@ export async function buildApp(deps: AppDeps) {
     },
   );
 
+  /**
+   * The "ID checked" badge. Starting needs a yes to what /v1/me says about it, and gives the page to
+   * open; the app asks for the state when it's back in front. Someone who already has one open goes on
+   * with that. What comes back from the page itself is never believed: the server asks for the result.
+   */
+  app.get(
+    "/v1/me/id-check",
+    { preHandler: authenticate, config: { rateLimit: { max: 120, timeWindow: "1 hour", keyGenerator: perAccount } } },
+    (req) => idChecks.status(req.uid),
+  );
+
+  app.post(
+    "/v1/me/id-check",
+    { preHandler: authenticate, config: { rateLimit: { max: 10, timeWindow: "1 hour", keyGenerator: perAccount } } },
+    async (req, reply) => {
+      z.object({ agreed: z.literal(true) }).parse(req.body);
+      if (!idChecks.offer) return reply.code(404).send({ error: "not_offered" });
+      if (!(await myProfile(req.uid))) return reply.code(409).send({ error: "profile_required" });
+      const started = await idChecks.start(req.uid);
+      if (!("error" in started)) return started;
+      return reply.code({ already_checked: 409, too_many_tries: 429, none_left: 503, try_later: 503 }[started.error]).send(started);
+    },
+  );
+
+  /** Where the check's page sends people when they're done. */
+  app.get("/id-check-done", async (_req, reply) => reply.type("text/html; charset=utf-8").send(idCheckDonePage(config.siteUrl)));
+
+  /** See and be seen by ID-checked people only. For people with the badge themselves. */
+  app.put(
+    "/v1/me/checked-only",
+    { preHandler: authenticate, config: { rateLimit: { max: 30, timeWindow: "1 hour", keyGenerator: perAccount } } },
+    async (req, reply) => {
+      const { on } = z.object({ on: z.boolean() }).parse(req.body);
+      const rows = await db.query("UPDATE profiles SET checked_only = $2 WHERE user_id = $1 AND (NOT $2 OR id_checked_at IS NOT NULL) RETURNING 1", [req.uid, on]);
+      if (rows.length === 0) return reply.code(409).send({ error: "id_check_required" });
+      return { on };
+    },
+  );
+
   // In turn with chat setup: a setup under way would otherwise make a chat account after this
   // looked for one to erase, and nothing would ever remove it.
   app.delete("/v1/me", { preHandler: authenticate }, (req, reply) => inTurn(req.uid, async () => {
@@ -1079,6 +1140,9 @@ export async function buildApp(deps: AppDeps) {
          INSERT INTO room_deletions (room_id, tries, next_at)
          SELECT room_id, 1, now() + interval '2 minutes' FROM unnest($3::text[]) AS room_id
          ON CONFLICT (room_id) DO NOTHING
+       ), checks AS (
+         UPDATE id_checks SET result = COALESCE(result, 'dropped'), session_id = NULL, url = NULL, delete_at = now()
+         WHERE user_id = $1 AND delete_at IS NOT NULL
        )
        DELETE FROM users WHERE id = $1`,
       [req.uid, me?.email ? leftHash(me.email) : null, rooms],
@@ -1187,6 +1251,8 @@ export async function buildApp(deps: AppDeps) {
          AND ($5::text IS NULL OR p.atoll = $5)
          AND ($11::text[] IS NULL OR p.marital_status = ANY($11))
          AND ($12::text[] IS NULL OR p.looking_for = ANY($12))
+         -- One of us only wants ID-checked people: then only if the other is.
+         AND (NOT p.checked_only OR $14::boolean) AND (NOT $15::boolean OR p.id_checked_at IS NOT NULL)
          -- The store reviewers' account never shows up for real users.
          AND ($7::text IS NULL OR u.email IS DISTINCT FROM $7)
          -- Our own test accounts show up only for each other and the store reviewers.
@@ -1199,7 +1265,7 @@ export async function buildApp(deps: AppDeps) {
        ORDER BY p.updated_at DESC, p.user_id DESC
        LIMIT $6`,
       [req.uid, want, q.minAge, q.maxAge, q.atoll ?? null, q.limit, config.reviewEmail, afterTime, afterId, (await reviewerLimit(req.uid)) ?? null,
-        q.maritalStatus ?? null, q.lookingFor ?? null, config.hiddenEmails ?? []],
+        q.maritalStatus ?? null, q.lookingFor ?? null, config.hiddenEmails ?? [], me.id_checked, me.checked_only],
     );
     const last = rows.length === q.limit ? cursors.seal(rows[rows.length - 1].cursor) : null;
     return { profiles: rows.map((r) => publicProfile(r)), nextCursor: last };
@@ -1212,7 +1278,7 @@ export async function buildApp(deps: AppDeps) {
     if (await isBlockedEitherWay(req.uid, id)) return reply.code(404).send({ error: "not_found" });
     const p = await myProfile(id);
     // Like Discover: only profiles you could be shown there (or your own).
-    if (!p || (id !== req.uid && p.gender === me.gender) || (await isBanned(id)) || !(await reviewerMayReach(req.uid, id)) || (await outOfSight(req.uid, id)) || (await onBreak(req.uid, id))) {
+    if (!p || (id !== req.uid && p.gender === me.gender) || (await isBanned(id)) || !(await reviewerMayReach(req.uid, id)) || (await outOfSight(req.uid, id)) || (await keptApart(req.uid, id))) {
       return reply.code(404).send({ error: "not_found" });
     }
     return publicProfile(p, await nameVisibleTo(id, req.uid));
@@ -1235,7 +1301,7 @@ export async function buildApp(deps: AppDeps) {
       }
       // The store review account only reaches our own test accounts once REVIEW_CONTACTS is set.
       if (!(await reviewerMayReach(req.uid, target)) || !(await reviewerMayReach(target, req.uid))) return { status: "sent" };
-      if ((await outOfSight(req.uid, target)) || (await onBreak(req.uid, target))) return reply.code(404).send({ error: "not_found" });
+      if ((await outOfSight(req.uid, target)) || (await keptApart(req.uid, target))) return reply.code(404).send({ error: "not_found" });
       // Changed their mind about someone they hid or declined.
       await db.query("DELETE FROM hides WHERE user_id = $1 AND target_id = $2", [req.uid, target]);
       const reverse = await db.query(
@@ -1377,7 +1443,7 @@ export async function buildApp(deps: AppDeps) {
     const me = await myProfile(req.uid);
     if (!me) return reply.code(409).send({ error: "profile_required" });
     const them = await myProfile(target);
-    if (!them || them.gender === me.gender || (await isBanned(target)) || (await isBlockedEitherWay(req.uid, target)) || !(await reviewerMayReach(req.uid, target)) || (await outOfSight(req.uid, target)) || (await onBreak(req.uid, target))) {
+    if (!them || them.gender === me.gender || (await isBanned(target)) || (await isBlockedEitherWay(req.uid, target)) || !(await reviewerMayReach(req.uid, target)) || (await outOfSight(req.uid, target)) || (await keptApart(req.uid, target))) {
       return reply.code(404).send({ error: "not_found" });
     }
     await db.query("INSERT INTO favorites (user_id, target_id) VALUES ($1, $2) ON CONFLICT DO NOTHING", [req.uid, target]);
@@ -1398,8 +1464,10 @@ export async function buildApp(deps: AppDeps) {
        FROM favorites f JOIN profiles p ON p.user_id = f.target_id
          JOIN users u ON u.id = p.user_id
        WHERE f.user_id = $1 AND NOT u.banned
-         -- Someone taking a break is back in the list when they are, unless there's more between us.
-         AND (NOT p.paused
+         -- Someone taking a break is back in the list when they are, unless there's more between us. The
+         -- same while one of us only wants ID-checked people and the other isn't.
+         AND ((NOT p.paused AND NOT EXISTS (SELECT 1 FROM profiles me WHERE me.user_id = $1
+             AND ((p.checked_only AND me.id_checked_at IS NULL) OR (me.checked_only AND p.id_checked_at IS NULL))))
            OR EXISTS (SELECT 1 FROM interests i WHERE i.status = 'pending' AND ((i.from_user = $1 AND i.to_user = p.user_id) OR (i.from_user = p.user_id AND i.to_user = $1)))
            OR EXISTS (SELECT 1 FROM matches m WHERE (m.user_a = $1 AND m.user_b = p.user_id) OR (m.user_b = $1 AND m.user_a = p.user_id)))
          AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.blocker = $1 AND b.blocked = p.user_id) OR (b.blocker = p.user_id AND b.blocked = $1))
@@ -1543,7 +1611,7 @@ export async function buildApp(deps: AppDeps) {
            AND NOT EXISTS (SELECT 1 FROM blocks r WHERE r.blocker = u.id AND r.blocked = $1) AS visible) v
          WHERE u.id = $2 ON CONFLICT DO NOTHING`,
         // The name as I saw it: a hidden one only if we had shared names.
-        [req.uid, target, ANONYMOUS, await nameVisibleTo(target, req.uid), config.reviewEmail, (await outOfSight(req.uid, target)) || (await onBreak(req.uid, target))],
+        [req.uid, target, ANONYMOUS, await nameVisibleTo(target, req.uid), config.reviewEmail, (await outOfSight(req.uid, target)) || (await keptApart(req.uid, target))],
       );
       const matches = await endMatch(req.uid, target);
       // A declined interest stays on record: otherwise blocking and unblocking someone who said no

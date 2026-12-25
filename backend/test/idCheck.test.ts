@@ -1,0 +1,414 @@
+import { createHash } from "node:crypto";
+import { PGlite } from "@electric-sql/pglite";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { buildApp } from "../src/app.js";
+import type { Config } from "../src/config.js";
+import { migrate, type Db } from "../src/db.js";
+import { DiditChecker, openIdChecker, parseIdCheck, type IdChecker, type Seen } from "../src/idCheck.js";
+import type { MatrixAdmin } from "../src/matrix.js";
+import { Relay } from "../src/relay.js";
+// @ts-expect-error plain JavaScript, as Cloudflare runs it
+import worker from "../../deploy/relay/worker.js";
+
+const config: Config = {
+  port: 0, databaseUrl: "", jwtSecret: "test-secret", devOtp: true, otpPepper: "pepper",
+  matrix: { internalUrl: "http://synapse", publicUrl: "https://api.vindhu.test", serverName: "vindhu.test", registrationSharedSecret: "s", passwordPepper: "p" },
+  internalToken: "internal", contactEmail: "privacy@vindhu.test", siteUrl: "https://vindhu.test", smtpUrl: null,
+  mailFrom: "Vindhu <privacy@vindhu.test>", reviewEmail: null, reviewCode: null, testEmails: [], adminEmails: [],
+  idCheck: { apiKey: "k", workflowId: "w", country: "UTO", cardName: "Utopian ID card", monthly: 6 },
+};
+
+describe("the badge", () => {
+  let app: Awaited<ReturnType<typeof buildApp>>;
+  let db: Db;
+  let people = 0;
+  const locked: string[] = [];
+  const logs: string[] = [];
+  /** What the company knows: the check's state by token, and whom it was asked to forget. */
+  const company = { seen: new Map<string, Seen>(), started: [] as string[], forgotten: [] as string[], down: false };
+  const checker: IdChecker = {
+    by: "Checker", about: "About it.",
+    async start(token, returnTo) {
+      expect(returnTo).toBe("https://api.vindhu.test/id-check-done");
+      company.started.push(token);
+      if (company.down) throw new Error("down");
+      company.seen.set(token, { state: "open" });
+      return { sessionId: `s-${token}`, url: `https://check.test/${token}` };
+    },
+    async look(sessionId, token) {
+      expect(sessionId).toBe(`s-${token}`);
+      if (company.down) throw new Error("down");
+      return company.seen.get(token)!;
+    },
+    async forget(token) {
+      if (company.down) throw new Error("down");
+      company.forgotten.push(token);
+    },
+  };
+  const matrix: MatrixAdmin = {
+    async setPassword() { return "created"; }, async deactivateUser() {}, async setLocked(id, on) { if (on) locked.push(id); },
+    async roomState() { return null; }, async deleteRoom() {}, async joinedRooms() { return []; },
+  };
+  const sweep = () => (app as unknown as { sweepIdChecks(): Promise<void> }).sweepIdChecks();
+
+  async function call(method: string, url: string, token?: string, body?: unknown) {
+    const res = await app.inject({
+      method: method as "GET", url, remoteAddress: `10.9.${people % 250}.${(people * 7) % 250}`,
+      headers: token ? { authorization: `Bearer ${token}` } : {}, ...(body === undefined ? {} : { payload: body as object }),
+    });
+    return { status: res.statusCode, body: res.body ? res.json() : null };
+  }
+  const born = "1990-05-12";
+  async function person(gender: "male" | "female", birthDate = born) {
+    const email = `p${++people}@test.vindhu`;
+    const { body: { devCode: code } } = await call("POST", "/v1/auth/email/request", undefined, { email });
+    const { body } = await call("POST", "/v1/auth/email/verify", undefined, { email, code });
+    const me = { token: body.token as string, id: body.userId as string, email, profile: { displayName: `P${people}`, gender, birthDate, maritalStatus: "never_married" } };
+    expect((await call("PUT", "/v1/me/profile", me.token, me.profile)).status).toBe(200);
+    return me;
+  }
+  type Person = Awaited<ReturnType<typeof person>>;
+  const start = (p: Person) => call("POST", "/v1/me/id-check", p.token, { agreed: true });
+  const state = async (p: Person) => (await call("GET", "/v1/me/id-check", p.token)).body;
+  const says = (seen: Seen) => company.seen.set(company.started.at(-1)!, seen);
+  const card = (number: string, gender: "male" | "female", birthDate = born): Seen => ({ state: "yes", card: { number, gender, birthDate } });
+  async function checked(p: Person, number = `N${people}`) {
+    expect((await start(p)).status).toBe(200);
+    says(card(number, p.profile.gender));
+    expect(await state(p)).toEqual({ state: "checked" });
+    return p;
+  }
+
+  beforeEach(async () => {
+    Object.assign(company, { started: [], forgotten: [], down: false });
+    company.seen.clear();
+    locked.length = logs.length = 0;
+    const pg = new PGlite();
+    db = {
+      query: async (sql, params = []) => (await pg.query(sql, params as unknown[])).rows as never,
+      exec: async (sql) => void (await pg.exec(sql)), close: () => pg.close(),
+    };
+    await migrate(db);
+    app = await buildApp({ db, config, matrix, idChecker: checker });
+    app.log.warn = ((...a: unknown[]) => void logs.push(a.map((x) => JSON.stringify(x, (_k, v) => (v instanceof Error ? { ...v, m: v.message } : v))).join())) as never;
+  });
+  afterEach(async () => { await app.close(); await db.close(); });
+
+  it("comes with a card that fits the profile, keeps nothing of it, and has the check deleted", async () => {
+    const p = await person("female");
+    expect((await call("GET", "/v1/me", p.token)).body).toMatchObject({ idCheck: { by: "Checker", about: "About it." }, profile: { idChecked: false, checkedOnly: false } });
+    expect(await state(p)).toEqual({ state: "none" });
+    expect((await call("POST", "/v1/me/id-check", p.token, {})).status).toBe(400);
+    const first = await start(p);
+    expect(first.body).toEqual({ state: "open", url: `https://check.test/${company.started[0]}` });
+    expect(company.started[0]).toMatch(/^[0-9a-f]{32}$/);
+    // Again while it's open: the same one.
+    expect((await start(p)).body).toEqual(first.body);
+    expect(company.started).toHaveLength(1);
+
+    says(card("A123456", "female"));
+    expect(await state(p)).toEqual({ state: "checked" });
+    await vi.waitFor(() => expect(company.forgotten).toEqual(company.started));
+    const profile = (await call("GET", "/v1/me", p.token)).body.profile;
+    expect(profile).toMatchObject({ idChecked: true, birthDate: born });
+    const kept = JSON.stringify([await db.query("SELECT * FROM id_checks"), await db.query("SELECT id_hash, id_checked_at FROM profiles")]);
+    expect(kept).not.toContain("A123456");
+    expect(kept).not.toContain("check.test");
+    expect((await start(p)).body).toEqual({ error: "already_checked" });
+    // The birth date is the card's from now on; the rest of the profile isn't.
+    const saved = await call("PUT", "/v1/me/profile", p.token, { ...p.profile, displayName: "Other", birthDate: "1995-01-01" });
+    expect(saved.body).toMatchObject({ displayName: "Other", birthDate: born, idChecked: true });
+  });
+
+  it("is asked to be deleted again once nobody can add to the check any more, and until it works", async () => {
+    const p = await checked(await person("male"));
+    const token = company.started[0]!;
+    const row = async () => (await db.query<{ delete_at: Date | null; expires_at: Date }>("SELECT delete_at, expires_at FROM id_checks WHERE token = $1", [token]))[0]!;
+    await vi.waitFor(async () => expect((await row()).delete_at).toEqual((await row()).expires_at));
+    await sweep();
+    expect(company.forgotten).toEqual([token]);
+    await db.query("UPDATE id_checks SET expires_at = now() - interval '1 minute', delete_at = now() - interval '1 minute'");
+    company.down = true;
+    await sweep();
+    expect((await row()).delete_at).not.toBeNull();
+    company.down = false;
+    await sweep();
+    expect(company.forgotten).toEqual([token]); // it waits longer after a failure
+    await db.query("UPDATE id_checks SET delete_at = now()");
+    await sweep();
+    expect(company.forgotten).toEqual([token, token]);
+    expect((await row()).delete_at).toBeNull();
+    await db.query("UPDATE id_checks SET started_at = now() - interval '41 days'");
+    await sweep();
+    expect(await db.query("SELECT 1 FROM id_checks")).toEqual([]);
+    expect(await state(p)).toEqual({ state: "checked" });
+  });
+
+  it("says no to a no, tells a mismatch apart, and stops after three", async () => {
+    const p = await person("female");
+    await start(p);
+    says({ state: "no" });
+    expect(await state(p)).toEqual({ state: "failed" });
+    await start(p);
+    says(card("A1", "female", "1990-05-13"));
+    expect(await state(p)).toEqual({ state: "mismatch" });
+    // Left halfway: costs nothing, so it doesn't count.
+    await start(p);
+    says({ state: "over" });
+    expect(await state(p)).toEqual({ state: "none" });
+    await start(p);
+    says(card("A1", "male"));
+    expect(await state(p)).toEqual({ state: "mismatch" });
+    expect(await start(p)).toMatchObject({ status: 429, body: { error: "too_many_tries" } });
+    expect((await call("GET", "/v1/me", p.token)).body.profile.idChecked).toBe(false);
+    await vi.waitFor(() => expect(company.forgotten).toEqual(company.started));
+  });
+
+  it("is for one account per card, without telling the second one why", async () => {
+    const p = await checked(await person("female"), "A777");
+    const q = await person("female");
+    await start(q);
+    says(card("A777", "female"));
+    expect(await state(q)).toEqual({ state: "failed" });
+    expect(logs.join()).not.toMatch(/id_hash|A777/);
+    // Gone with the account it belonged to.
+    expect((await call("DELETE", "/v1/me", p.token)).status).toBe(200);
+    await start(q);
+    says(card("A777", "female"));
+    expect(await state(q)).toEqual({ state: "checked" });
+  });
+
+  it("closes the account of someone under 18, so that a moderator can open it again", async () => {
+    const p = await person("male");
+    await start(p);
+    const young = new Date(Date.now() - 17 * 366 * 86_400_000).toISOString().slice(0, 10);
+    says(card("A1", "male", young));
+    expect(await state(p)).toEqual({ state: "failed" });
+    expect((await call("GET", "/v1/me", p.token)).status).toBe(401);
+    expect(locked).toHaveLength(1);
+    const [report] = await db.query<{ reported: string; reporter: null; reason: string; details: string; status: string }>("SELECT * FROM reports");
+    expect(report).toMatchObject({ reported: p.id, reporter: null, reason: "underage", status: "open" });
+    expect(report!.details).not.toContain(young);
+    expect(await db.query("SELECT 1 FROM users WHERE id = $1", [p.id])).toHaveLength(1);
+  });
+
+  it("never takes trouble at the company for a no", async () => {
+    const p = await person("male");
+    company.down = true;
+    expect(await start(p)).toMatchObject({ status: 503, body: { error: "try_later" } });
+    // It may have started one all the same, so that is deleted too.
+    company.down = false;
+    await sweep();
+    expect(company.forgotten).toEqual(company.started);
+    const { body } = await start(p);
+    company.down = true;
+    expect(await state(p)).toEqual(body);
+    expect((await start(p)).body).toEqual(body);
+    company.down = false;
+    says(card("A1", "male"));
+    expect(await state(p)).toEqual({ state: "checked" });
+  });
+
+  it("notices results of people who didn't come back, and lets go of checks that ran out", async () => {
+    const [p, q] = [await person("male"), await person("male")];
+    await start(p);
+    says(card("A1", "male"));
+    await sweep(); // too soon
+    expect((await call("GET", "/v1/me", p.token)).body.profile.idChecked).toBe(false);
+    await start(q);
+    await db.query("UPDATE id_checks SET started_at = now() - interval '3 minutes'");
+    await db.query("UPDATE id_checks SET expires_at = now() - interval '1 minute', delete_at = now() - interval '1 minute' WHERE user_id = $1", [q.id]);
+    await sweep();
+    expect((await call("GET", "/v1/me", p.token)).body.profile.idChecked).toBe(true);
+    expect(await state(q)).toEqual({ state: "none" });
+    await vi.waitFor(() => expect(new Set(company.forgotten)).toEqual(new Set(company.started)));
+  });
+
+  it("has an open check deleted along with the account", async () => {
+    const p = await person("male");
+    await start(p);
+    expect((await call("DELETE", "/v1/me", p.token)).status).toBe(200);
+    expect(await db.query("SELECT user_id, session_id, url, result FROM id_checks")).toEqual([{ user_id: null, session_id: null, url: null, result: "dropped" }]);
+    await sweep();
+    expect(company.forgotten).toEqual(company.started);
+  });
+
+  it("stops at the month's limit", async () => {
+    for (let i = 0; i < 6; i++) expect((await start(await person("male"))).status).toBe(200);
+    const p = await person("male");
+    expect(await start(p)).toMatchObject({ status: 503, body: { error: "none_left" } });
+    await db.query("UPDATE id_checks SET started_at = started_at - interval '32 days'");
+    expect((await start(p)).status).toBe(200);
+  });
+
+  it("isn't offered without a company", async () => {
+    const without = await buildApp({ db, config, matrix });
+    const p = await person("male");
+    const ask = (method: "GET" | "POST", url: string) => without.inject({ method, url, headers: { authorization: `Bearer ${p.token}` }, ...(method === "POST" ? { payload: { agreed: true } } : {}) });
+    expect((await ask("GET", "/v1/me")).json().idCheck).toBeNull();
+    expect((await ask("POST", "/v1/me/id-check")).json()).toEqual({ error: "not_offered" });
+    expect((await ask("GET", "/v1/me/id-check")).json()).toEqual({ state: "none" });
+    await without.close();
+  });
+
+  it("ID-checked people only: neither sees the other, anywhere, unless there's something between them", async () => {
+    const [her, him, stranger, admirer, match] = [await person("female"), await person("male"), await person("male"), await person("male"), await person("male")];
+    const only = (p: Person, on: boolean) => call("PUT", "/v1/me/checked-only", p.token, { on });
+    expect(await only(her, true)).toMatchObject({ status: 409, body: { error: "id_check_required" } });
+    await checked(her, "A1");
+    await checked(him, "A2");
+    const ids = (r: { body: { profiles: { id: string }[] } }) => r.body.profiles.map((p) => p.id).sort();
+    const discover = async (p: Person) => ids(await call("GET", "/v1/discover", p.token));
+    for (const m of [stranger, admirer]) await call("PUT", `/v1/favorites/${her.id}`, m.token);
+    await call("PUT", `/v1/favorites/${stranger.id}`, her.token);
+    await call("POST", `/v1/interests/${her.id}`, admirer.token);
+    await call("POST", `/v1/interests/${her.id}`, match.token);
+    await call("POST", `/v1/interests/${match.id}/accept`, her.token);
+    expect(await discover(her)).toEqual([him.id, stranger.id].sort());
+    const seen = await call("GET", `/v1/profiles/${her.id}`, stranger.token);
+    expect(seen.body).toMatchObject({ idChecked: true });
+    expect(JSON.stringify(seen.body)).not.toMatch(/checkedOnly|checked_only|birthDate/);
+
+    expect((await only(her, true)).body).toEqual({ on: true });
+    expect((await call("GET", "/v1/me", her.token)).body.profile.checkedOnly).toBe(true);
+    expect(await discover(her)).toEqual([him.id]);
+    expect(await discover(him)).toEqual([her.id]);
+    expect(await discover(stranger)).toEqual([]);
+    for (const [from, to] of [[stranger, her], [her, stranger]] as const) {
+      expect((await call("GET", `/v1/profiles/${to.id}`, from.token)).status).toBe(404);
+      expect((await call("POST", `/v1/interests/${to.id}`, from.token)).status).toBe(404);
+      expect((await call("PUT", `/v1/favorites/${to.id}`, from.token)).status).toBe(404);
+      expect(ids(await call("GET", "/v1/favorites", from.token))).toEqual([]);
+    }
+    await call("POST", `/v1/blocks/${her.id}`, stranger.token);
+    expect((await call("GET", "/v1/blocks", stranger.token)).body.blocked).toEqual([]);
+    await call("DELETE", `/v1/blocks/${her.id}`, stranger.token);
+
+    for (const m of [admirer, match]) expect((await call("GET", `/v1/profiles/${her.id}`, m.token)).status).toBe(200);
+    expect(ids(await call("GET", "/v1/favorites", admirer.token))).toEqual([her.id]);
+    expect((await call("GET", "/v1/interests", her.token)).body.interests).toHaveLength(1);
+    expect((await call("POST", `/v1/interests/${admirer.id}/accept`, her.token)).body.status).toBe("matched");
+    expect((await call("GET", "/v1/matches", match.token)).body.matches[0].profile.id).toBe(her.id);
+
+    await only(her, false);
+    expect(await discover(stranger)).toEqual([her.id]);
+    expect(ids(await call("GET", "/v1/favorites", stranger.token))).toEqual([her.id]);
+  });
+});
+
+describe("Didit, through the relay", () => {
+  const secret = "a-secret-of-the-right-length-0123456789";
+  const env = { SECRET_SHA256: createHash("sha256").update(secret).digest("hex") };
+  const id = "4c5c7f3a-1f82-4f3b-8d8e-1a8d2d2f9b7a";
+  const token = "0123456789abcdef0123456789abcdef";
+  const warnings: string[] = [];
+  const relay = () => new Relay("https://relay.vindhu.test", secret, (m) => warnings.push(m));
+  const didit = () => new DiditChecker({ apiKey: "key-1", workflowId: "w-1", country: "UTO", cardName: "Utopian ID card", relay: relay() });
+  let out: { url: string; init: RequestInit & { headers: Headers } }[] = [];
+  let answer: () => Response = () => Response.json({});
+  let instead: Response | null = null;
+
+  beforeAll(() => {
+    // The server's requests go to the relay, and the relay's own to `answer`.
+    vi.stubGlobal("fetch", async (url: string | URL, init: RequestInit) => {
+      if (String(url).startsWith("https://relay.vindhu.test/")) return instead ?? worker.fetch(new Request(url, init), env);
+      out.push({ url: String(url), init: init as never });
+      return answer();
+    });
+  });
+  afterEach(() => { out = []; instead = null; warnings.length = 0; });
+  afterAll(() => vi.unstubAllGlobals());
+
+  const card = { status: "Approved", document_type: "Identity Card", document_number: "a-123 456", issuing_state: "UTO", date_of_birth: "1990-05-12", gender: "F", warnings: [{ risk: "ADDRESS_NOT_PROCESSED" }] };
+  const decision = (over: object = {}) => ({
+    session_id: id, vendor_data: token, workflow_id: "w-1", status: "Approved",
+    id_verifications: [card], liveness_checks: [{ status: "Approved" }], face_matches: [{ status: "Approved" }], ...over,
+  });
+  const look = (json: object, status = 200) => { answer = () => Response.json(json, { status }); return didit().look(id, token); };
+
+  it("starts a check without telling Didit anything about the person", async () => {
+    answer = () => Response.json({ session_id: id, url: "https://verify.didit.me/session/abc" }, { status: 201 });
+    expect(await didit().start(token, "https://api.vindhu.test/id-check-done")).toEqual({ sessionId: id, url: "https://verify.didit.me/session/abc" });
+    expect(out[0]!.url).toBe("https://verification.didit.me/v3/session/");
+    expect(Object.fromEntries(out[0]!.init.headers)).toEqual({ "content-type": "application/json", "x-api-key": "key-1", "user-agent": "vindhu" });
+    expect(JSON.parse(new TextDecoder().decode(out[0]!.init.body as ArrayBuffer))).toEqual({
+      workflow_id: "w-1", vendor_data: token, callback: "https://api.vindhu.test/id-check-done", session_expiration_time: 3600,
+    });
+    for (const url of ["http://verify.didit.me/x", "https://didit.me.evil.test/x", "https://evildidit.me/x", "https://a@verify.didit.me/x", "javascript:alert(1)", 5]) {
+      answer = () => Response.json({ session_id: id, url }, { status: 201 });
+      await expect(didit().start(token, "x")).rejects.toThrow("isn't what it should be");
+    }
+  });
+
+  it("only takes a clear yes for a yes", async () => {
+    const yes = { state: "yes", card: { number: "A123456", birthDate: "1990-05-12", gender: "female" } };
+    expect(await look(decision())).toEqual(yes);
+    expect(out[0]!.init).toMatchObject({ method: "GET", body: undefined });
+    expect(await look(decision({ status: "APPROVED", id_verifications: [{ status: "Declined" }, card, card] }))).toEqual(yes);
+    for (const no of [
+      { status: "Declined" }, { status: "In Review" }, { id_verifications: null }, { id_verifications: [] }, { liveness_checks: null }, { face_matches: [{ status: "Declined" }] },
+      ...[{ status: "In Review" }, { document_type: "Passport" }, { issuing_state: "ESP" }, { document_number: null }, { date_of_birth: null }, { date_of_birth: "12/05/1990" }, { date_of_birth: "1990-13-40" }, { gender: "U" }]
+        .map((c) => ({ id_verifications: [{ ...card, ...c }] })),
+      { id_verifications: [card, { ...card, document_number: "B999999" }] },
+    ]) expect([no, await look(decision(no))]).toEqual([no, { state: "no" }]);
+    for (const status of ["Not Started", "In Progress", "Awaiting User", "Resubmitted"]) expect(await look(decision({ status }))).toEqual({ state: "open" });
+    for (const status of ["Expired", "Abandoned", "Kyc Expired"]) expect(await look(decision({ status }))).toEqual({ state: "over" });
+    expect(await look({ detail: "Not found." }, 404)).toEqual({ state: "over" });
+  });
+
+  it("throws at anything else, without a word of the answer", async () => {
+    for (const other of [{ vendor_data: "f".repeat(32) }, { workflow_id: "w-2" }, { session_id: "x" }, { status: "New Status" }]) {
+      await expect(look(decision(other))).rejects.toThrow(/^Didit (showed a different check|gave a status we don't know)$/);
+    }
+    for (const status of [400, 401, 403, 429, 500]) await expect(look(decision(), status)).rejects.toThrow(`Didit didn't show a check: ${status}`);
+    // From the relay or Cloudflare rather than Didit: even a 404 or a 200 means nothing.
+    for (const status of [200, 404, 502]) {
+      instead = Response.json({ deleted: 1 }, { status });
+      await expect(didit().look(id, token)).rejects.toThrow(`relay ${status}`);
+      instead = Response.json({ deleted: 1 }, { status });
+      await expect(didit().forget(token)).rejects.toThrow(`relay ${status}`);
+    }
+  });
+
+  it("deletes the person, not only the check", async () => {
+    answer = () => Response.json({ deleted: 1, deleted_verifications: 1 });
+    await didit().forget(token);
+    expect([out[0]!.url, new TextDecoder().decode(out[0]!.init.body as ArrayBuffer)]).toEqual(["https://verification.didit.me/v3/users/delete/", `{"vendor_data_list":["${token}"]}`]);
+    answer = () => Response.json({ deleted: 0 }); // already gone
+    await didit().forget(token);
+    for (const [body, status] of [[{ detail: "x" }, 409], [{}, 503], [{}, 200]] as const) {
+      answer = () => Response.json(body, { status });
+      await expect(didit().forget(token)).rejects.toThrow("Didit didn't delete a check");
+    }
+  });
+
+  it("the relay lets through those three and nothing else", async () => {
+    const ask = async (method: string, path: string, body?: string) =>
+      (await worker.fetch(new Request(`https://relay.vindhu.test/didit${path}`, { method, body, headers: { "x-relay-secret": secret } }), env)).status;
+    answer = () => Response.json({});
+    for (const [method, path, body] of [
+      ["GET", "/v3/session/"], ["GET", "/v3/sessions/"], ["GET", "/v3/users/"], ["POST", `/v3/session/${id}/decision/`, "{}"], ["DELETE", `/v3/session/${id}/delete/`], ["GET", `/v3/session/${id}/decision/?a=b`],
+      ["GET", "/v3/session/../users/"], ["PATCH", "/v3/session/", "{}"], ["GET", "/v3/users/delete/"],
+      ["POST", "/v3/users/delete/", '{"delete_all":true}'], ["POST", "/v3/users/delete/", "{}"], ["POST", "/v3/users/delete/", `{"vendor_data_list":["${token}"],"delete_all":true}`],
+      ["POST", "/v3/users/delete/", `{"vendor_data_list":["${token}","${token}"]}`], ["POST", "/v3/users/delete/", '{"vendor_data_list":["x"]}'],
+    ] as const) expect([method, path, body, await ask(method, path, body)]).toEqual([method, path, body, 404]);
+    expect(out).toEqual([]);
+    // The others still only take what they did.
+    expect((await worker.fetch(new Request("https://relay.vindhu.test/google-auth/token", { headers: { "x-relay-secret": secret } }), env)).status).toBe(404);
+  });
+
+  it("is off without the relay or with half its settings, and says so without showing them", () => {
+    const env = { DIDIT_API_KEY: "sk_very_secret", DIDIT_WORKFLOW_ID: "w-1", ID_CHECK_COUNTRY: "UTO" };
+    const warn = (m: string) => warnings.push(m);
+    const settings = parseIdCheck(env, warn);
+    expect(settings).toMatchObject({ country: "UTO", monthly: 30, cardName: "national ID card" });
+    expect(openIdChecker(settings, relay(), warn)?.by).toBe("Didit");
+    expect(warnings).toEqual([]);
+    expect(parseIdCheck({}, warn)).toBeNull();
+    expect(warnings).toEqual([]);
+    for (const none of [null, "unusable"] as const) expect(openIdChecker(settings, none, warn)).toBeUndefined();
+    for (const wrong of [{ DIDIT_WORKFLOW_ID: "" }, { ID_CHECK_COUNTRY: "Utopia" }, { ID_CHECK_MONTHLY_LIMIT: "many" }, { DIDIT_API_KEY: "a b" }]) expect(parseIdCheck({ ...env, ...wrong }, warn)).toBeNull();
+    expect(warnings).toHaveLength(6);
+    expect(warnings.join()).not.toContain("secret");
+  });
+});

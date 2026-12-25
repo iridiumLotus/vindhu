@@ -539,23 +539,8 @@ ${evidenceHtml(r)}${closed}${actions}
   // ---- People ---------------------------------------------------------------
 
   // In turn with chat setup: one under way would otherwise make an unlocked chat account after this.
-  const setBanned = (id: string, banned: boolean) => inTurn(id, () => changeBan(id, banned));
-  async function changeBan(id: string, banned: boolean): Promise<string | null> {
-    const rows = await db.query(
-      `UPDATE users SET banned = $2, banned_at = CASE WHEN $2 THEN now() ELSE NULL END WHERE id = $1 RETURNING 1`,
-      [id, banned],
-    );
-    if (rows.length === 0) return "That account no longer exists.";
-    if (banned) await db.query("DELETE FROM push_devices WHERE user_id = $1", [id]);
-    try {
-      // Locking stops a banned person chatting in rooms they're already in.
-      await matrix.setLocked(matrixUserId(id, config.matrix.serverName), banned);
-    } catch (e) {
-      app.log.warn({ err: e, id }, "matrix lock change failed");
-      return `Saved, but the chat account couldn't be ${banned ? "locked" : "unlocked"}. Try again.`;
-    }
-    return null;
-  }
+  const setBanned = (id: string, banned: boolean) =>
+    inTurn(id, () => changeBan({ db, config, matrix, log: (e) => app.log.warn({ err: e, id }, "matrix lock change failed") }, id, banned));
 
   app.post(
     "/admin/users/:id/ban",
@@ -648,6 +633,28 @@ ${against.map((r) => reportCard(r, true)).join("\n") || `<p class="muted">None.<
  * REPORT_NOTICE_MINUTES so a flood of reports can't flood them. It goes to Discord when a webhook
  * is set, and by email when there's none or Discord didn't take it.
  */
+/** Bans or unbans someone. Call it in turn with their chat setup. Returns what went wrong, for a moderator to read. */
+export async function changeBan(
+  { db, config, matrix, log }: { db: Db; config: Config; matrix: MatrixAdmin; log: (e: unknown) => void },
+  id: string,
+  banned: boolean,
+): Promise<string | null> {
+  const rows = await db.query(
+    `UPDATE users SET banned = $2, banned_at = CASE WHEN $2 THEN now() ELSE NULL END WHERE id = $1 RETURNING 1`,
+    [id, banned],
+  );
+  if (rows.length === 0) return "That account no longer exists.";
+  if (banned) await db.query("DELETE FROM push_devices WHERE user_id = $1", [id]);
+  try {
+    // Locking stops a banned person chatting in rooms they're already in.
+    await matrix.setLocked(matrixUserId(id, config.matrix.serverName), banned);
+  } catch (e) {
+    log(e);
+    return `Saved, but the chat account couldn't be ${banned ? "locked" : "unlocked"}. Try again.`;
+  }
+  return null;
+}
+
 export async function notifyModerators(deps: { db: Db; config: Config; mailer: Mailer; log: (e: unknown) => void }) {
   const { db, config, mailer } = deps;
   if (config.adminEmails.length === 0 && !config.reportDiscordWebhook) return;

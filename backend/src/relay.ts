@@ -1,8 +1,8 @@
 /**
- * The relay in deploy/relay/worker.js: requests to Apple, Google and Discord go through it, so they
- * see its address and not this server's.
+ * The relay in deploy/relay/worker.js: requests to Apple, Google, Discord and Didit go through it, so
+ * they see its address and not this server's.
  */
-export type RelayPlace = "apple" | "google" | "google-auth" | "discord";
+export type RelayPlace = "apple" | "google" | "google-auth" | "discord" | "didit";
 
 /** On every answer that really comes from the place it was for. */
 export const RELAY_MARK = "x-relay-answer";

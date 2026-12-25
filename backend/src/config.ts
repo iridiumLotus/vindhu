@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { parseEmailProviders } from "./emailProviders.js";
+import { parseIdCheck, type IdCheckConfig } from "./idCheck.js";
 import type { PushConfig } from "./push.js";
 import { parseRelay, type Relay } from "./relay.js";
 
@@ -79,7 +80,9 @@ export interface Config {
   reportDiscordWebhook?: string | null;
   /** Phone notifications. Without a key for Apple or Google, that app simply doesn't offer them. */
   push?: PushConfig;
-  /** Stands between this server and Apple, Google and Discord. See relay.ts for "unusable". */
+  /** The optional "ID checked" badge. Unset = not offered. */
+  idCheck?: IdCheckConfig | null;
+  /** Stands between this server and Apple, Google, Discord and Didit. See relay.ts for "unusable". */
   relay?: Relay | "unusable" | null;
   /**
    * This container's default gateway (Docker's bridge address), read from /proc/net/route. Docker
@@ -150,6 +153,7 @@ export function loadConfig(): Config {
     adminUrl: process.env.ADMIN_URL || null,
     reportDiscordWebhook: parseDiscordWebhook(process.env.REPORT_DISCORD_WEBHOOK),
     push: parsePush(process.env),
+    idCheck: parseIdCheck(process.env),
     relay: parseRelay(process.env),
     dockerGateway: readDefaultGateway(),
   };
