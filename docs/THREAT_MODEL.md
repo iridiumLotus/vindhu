@@ -62,7 +62,7 @@ So a forced reset either gets nothing, or makes the victim's matches see a secur
    - **Look up another account's chat devices.** This shows whether someone has set up chat and when they reinstall or move phones. Device names say only "Vindhu".
    - **Send device-to-device messages to any account.** The apps ignore these unless they come from a match.
 4. **The other person.** Encryption can't stop a match from screenshotting or photographing a chat. The Android app blocks screenshots on chat and recovery-key screens. iOS can't block screenshots, but the app hides chats and photos in the app-switcher preview. Neither stops a second phone photographing the screen.
-5. **Moderation of chats is report-based.** Offensive text on a profile is swapped for something silly before it is saved, but nobody can scan encrypted chats. Abuse handling relies on reports, blocking, rate limits and the match gate.
+5. **Moderation of chats is report-based.** Offensive text on a profile is swapped for something silly before it is saved, but nobody can scan encrypted chats, photos included. The apps keep a received photo covered, and don't download it, until it's tapped; it can be reported without being opened. A report never includes the photo itself. Abuse handling relies on reports, blocking, rate limits and the match gate.
 6. **Names are whatever people type.** A hidden name is revealed only once both people have shared, but nothing checks that a shared name is real. Someone can share a made-up name, see their match's real one, then unmatch. Hidden names stop strangers from seeing your name; they can't prove who the other person is. Meet safely and verify in person.
 
 ## Server-side guarantees

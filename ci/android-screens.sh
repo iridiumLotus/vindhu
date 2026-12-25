@@ -15,10 +15,12 @@ adb shell settings put global hide_error_dialogs 1 || true
 adb shell am start -W -n org.vindhu.app/.MainActivity -e demo welcome >/dev/null
 sleep 90
 
+python3 ci/android-photo-check.py "$OUT" || echo "::error::The received photo check failed"
+
 in_front() { adb shell dumpsys activity activities | grep -E "mResumedActivity|topResumedActivity" | grep -q org.vindhu.app; }
 
 for theme in dark light; do
-  for screen in welcome terms discover detail interests chats chat verify me; do
+  for screen in welcome terms discover detail interests chats chat photo verify me; do
     for attempt in 1 2 3; do
       adb shell am force-stop org.vindhu.app
       adb shell am start -W -n org.vindhu.app/.MainActivity -e demo "$screen" -e theme "$theme" >/dev/null

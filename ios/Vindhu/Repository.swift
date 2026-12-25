@@ -252,5 +252,14 @@ enum DemoData {
             ChatMessage(id: "5", body: "That sounds amazing. Maybe our families could meet first 😄", isOwn: true, timestamp: today(20)),
             ChatMessage(id: "6", body: "I'd like that. Let's plan it for Friday.", isOwn: false, timestamp: today(25)),
         ],
+        "m2": [
+            ChatMessage(id: "1", body: "Assalaamu alaikum! How was the trip?", isOwn: true, timestamp: today(0)),
+            ChatMessage(id: "2", body: "Wa alaikumussalaam! Calm sea the whole way. Look:", isOwn: false, timestamp: today(4)),
+            ChatMessage(id: "3", body: "Photo", isOwn: false, timestamp: today(5),
+                        photo: ChatPhoto(source: "demo-theirs", thumbnail: nil, width: 1200, height: 900)),
+            ChatMessage(id: "4", body: "Beautiful. This was my evening:", isOwn: true, timestamp: today(9)),
+            ChatMessage(id: "5", body: "Photo", isOwn: true, timestamp: today(10),
+                        photo: ChatPhoto(source: "demo-mine", thumbnail: nil, width: 900, height: 1200)),
+        ],
     ]
 }

@@ -1,6 +1,11 @@
 package org.vindhu.app.chat
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Shader
 import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -20,6 +25,7 @@ import org.matrix.rustcomponents.sdk.QueueWedgeError
 import org.matrix.rustcomponents.sdk.ShieldState
 import uniffi.matrix_sdk_ui.TimelineEventShieldStateCode
 import uniffi.matrix_sdk_crypto.CollectStrategy
+import java.io.ByteArrayOutputStream
 import java.security.SecureRandom
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.awaitClose
@@ -240,7 +246,18 @@ class DemoChatService : ChatService {
     }
 
     override suspend fun photoBytes(photo: ChatPhoto, thumbnail: Boolean): ByteArray =
-        demoPhotos[if (thumbnail) photo.thumbnail ?: photo.source else photo.source] ?: throw FriendlyException("Photo not found.")
+        demoPhotos[if (thumbnail) photo.thumbnail ?: photo.source else photo.source]
+            ?: if (photo.source.startsWith("demo-")) samplePhoto(photo) else throw FriendlyException("Photo not found.")
+
+    /** The sample chats' photos: a plain sunset, drawn here so the app needs no picture for it. */
+    private fun samplePhoto(photo: ChatPhoto): ByteArray {
+        val bitmap = Bitmap.createBitmap(photo.width, photo.height, Bitmap.Config.ARGB_8888)
+        val h = photo.height.toFloat()
+        val colors = intArrayOf(0xFF5B3A8C.toInt(), 0xFFF2A65A.toInt(), 0xFF1F6F8B.toInt(), 0xFF0B3C49.toInt())
+        val paint = Paint().apply { shader = LinearGradient(0f, 0f, 0f, h, colors, floatArrayOf(0f, 0.6f, 0.62f, 1f), Shader.TileMode.CLAMP) }
+        Canvas(bitmap).drawRect(0f, 0f, photo.width.toFloat(), h, paint)
+        return ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.JPEG, 85, it) }.toByteArray()
+    }
 
     override suspend fun retrySend(match: Match, messageId: String) {
         val flow = flowFor(match.id)

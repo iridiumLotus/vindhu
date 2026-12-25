@@ -13,6 +13,9 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.BrokenImage
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Flag
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.ui.geometry.Offset
@@ -37,6 +40,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -64,6 +69,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -284,7 +290,7 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
                     val day = m.day()
                     Column {
                         if (messages.getOrNull(i - 1)?.day() != day) DayHeading(day)
-                        Bubble(m, live.profile.displayName, backupNote, onOpenPhoto = { viewing = it }, onRetry = {
+                        Bubble(m, live.profile.displayName, backupNote, onOpenPhoto = { viewing = it }, onReport = { reporting = true }, onRetry = {
                             scope.launch {
                                 runCatching { container.chat.retrySend(match, m.id) }
                                     .onFailure { error = it.userMessage("Couldn't send it. Check your connection and try again.") }
@@ -678,7 +684,10 @@ private fun DayHeading(day: LocalDate) {
 }
 
 @Composable
-private fun Bubble(m: ChatMessage, theirName: String, backupNote: Boolean, onOpenPhoto: (ChatPhoto) -> Unit, onRetry: () -> Unit) {
+private fun Bubble(
+    m: ChatMessage, theirName: String, backupNote: Boolean,
+    onOpenPhoto: (ChatPhoto) -> Unit, onReport: () -> Unit, onRetry: () -> Unit,
+) {
     val context = LocalContext.current
     // 12 or 24 hours, as set on the phone.
     val time = remember(m.timestamp) { android.text.format.DateFormat.getTimeFormat(context).format(Date(m.timestamp)) }
@@ -689,7 +698,7 @@ private fun Bubble(m: ChatMessage, theirName: String, backupNote: Boolean, onOpe
         time,
     ).joinToString(". ")
     Column(Modifier.fillMaxWidth(), horizontalAlignment = if (m.isOwn) Alignment.End else Alignment.Start) {
-        Box(Modifier.semantics(mergeDescendants = true) { contentDescription = spoken }) { BubbleBody(m, onOpenPhoto, onRetry) }
+        Box(Modifier.semantics(mergeDescendants = true) { contentDescription = spoken }) { BubbleBody(m, onOpenPhoto, onReport, onRetry) }
         Text(
             time,
             style = MaterialTheme.typography.labelSmall,
@@ -709,7 +718,7 @@ private fun Bubble(m: ChatMessage, theirName: String, backupNote: Boolean, onOpe
 }
 
 @Composable
-private fun BubbleBody(m: ChatMessage, onOpenPhoto: (ChatPhoto) -> Unit, onRetry: () -> Unit) {
+private fun BubbleBody(m: ChatMessage, onOpenPhoto: (ChatPhoto) -> Unit, onReport: () -> Unit, onRetry: () -> Unit) {
     val palette = LocalPalette.current
     val shape = RoundedCornerShape(
         topStart = 18.dp, topEnd = 18.dp,
@@ -717,7 +726,8 @@ private fun BubbleBody(m: ChatMessage, onOpenPhoto: (ChatPhoto) -> Unit, onRetry
     )
     Row(Modifier.fillMaxWidth(), horizontalArrangement = if (m.isOwn) Arrangement.End else Arrangement.Start) {
         if (m.photo != null && !m.undecryptable) {
-            PhotoBubble(m, m.photo, shape, onOpen = { onOpenPhoto(m.photo) }, onRetry = onRetry)
+            if (!m.isOwn && !PhotoMemory.isShown(m.photo)) CoveredPhoto(m.photo, shape, onShow = { PhotoMemory.show(m.photo) }, onReport = onReport)
+            else PhotoBubble(m, m.photo, shape, onOpen = { onOpenPhoto(m.photo) }, onRetry = onRetry)
             return@Row
         }
         val text = if (m.undecryptable) "🔒 Waiting for this message's key…" else m.body
@@ -766,11 +776,20 @@ internal object PhotoMemory {
         override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4 / 1024
     }
 
+    /** Photos from the other person that were tapped to be seen. Until then each one is covered; see [CoveredPhoto]. */
+    private val shown = mutableStateMapOf<String, Unit>()
+
+    fun isShown(photo: ChatPhoto) = photo.source in shown
+    fun show(photo: ChatPhoto) { shown[photo.source] = Unit }
+
     operator fun get(key: String): ImageBitmap? = cache.get(key)
     operator fun set(key: String, value: ImageBitmap) { cache.put(key, value) }
 
     /** On sign-out, account deletion and account switch: no decrypted photo outlives the session. */
-    fun clear() = cache.evictAll()
+    fun clear() {
+        cache.evictAll()
+        shown.clear()
+    }
 }
 
 /** Loads a chat photo (or its thumbnail), decrypting it on the phone. Null while loading; [failed] if it can't be. */
@@ -807,19 +826,56 @@ private fun decodeScaled(bytes: ByteArray): android.graphics.Bitmap? {
     return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
 }
 
+/** Keeps the photo's shape, within sensible limits, so very tall or wide photos don't take over the chat. */
+private val ChatPhoto.bubbleRatio: Float
+    get() = if (width > 0 && height > 0) (width.toFloat() / height).coerceIn(0.6f, 1.8f) else 1f
+
+/**
+ * A photo from the other person, before it's tapped: nobody should see one they didn't choose to open.
+ * It isn't downloaded or decrypted until then, and can be reported without being seen.
+ */
+@Composable
+private fun CoveredPhoto(photo: ChatPhoto, shape: RoundedCornerShape, onShow: () -> Unit, onReport: () -> Unit) {
+    val palette = LocalPalette.current
+    val reportHeight = 48.dp
+    Column(Modifier.width(240.dp).clip(shape).background(palette.raised)) {
+        Column(
+            Modifier.fillMaxWidth()
+                .heightIn(min = maxOf(240.dp / photo.bubbleRatio - reportHeight, 96.dp))
+                .clickable(role = Role.Button, onClickLabel = "Show photo", onClick = onShow)
+                .padding(12.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Icon(Icons.Rounded.VisibilityOff, null, tint = palette.textMuted, modifier = Modifier.size(28.dp))
+            Spacer(Modifier.height(6.dp))
+            Text("Hidden photo", color = palette.text, style = MaterialTheme.typography.titleSmall)
+            Text("Tap to view", color = palette.textMuted, style = MaterialTheme.typography.bodySmall)
+        }
+        HorizontalDivider(color = palette.line)
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = reportHeight).clickable(role = Role.Button, onClick = onReport),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            Icon(Icons.Rounded.Flag, null, tint = palette.textMuted, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Report", color = palette.textMuted, style = MaterialTheme.typography.labelLarge)
+        }
+    }
+}
+
 @Composable
 private fun PhotoBubble(m: ChatMessage, photo: ChatPhoto, shape: RoundedCornerShape, onOpen: () -> Unit, onRetry: () -> Unit) {
     val palette = LocalPalette.current
     val (image, failed) = rememberChatPhoto(photo, thumbnail = true)
-    // Keeps the photo's shape, within sensible limits, so very tall or wide photos don't take over the chat.
-    val ratio = if (photo.width > 0 && photo.height > 0) (photo.width.toFloat() / photo.height).coerceIn(0.6f, 1.8f) else 1f
     val tap = when {
         m.isOwn && m.failed -> Modifier.clickable(role = Role.Button, onClickLabel = "Try sending again", onClick = onRetry)
         image != null -> Modifier.clickable(role = Role.Image, onClickLabel = "Open photo", onClick = onOpen)
         else -> Modifier
     }
     Box(
-        Modifier.width(240.dp).aspectRatio(ratio).clip(shape)
+        Modifier.width(240.dp).aspectRatio(photo.bubbleRatio).clip(shape)
             .background(if (m.isOwn) palette.accent else palette.raised)
             .then(tap),
         contentAlignment = Alignment.Center,

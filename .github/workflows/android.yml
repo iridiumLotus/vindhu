@@ -3,9 +3,9 @@ name: android
 on:
   push:
     branches: [main]
-    paths: ['android/**', '.github/workflows/android.yml', 'ci/android-screens.sh']
+    paths: ['android/**', '.github/workflows/android.yml', 'ci/android-screens.sh', 'ci/android-photo-check.py']
   pull_request:
-    paths: ['android/**', '.github/workflows/android.yml', 'ci/android-screens.sh']
+    paths: ['android/**', '.github/workflows/android.yml', 'ci/android-screens.sh', 'ci/android-photo-check.py']
   workflow_dispatch:
 
 permissions:

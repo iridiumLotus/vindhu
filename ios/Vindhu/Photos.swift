@@ -1,5 +1,6 @@
 import Foundation
 import ImageIO
+import Observation
 import UIKit
 
 /// Longest side of a sent photo, and of its thumbnail, in pixels.
@@ -79,5 +80,21 @@ enum PhotoMemory {
     }
 
     /// On sign-out, account deletion and account switch: no decrypted photo outlives the session.
-    static func clear() { cache.removeAllObjects() }
+    @MainActor static func clear() {
+        cache.removeAllObjects()
+        ShownPhotos.shared.clear()
+    }
+}
+
+/// Photos from the other person that were tapped to be seen, while the app runs. Until then each
+/// one is covered; see `CoveredPhoto`.
+@MainActor
+@Observable
+final class ShownPhotos {
+    static let shared = ShownPhotos()
+    private var sources: Set<String> = []
+
+    func contains(_ photo: ChatPhoto) -> Bool { sources.contains(photo.source) }
+    func show(_ photo: ChatPhoto) { sources.insert(photo.source) }
+    func clear() { sources = [] }
 }

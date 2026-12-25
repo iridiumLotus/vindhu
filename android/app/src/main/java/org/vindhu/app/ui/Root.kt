@@ -202,7 +202,7 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
     val palette = LocalPalette.current
     val initialTab = when (vm.demoStart) {
         DemoStart.Interests -> Tab.Interests
-        DemoStart.Chats, DemoStart.Chat, DemoStart.Verify -> Tab.Chats
+        DemoStart.Chats, DemoStart.Chat, DemoStart.Photo, DemoStart.Verify -> Tab.Chats
         DemoStart.Me -> Tab.Me
         else -> Tab.Discover
     }
@@ -210,7 +210,16 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
     var tab by rememberSaveable { mutableStateOf(initialTab) }
     var overlay by rememberSaveable(stateSaver = OverlaySaver) { mutableStateOf<Overlay?>(null) }
     val me = ready.me
-    var openFirstChat by rememberSaveable { mutableStateOf(vm.demoStart == DemoStart.Chat || vm.demoStart == DemoStart.Verify) }
+    // Which chat a demo launch opens, if any.
+    var openChat by rememberSaveable {
+        mutableStateOf(
+            when (vm.demoStart) {
+                DemoStart.Chat, DemoStart.Verify -> 0
+                DemoStart.Photo -> 1
+                else -> null
+            },
+        )
+    }
     var confirmSignOut by rememberSaveable { mutableStateOf(false) }
 
     val chat = vm.container.chat
@@ -299,8 +308,8 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
                     )
                     Tab.Chats -> ChatsScreen(
                         onOpen = { overlay = Overlay.Chat(it) },
-                        autoOpenFirst = openFirstChat,
-                        onAutoOpened = { openFirstChat = false },
+                        autoOpen = openChat,
+                        onAutoOpened = { openChat = null },
                     )
                     Tab.Me -> MeScreen(
                         me = me,

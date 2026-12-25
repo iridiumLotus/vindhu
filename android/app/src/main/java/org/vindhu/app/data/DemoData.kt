@@ -124,6 +124,13 @@ private object Men {
             ChatMessage("5", "That sounds amazing. Maybe our families could meet first 😄", true, today(20)),
             ChatMessage("6", "I'd like that. Let's plan it for Friday.", false, today(25)),
         ),
+        "m2" to listOf(
+            ChatMessage("1", "Assalaamu alaikum! How was the trip?", true, today(0)),
+            ChatMessage("2", "Wa alaikumussalaam! Calm sea the whole way. Look:", false, today(4)),
+            ChatMessage("3", "Photo", false, today(5), photo = ChatPhoto("demo-theirs", null, 1200, 900)),
+            ChatMessage("4", "Beautiful. This was my evening:", true, today(9)),
+            ChatMessage("5", "Photo", true, today(10), photo = ChatPhoto("demo-mine", null, 900, 1200)),
+        ),
     )
 }
 

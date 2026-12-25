@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import Security
+import UIKit
 import os
 import MatrixRustSDK
 
@@ -167,6 +168,21 @@ final class DemoChatService: ChatService {
 
     private var demoPhotos: [String: Data] = [:]
 
+    /// The sample chats' photos: a plain sunset, drawn here so the app needs no picture for it.
+    private func samplePhoto(_ photo: ChatPhoto) -> Data? {
+        let size = CGSize(width: photo.width, height: photo.height)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+            let horizon = size.height * 0.6
+            UIColor(red: 0.95, green: 0.65, blue: 0.35, alpha: 1).setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: size.width, height: horizon))
+            UIColor(red: 0.12, green: 0.44, blue: 0.55, alpha: 1).setFill()
+            ctx.fill(CGRect(x: 0, y: horizon, width: size.width, height: size.height - horizon))
+        }
+        return image.jpegData(compressionQuality: 0.85)
+    }
+
     func sendPhoto(_ photo: PreparedPhoto, to match: Match) async throws {
         let key = "demo-\(UUID().uuidString)"
         demoPhotos[key] = photo.jpeg
@@ -185,7 +201,8 @@ final class DemoChatService: ChatService {
     }
 
     func photoData(_ photo: ChatPhoto, thumbnail: Bool) async throws -> Data {
-        guard let data = demoPhotos[thumbnail ? photo.thumbnail ?? photo.source : photo.source] else { throw PhotoError.unreadable }
+        if let data = demoPhotos[thumbnail ? photo.thumbnail ?? photo.source : photo.source] { return data }
+        guard photo.source.hasPrefix("demo-"), let data = samplePhoto(photo) else { throw PhotoError.unreadable }
         return data
     }
 

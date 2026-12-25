@@ -510,7 +510,9 @@ struct ChatView: View {
         let text = m.undecryptable ? "🔒 Waiting for this message's key…" : m.body
         HStack {
             if m.isOwn { Spacer(minLength: 60) }
-            if let photo = m.photo, !m.undecryptable {
+            if let photo = m.photo, !m.undecryptable, !m.isOwn, !ShownPhotos.shared.contains(photo) {
+                CoveredPhoto(photo: photo, spoken: spoken(m), onShow: { ShownPhotos.shared.show(photo) }, onReport: { reporting = true })
+            } else if let photo = m.photo, !m.undecryptable {
                 PhotoBubble(message: m, photo: photo, status: sendStatus(m), spoken: spoken(m)) {
                     if m.failed { retry(m) } else { viewing = photo }
                 }
@@ -651,6 +653,55 @@ private func dayLabel(_ day: Date) -> String {
 
 extension ChatPhoto: Identifiable {
     var id: String { source }
+
+    /// Keeps the photo's shape, within sensible limits, so very tall or wide photos don't take over the chat.
+    fileprivate var bubbleRatio: CGFloat {
+        guard width > 0, height > 0 else { return 1 }
+        return min(max(CGFloat(width) / CGFloat(height), 0.6), 1.8)
+    }
+}
+
+/// A photo from the other person, before it's tapped: nobody should see one they didn't choose to
+/// open. It isn't downloaded or decrypted until then, and can be reported without being seen.
+private struct CoveredPhoto: View {
+    @Environment(\.colorScheme) private var scheme
+    var photo: ChatPhoto
+    /// Who sent it and when, for VoiceOver.
+    var spoken: String
+    var onShow: () -> Void
+    var onReport: () -> Void
+
+    private let reportHeight: CGFloat = 44
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Button(action: onShow) {
+                VStack(spacing: 4) {
+                    Image(systemName: "eye.slash").font(.title2).foregroundStyle(Palette.muted)
+                    Text("Hidden photo").font(.subheadline.weight(.medium))
+                    Text("Tap to view").font(.caption).foregroundStyle(Palette.muted)
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, minHeight: max(240 / photo.bubbleRatio - reportHeight, 96))
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(spoken). Hidden")
+            .accessibilityHint("Shows the photo")
+            Rectangle().fill(Palette.of(scheme).line).frame(height: 1)
+            Button(action: onReport) {
+                Label("Report", systemImage: "flag")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(Palette.muted)
+                    .frame(maxWidth: .infinity, minHeight: reportHeight)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+        }
+        .frame(width: 240)
+        .background(Palette.of(scheme).raised)
+        .clipShape(UnevenRoundedRectangle(topLeadingRadius: 18, bottomLeadingRadius: 6, bottomTrailingRadius: 18, topTrailingRadius: 18))
+    }
 }
 
 /// A chat photo (or its thumbnail), decrypted on the phone and kept in memory only.
@@ -699,12 +750,6 @@ private struct PhotoBubble: View {
     var spoken: String
     var onTap: () -> Void
 
-    /// Keeps the photo's shape, within sensible limits, so very tall or wide photos don't take over the chat.
-    private var ratio: CGFloat {
-        guard photo.width > 0, photo.height > 0 else { return 1 }
-        return min(max(CGFloat(photo.width) / CGFloat(photo.height), 0.6), 1.8)
-    }
-
     private var shape: UnevenRoundedRectangle {
         message.isOwn
             ? UnevenRoundedRectangle(topLeadingRadius: 18, bottomLeadingRadius: 18, bottomTrailingRadius: 6, topTrailingRadius: 18)
@@ -714,7 +759,7 @@ private struct PhotoBubble: View {
     var body: some View {
         Button(action: onTap) {
             Color.clear
-                .frame(width: 240, height: 240 / ratio)
+                .frame(width: 240, height: 240 / photo.bubbleRatio)
                 .overlay { ChatPhotoImage(photo: photo, thumbnail: true, contentMode: .fill) }
                 .background(message.isOwn ? Palette.of(scheme).accent : Palette.of(scheme).raised)
                 .clipShape(shape)

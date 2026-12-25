@@ -83,6 +83,15 @@ struct MainTabs: View {
 
     init(me: Profile) { _me = State(initialValue: me) }
 
+    /// Which chat a demo launch opens, if any.
+    private var demoChat: Int? {
+        switch model.demoStart {
+        case .chat, .verify: 0
+        case .photo: 1
+        default: nil
+        }
+    }
+
     /// To Chats after accepting, but not away from a tab opened meanwhile.
     private func matched() {
         matchedNow += 1
@@ -103,7 +112,7 @@ struct MainTabs: View {
             }
             .badge(waiting)
             Tab("Chats", systemImage: "bubble.left.and.bubble.right.fill", value: MainTab.chats) {
-                NavigationStack { ChatsView(autoOpenFirst: model.demoStart == .chat || model.demoStart == .verify, onLeftMatch: { comebacks += 1 }).noticeHost(notices) }
+                NavigationStack { ChatsView(autoOpen: demoChat, onLeftMatch: { comebacks += 1 }).noticeHost(notices) }
             }
             .badge(model.chat.activity.unread.count)
             Tab("Me", systemImage: "person.crop.circle", value: MainTab.me) {
@@ -127,7 +136,7 @@ struct MainTabs: View {
         .onAppear {
             switch model.demoStart {
             case .interests: tab = .interests
-            case .chats, .chat, .verify: tab = .chats
+            case .chats, .chat, .photo, .verify: tab = .chats
             case .me: tab = .me
             default: break
             }

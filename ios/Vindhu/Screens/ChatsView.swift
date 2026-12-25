@@ -2,7 +2,8 @@ import SwiftUI
 
 struct ChatsView: View {
     @Environment(AppModel.self) private var model
-    var autoOpenFirst: Bool
+    /// Which chat a demo launch opens, if any.
+    var autoOpen: Int?
     var onLeftMatch: () -> Void = {}
 
     @State private var matches: [Match]?
@@ -52,9 +53,9 @@ struct ChatsView: View {
         .navigationDestination(item: $open) { ChatView(match: $0, autoVerify: model.demoStart == .verify, onLeftMatch: onLeftMatch) }
         .task {
             await load()
-            if autoOpenFirst, !didAutoOpen, let first = matches?.first {
+            if let autoOpen, !didAutoOpen, let matches, matches.indices.contains(autoOpen) {
                 didAutoOpen = true
-                open = first
+                open = matches[autoOpen]
             }
         }
         // A new message can be the first in a chat that had none.

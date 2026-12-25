@@ -12,7 +12,7 @@ A free, open-source marriage app with end-to-end encrypted chat, for Android and
 - **Free to talk once you match.** No coins and no paywall on conversations. Spam is kept down by mutual interest, rate limits and blocking instead.
 - **Chats are end-to-end encrypted.** Messages are encrypted on the phone with the [Matrix](https://matrix.org) protocol. The server only ever stores ciphertext.
 - **Share only what you want.** Only name, gender, age and marital status are required. Your birth date is never shown, and you can hide your name until you and a match both choose to share.
-- **No photos before a match.** Everyone customizes their card with a flower or sea scene and a colour instead. After a match, photos can be sent in the encrypted chat.
+- **No photos before a match.** Everyone customizes their card with a flower or sea scene and a colour instead. After a match, photos can be sent in the encrypted chat. One you receive stays covered until you tap it.
 
 > **Status:** iOS is on the [App Store](https://apps.apple.com/app/id6840902089). Android is in beta, in Google Play closed testing: join at [vindhu.date](https://vindhu.date).
 

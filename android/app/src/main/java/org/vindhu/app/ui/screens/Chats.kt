@@ -49,7 +49,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.layout.Box
 
 @Composable
-fun ChatsScreen(onOpen: (Match) -> Unit, autoOpenFirst: Boolean, onAutoOpened: () -> Unit) {
+fun ChatsScreen(onOpen: (Match) -> Unit, autoOpen: Int?, onAutoOpened: () -> Unit) {
     val repo = LocalContainer.current.repository
     val palette = LocalPalette.current
     val matches = rememberLoader { repo.matches() }
@@ -62,9 +62,9 @@ fun ChatsScreen(onOpen: (Match) -> Unit, autoOpenFirst: Boolean, onAutoOpened: (
 
     LaunchedEffect(matches.state) {
         val loaded = matches.state as? Loadable.Loaded ?: return@LaunchedEffect
-        if (autoOpenFirst) {
+        if (autoOpen != null) {
             onAutoOpened()
-            loaded.value.firstOrNull()?.let(onOpen)
+            loaded.value.getOrNull(autoOpen)?.let(onOpen)
         }
     }
 

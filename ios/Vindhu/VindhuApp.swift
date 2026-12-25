@@ -21,7 +21,7 @@ struct VindhuApp: App {
 /// `xcrun simctl launch booted org.vindhu.app -demo chats -theme dark`
 /// (`-theme dark|light` overrides the Me → Appearance choice.)
 enum DemoStart: String {
-    case discover, detail, interests, chats, chat, verify, me, welcome, terms, profile
+    case discover, detail, interests, chats, chat, photo, verify, me, welcome, terms, profile
 }
 
 @MainActor
