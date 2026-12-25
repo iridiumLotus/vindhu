@@ -55,6 +55,7 @@ struct InterestsView: View {
             if let p = rows.first(where: { $0.id == id }) { detail(p) }
         }
         .task(id: tab) { await load() }
+        .onReturn { await load(quietly: true) }
         .onChange(of: NetworkMonitor.shared.isOnline) { _, online in
             if online && loadError != nil { Task { await load() } }
         }
@@ -278,9 +279,10 @@ struct InterestsView: View {
         }
     }
 
-    private func load() async {
+    /// `quietly` keeps showing the list there is, also when loading it again fails.
+    private func load(quietly: Bool = false) async {
         let list = tab
-        loading = true
+        if !quietly { loading = true }
         // Another list was picked meanwhile: that one shows its own progress and result.
         defer { if list == tab, !Task.isCancelled { loading = false } }
         do {
@@ -294,7 +296,7 @@ struct InterestsView: View {
             if list == "received" { onWaiting(people.count) }
             loadError = nil
         } catch {
-            if list != tab || Task.isCancelled { return }
+            if quietly || list != tab || Task.isCancelled { return }
             rows = []
             loadError = friendlyMessage(error, fallback: "Couldn't load this list. Try again.")
         }

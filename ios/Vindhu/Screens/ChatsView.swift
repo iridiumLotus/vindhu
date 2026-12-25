@@ -58,6 +58,7 @@ struct ChatsView: View {
                 open = matches[autoOpen]
             }
         }
+        .onReturn { await load() }
         // A new message can be the first in a chat that had none.
         .onChange(of: model.chat.activity.unread) { Task { await load() } }
         // Loads again by itself when the connection comes back.

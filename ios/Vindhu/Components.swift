@@ -344,3 +344,26 @@ struct ScrollingPage<Content: View>: View {
         }
     }
 }
+
+/// Runs `work` when the app comes back on screen, maybe from a notification about what's new in it.
+private struct OnReturn: ViewModifier {
+    let work: () async -> Void
+    @Environment(\.scenePhase) private var phase
+    @State private var wasAway = false
+
+    func body(content: Content) -> some View {
+        content.onChange(of: phase) {
+            switch phase {
+            case .background: wasAway = true
+            case .active where wasAway:
+                wasAway = false
+                Task { await work() }
+            default: break
+            }
+        }
+    }
+}
+
+extension View {
+    func onReturn(_ work: @escaping () async -> Void) -> some View { modifier(OnReturn(work: work)) }
+}

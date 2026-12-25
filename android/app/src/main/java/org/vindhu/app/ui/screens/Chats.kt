@@ -37,6 +37,7 @@ import org.vindhu.app.ui.components.EncryptedBadge
 import org.vindhu.app.ui.components.ErrorRetry
 import org.vindhu.app.ui.components.Loadable
 import org.vindhu.app.ui.components.Loading
+import org.vindhu.app.ui.components.ReloadOnReturn
 import org.vindhu.app.ui.components.rememberLoader
 import org.vindhu.app.ui.components.ScreenHeader
 import org.vindhu.app.ui.glass.Panel
@@ -53,6 +54,7 @@ fun ChatsScreen(onOpen: (Match) -> Unit, autoOpen: Int?, onAutoOpened: () -> Uni
     val repo = LocalContainer.current.repository
     val palette = LocalPalette.current
     val matches = rememberLoader { repo.matches() }
+    ReloadOnReturn(matches)
 
     val waiting by LocalContainer.current.chat.waiting.collectAsState()
     val unread by LocalContainer.current.chat.unread.collectAsState()

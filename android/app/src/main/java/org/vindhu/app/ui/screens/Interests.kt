@@ -48,6 +48,7 @@ import org.vindhu.app.ui.components.CenteredMessage
 import org.vindhu.app.ui.components.ErrorRetry
 import org.vindhu.app.ui.components.Loadable
 import org.vindhu.app.ui.components.Loading
+import org.vindhu.app.ui.components.ReloadOnReturn
 import org.vindhu.app.ui.components.rememberLoader
 import org.vindhu.app.ui.components.ScreenHeader
 import org.vindhu.app.ui.glass.Panel
@@ -98,6 +99,7 @@ fun InterestsScreen(
             InterestTab.Favourites -> repo.favorites()
         }
     }
+    ReloadOnReturn(loader)
     // The loaded list, which then changes locally as people are accepted, declined or withdrawn.
     val rows = remember { mutableStateListOf<Profile>() }
     var openId by remember { mutableStateOf<String?>(null) }

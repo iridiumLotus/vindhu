@@ -24,6 +24,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import kotlinx.coroutines.CancellationException
 import org.vindhu.app.data.userMessage
 import org.vindhu.app.ui.LocalContainer
@@ -48,6 +50,13 @@ class Loader<T> internal constructor() {
     fun retry() { attempt++ }
 
     val value: T? get() = (state as? Loadable.Loaded<T>)?.value
+}
+
+/** Loads [loader] again when the app comes back on screen, maybe from a notification about what's new in it. */
+@Composable
+fun ReloadOnReturn(loader: Loader<*>) {
+    // The first time, when the screen itself opens, it's loading already.
+    LifecycleEventEffect(Lifecycle.Event.ON_START) { if (loader.value != null) loader.retry() }
 }
 
 /**
