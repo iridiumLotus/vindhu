@@ -279,6 +279,18 @@ describe("the badge", () => {
     await without.close();
   });
 
+  it("is on the public pages only where it's offered", async () => {
+    const without = await buildApp({ db, config, matrix });
+    for (const url of ["/privacy", "/terms", "/delete-account"]) {
+      const text = async (from: typeof app) => (await from.inject({ method: "GET", url })).body;
+      expect(await text(app)).toMatch(/ID checked/);
+      expect(await text(app)).not.toMatch(/undefined|We don't check who people are/);
+      expect(await text(without)).not.toMatch(/ID check|Checker|ID number|undefined/);
+    }
+    expect((await without.inject({ method: "GET", url: "/terms" })).body).toContain("We don't check who people are, their background");
+    await without.close();
+  });
+
   it("ID-checked people only: neither sees the other, anywhere, unless there's something between them", async () => {
     const [her, him, stranger, admirer, match] = [await person("female"), await person("male"), await person("male"), await person("male"), await person("male")];
     const only = (p: Person, on: boolean) => call("PUT", "/v1/me/checked-only", p.token, { on });

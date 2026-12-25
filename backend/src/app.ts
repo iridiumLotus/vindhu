@@ -931,11 +931,12 @@ export async function buildApp(deps: AppDeps) {
     },
   );
 
-  // Public pages the stores link to.
-  app.get("/privacy", async (_req, reply) => reply.type("text/html; charset=utf-8").send(privacyPage(config.contactEmail, config.siteUrl)));
-  app.get("/terms", async (_req, reply) => reply.type("text/html; charset=utf-8").send(termsPage(config.contactEmail, config.siteUrl)));
+  // Public pages the stores link to. They only mention ID checks where there are any.
+  const idChecksBy = deps.idChecker?.by;
+  app.get("/privacy", async (_req, reply) => reply.type("text/html; charset=utf-8").send(privacyPage(config.contactEmail, config.siteUrl, idChecksBy)));
+  app.get("/terms", async (_req, reply) => reply.type("text/html; charset=utf-8").send(termsPage(config.contactEmail, config.siteUrl, idChecksBy)));
   app.get("/delete-account", async (_req, reply) =>
-    reply.type("text/html; charset=utf-8").send(deleteAccountPage(config.contactEmail, config.siteUrl)),
+    reply.type("text/html; charset=utf-8").send(deleteAccountPage(config.contactEmail, config.siteUrl, idChecksBy)),
   );
 
   // ---- Me -----------------------------------------------------------------
