@@ -77,7 +77,7 @@ class Notifications(
         get() = prefs.getBoolean("phoneAsked", false)
         set(value) = prefs.edit { putBoolean("phoneAsked", value) }
 
-    /** Google may still have given this phone an address. */
+    /** Google has given this phone an address, and hasn't said it's forgotten. */
     private var live: Boolean
         get() = prefs.getBoolean("live", false)
         set(value) = prefs.edit(commit = true) { putBoolean("live", value) }
@@ -214,8 +214,8 @@ class Notifications(
     private suspend fun tell(who: String): Boolean {
         val token = store.apiToken()
         if (address == null || token == null || account != who) return false
-        live = true
         val mine = address.get()
+        live = true
         if (account != who || !wants(who)) return false
         told?.let { if (it != mine) api.notificationsOff(it) }
         told = mine
@@ -245,7 +245,7 @@ class Notifications(
 
     /** Called when the app starts, on screen or not: an address that is in use has to be kept up. */
     fun started() {
-        if (live) address?.keep()
+        if (live && on.value) address?.keep()
     }
 
     /** Google says what this phone's address is, which it also does when it's the same one. */

@@ -103,12 +103,14 @@ final class Notifications {
     }
 
     /// Asks for the phone's permission when it's needed, then turns them on. Goes on when the screen is left.
-    func turnOn() {
+    /// `after`: time for a question that's still closing. iOS can lose one that opens during that.
+    func turnOn(after: Duration = .zero) {
         answered()
         guard let who = account, !busy else { return }
         busy = true
         Task {
             defer { busy = false }
+            try? await Task.sleep(for: after)
             let center = UNUserNotificationCenter.current()
             let asks = await center.notificationSettings().authorizationStatus == .notDetermined
             if asks { _ = try? await center.requestAuthorization(options: [.alert, .sound]) }
@@ -320,7 +322,7 @@ struct NotificationDialogs: ViewModifier {
         @Bindable var notifications = model.notifications
         content
             .alert("Turn on notifications?", isPresented: $notifications.asking) {
-                Button("Turn on") { notifications.turnOn() }
+                Button("Turn on") { notifications.turnOn(after: .milliseconds(600)) }
                 Button("Not now", role: .cancel) { notifications.answered() }
             } message: {
                 Text("Vindhu can tell you about new interests, matches and messages.\n\nA notification shows the name Vindhu and that there's something new, never who or what. You can turn them off any time under Me.")
