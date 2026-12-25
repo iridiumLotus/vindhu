@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Page not found · Vindhu</title>
+<meta name="robots" content="noindex">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#F8F5F7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#141016" media="(prefers-color-scheme: dark)">
+<link rel="icon" type="image/png" href="/img/favicon.png">
+<link rel="apple-touch-icon" href="/img/apple-touch-icon.png">
+<style>
+  /* A copy of the API pages' rules (backend/src/pages.ts), so this page looks like the privacy policy. */
+  :root {
+    --page: #F8F5F7; --text: #1F1724; --text-2: #5B5160; --muted: #74697A;
+    --line: rgba(31, 23, 36, .08); --accent: #6E2FA6; --primary: #6E2FA6; --on-primary: #FFFFFF;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --page: #141016; --text: #EFE9F1; --text-2: #AAA1AE; --muted: #8C8391;
+      --line: rgba(239, 233, 241, .08); --accent: #CDA4F2; --primary: #EFE9F1; --on-primary: #1A141D;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--page); color: var(--text-2); font: 400 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", "Noto Sans Thaana", sans-serif; }
+  .dv { font-family: "Noto Sans Thaana", "MV Boli", "Faruma", system-ui, sans-serif; font-weight: 400; }
+  .wrap { max-width: 720px; margin: 0 auto; padding: 0 24px; }
+  header { display: flex; align-items: center; height: 64px; margin-top: env(safe-area-inset-top); }
+  .brand { display: inline-flex; align-items: center; gap: 8px; font-size: 17px; font-weight: 600; line-height: 1; color: var(--text); text-decoration: none; }
+  .brand img { width: 28px; height: 28px; border-radius: 8px; }
+  .brand .dv { color: var(--muted); font-size: 16px; margin-left: 4px; }
+  main.wrap { padding-top: 40px; padding-bottom: 80px; }
+  h1 { color: var(--text); font-size: 36px; line-height: 1.15; font-weight: 500; letter-spacing: -.02em; margin: 0 0 8px; }
+  a { color: var(--accent); text-underline-offset: 3px; }
+  a.primary { display: inline-flex; align-items: center; height: 44px; margin-top: 8px; padding: 0 20px; border-radius: 10px; font-weight: 500; font-size: 15px; text-decoration: none; color: var(--on-primary); background: var(--primary); }
+  a.primary:hover { opacity: .9; }
+  a.primary:active { transform: scale(.98); }
+  a.primary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  footer.wrap { border-top: 1px solid var(--line); padding-top: 32px; padding-bottom: calc(40px + env(safe-area-inset-bottom)); color: var(--muted); font-size: 14px; }
+  @media (min-width: 880px) { main.wrap { padding-top: 64px; padding-bottom: 96px; } h1 { font-size: 44px; } }
+</style>
+</head>
+<body>
+<header class="wrap"><a class="brand" href="/"><img src="/img/favicon.png" alt="" width="28" height="28">Vindhu<span class="dv" lang="dv" dir="rtl">ވިންދު</span></a></header>
+<main class="wrap">
+  <h1>Page not found</h1>
+  <p>There is no page at this address. It may have moved, or the link may have a typo.</p>
+  <a class="primary" href="/">Go to the home page</a>
+</main>
+<footer class="wrap">© Vindhu · <span class="dv" lang="dv" dir="rtl">ވިންދު</span> · Find a life partner, privately</footer>
+</body>
+</html>

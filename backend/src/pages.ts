@@ -58,6 +58,14 @@ export function page(title: string, description: string, body: string, siteUrl =
   td, th { text-align: left; vertical-align: top; padding: 12px 16px 12px 0; border-bottom: 1px solid var(--line); }
   th { color: var(--muted); font-size: 13px; font-weight: 500; }
   td:first-child { color: var(--text); width: 40%; }
+  /* On phones each row stacks: what it is, then why. */
+  @media (max-width: 599px) {
+    table, tbody, tr, td { display: block; }
+    tr:has(th) { display: none; }
+    tr { padding: 12px 0; border-bottom: 1px solid var(--line); }
+    td, td:first-child { width: auto; padding: 0; border: 0; }
+    td:first-child { margin-bottom: 4px; }
+  }
   button.primary { height: 44px; margin-top: 8px; padding: 0 20px; border: 0; border-radius: 10px; cursor: pointer; font: 500 15px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: var(--on-primary); background: var(--primary); }
   button.primary:hover { opacity: .9; }
   button.primary:active { transform: scale(.98); }
