@@ -26,6 +26,8 @@ struct Profile: Codable, Identifiable, Hashable {
     var interests: [String]?
     /// In Favourites: "matched", or "sent" when I've already asked them.
     var contact: String?
+    /// Only on my own profile: I'm taking a break. Nil from a server that doesn't know breaks.
+    var paused: Bool?
 
     /// Shown instead of "I'm interested" to someone already asked or matched.
     var contactLine: String? {
@@ -224,6 +226,13 @@ struct ChatMessage: Identifiable, Equatable {
     var unconfirmedSender = false
     /// Read with a key from the chat backup, which can't prove who sent the message.
     var fromBackup = false
+    /// Taken back by whoever sent it: nothing of it is left but who and when.
+    var removed = false
+
+    /// What's left of a message that was taken back.
+    static func removed(id: String, isOwn: Bool, timestamp: Date) -> ChatMessage {
+        ChatMessage(id: id, body: "Message removed", isOwn: isOwn, timestamp: timestamp, removed: true)
+    }
 }
 
 /// A photo in a chat. `source` and `thumbnail` are opaque keys the chat service turns back into

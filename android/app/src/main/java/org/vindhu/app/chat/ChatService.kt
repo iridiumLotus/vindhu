@@ -109,6 +109,7 @@ import org.matrix.rustcomponents.sdk.EnableRecoveryProgressListener
 import org.matrix.rustcomponents.sdk.Encryption
 import org.matrix.rustcomponents.sdk.RecoveryState
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import org.matrix.rustcomponents.sdk.LatestEventValue
 import kotlinx.coroutines.NonCancellable
@@ -126,6 +127,8 @@ interface ChatService {
     suspend fun photoBytes(photo: ChatPhoto, thumbnail: Boolean): ByteArray
     /** Try a message that failed to send (see [ChatMessage.failed]) again. */
     suspend fun retrySend(match: Match, messageId: String)
+    /** Takes one of my messages back, for both of us. One that wasn't sent yet just goes away. */
+    suspend fun unsend(match: Match, messageId: String)
     /** Accept the match's new security key (after checking with them) and resend held messages. */
     suspend fun trustNewIdentity(match: Match)
     /**
@@ -264,6 +267,11 @@ class DemoChatService : ChatService {
         flow.value = flow.value.map { if (it.id == messageId) it.copy(failed = false) else it }
     }
 
+    override suspend fun unsend(match: Match, messageId: String) {
+        val flow = flowFor(match.id)
+        flow.value = flow.value.map { if (it.id == messageId) it.asRemoved() else it }
+    }
+
     override suspend fun trustNewIdentity(match: Match) = Unit
     override val keyChanged: StateFlow<Set<String>> = MutableStateFlow(emptySet())
     override suspend fun moveChatsToThisPhone() = Unit
@@ -353,6 +361,8 @@ class MatrixChatService(
     @Volatile private var pins: ChatPins? = null
     private val pinLock = Mutex()
     /** Messages that failed to send, by message id, so they can be retried. */
+    /** My messages in the open chats, by match: how the SDK knows each one, to take it back. */
+    private val ownSends = ConcurrentHashMap<String, Map<String, EventOrTransactionId>>()
     private val failedSends = ConcurrentHashMap<String, EventOrTransactionId>()
     private val http = OkHttpClient()
 
@@ -1335,15 +1345,18 @@ class MatrixChatService(
                 synchronized(items) {
                     diff.forEach { items.apply(it) }
                     val held = mutableListOf<EventOrTransactionId>()
+                    val own = mutableMapOf<String, EventOrTransactionId>()
                     trySend(
                         items.mapNotNull { item ->
                             item.toMessage(allowed)?.also { m ->
                                 if (m.failed) item.asEvent()?.let { failedSends[m.id] = it.eventOrTransactionId }
+                                if (m.isOwn && !m.removed) item.asEvent()?.let { own[m.id] = it.eventOrTransactionId }
                                 if (m.identityChanged) item.asEvent()?.let { held += it.eventOrTransactionId }
                             }
                         },
                     )
                     heldSends[match.id] = held
+                    ownSends[match.id] = own
                 }
             }
         })
@@ -1375,6 +1388,7 @@ class MatrixChatService(
             handle.cancel()
             infoHandle.cancel()
             timelines.remove(match.id)
+            ownSends.remove(match.id)
         }
     }
 
@@ -1444,6 +1458,14 @@ class MatrixChatService(
         timeline.retrySend(id, SendTarget.Event)
     }
 
+    // None of the checks for sending: this tells nobody anything, and must also work while sending is held.
+    override suspend fun unsend(match: Match, messageId: String) {
+        val timeline = timelines[match.id] ?: throw NoChatYetException()
+        // Already gone: nothing to do.
+        val id = ownSends[match.id]?.get(messageId) ?: return
+        withTimeoutOrNull(20_000) { timeline.redactEvent(id, null); true } ?: throw IOException("No answer from the chat server")
+    }
+
     override suspend fun trustNewIdentity(match: Match) {
         val room = roomFor(match, membersFromServer = false)
         val identity = client().encryption().userIdentity(match.matrixUserId, true)
@@ -1508,6 +1530,7 @@ class MatrixChatService(
             timelines.clear()
             roomIds.clear()
             heldSends.clear()
+            ownSends.clear()
             keyChangedIds.value = emptySet()
             identityChecked.value = emptySet()
             messageWatches.values.forEach { it.cancel() }
@@ -1665,17 +1688,26 @@ private fun MutableList<TimelineItem>.apply(diff: TimelineDiff) {
 private fun isEncryptedMedia(sourceJson: String): Boolean =
     runCatching { Json.parseToJsonElement(sourceJson).jsonObject.containsKey("file") }.getOrDefault(false)
 
+/** What's left of a message that was taken back. */
+internal fun ChatMessage.asRemoved() = ChatMessage(id, "Message removed", isOwn, timestamp, removed = true)
+
 /** A message the chat shows: not someone joining, or a request to check the chat's security. */
 private fun TimelineItemContent.isShownMessage(): Boolean =
     when (val kind = (this as? TimelineItemContent.MsgLike)?.content?.kind) {
         is MsgLikeKind.Message -> kind.content.msgType !is MessageType.Other
         is MsgLikeKind.UnableToDecrypt -> true
+        // Shown as removed; it can still be the news they hadn't seen.
+        is MsgLikeKind.Redacted -> true
         else -> false
     }
 
 private fun TimelineItem.toMessage(allowedSenders: Set<String>): ChatMessage? {
     val event = asEvent() ?: return null
     if (event.sender !in allowedSenders) return null
+    // Taken back: there's nothing left that could have been encrypted, so the checks below don't apply.
+    if ((event.content as? TimelineItemContent.MsgLike)?.content?.kind is MsgLikeKind.Redacted) {
+        return ChatMessage(uniqueId().id, "", event.isOwn, event.timestamp.toLong()).asRemoved()
+    }
     // A message that wasn't encrypted could have been written by the server (or a modified app),
     // and would look like a real one: it isn't shown. Local echoes have no shield.
     val anyShield = runCatching { event.lazyProvider.getShields(false) }

@@ -84,6 +84,8 @@ class ApiClient(
         send("POST", "/v1/auth/email/verify", EmailVerify(email, code))
     suspend fun me(): Me = get("/v1/me")
     suspend fun saveProfile(input: ProfileInput): Profile = send("PUT", "/v1/me/profile", input)
+    @Serializable data class Break(val paused: Boolean)
+    suspend fun setPaused(paused: Boolean) { raw("PUT", "/v1/me/break", json.encodeToString(Break.serializer(), Break(paused))) }
     suspend fun acceptTerms() { raw("POST", "/v1/me/terms") }
     suspend fun deleteAccount() { raw("DELETE", "/v1/me") }
     @Serializable data class PhoneAt(val platform: String, val address: String)

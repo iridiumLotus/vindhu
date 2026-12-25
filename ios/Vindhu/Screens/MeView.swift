@@ -7,6 +7,9 @@ struct MeView: View {
     @State private var editing = false
     @State private var addingMore = false
     @State private var confirmDelete = false
+    /// While the server is told about a break starting or ending.
+    @State private var changingBreak = false
+    @State private var breakError: String?
     /// Applied app-wide in VindhuApp.
     @AppStorage(ThemeMode.storageKey) private var themeMode = ThemeMode.system.rawValue
 
@@ -25,6 +28,15 @@ struct MeView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .surface(20)
                 NotificationSwitch()
+                if let paused = me.paused {
+                    SettingSwitch(title: "Take a break",
+                                  about: paused
+                                      ? "You're hidden from Discover. Only your matches, and people you've sent an interest to or got one from, still see you."
+                                      : "Hides you from Discover until you come back. Your matches and chats stay.",
+                                  busy: changingBreak,
+                                  // Shows where it's going while the server is told.
+                                  on: Binding(get: { paused != changingBreak }, set: { setPaused($0) }))
+                }
                 VStack(spacing: 0) {
                     // A quiet offer, only while nothing is filled in. No progress bar or reminders.
                     if (me.details ?? [:]).isEmpty && (me.interests ?? []).isEmpty {
@@ -51,8 +63,13 @@ struct MeView: View {
             .padding(.horizontal, 16)
             .padding(.bottom, 24)
         }
-        .tabScreen("Me", subtitle: model.isDemo ? "Demo mode · sample data" : "How others see you")
+        .tabScreen("Me", subtitle: me.paused == true ? "You're taking a break" : model.isDemo ? "Demo mode · sample data" : "How others see you")
         .appBackground()
+        .alert("Vindhu", isPresented: Binding(get: { breakError != nil }, set: { if !$0 { breakError = nil } })) {
+            Button("OK") {}
+        } message: {
+            Text(breakError ?? "")
+        }
         .navigationDestination(isPresented: $editing) {
             ProfileEditView(existing: me) { me = $0 }
         }
@@ -61,6 +78,20 @@ struct MeView: View {
         }
         .navigationDestination(isPresented: $confirmDelete) {
             DeleteAccountView { model.deleteAccount() }
+        }
+    }
+
+    private func setPaused(_ paused: Bool) {
+        guard !changingBreak else { return }
+        changingBreak = true
+        Task {
+            defer { changingBreak = false }
+            do {
+                try await model.repository.setPaused(paused)
+                me.paused = paused
+            } catch {
+                breakError = friendlyMessage(error, fallback: "Couldn't change that. Check your connection and try again.")
+            }
         }
     }
 
@@ -197,7 +228,7 @@ struct SecurityView: View {
                 ])
                 section("What it does see", "checkmark.circle", [
                     "Your email address (to sign in; never shown to anyone).",
-                    "Your profile, so it can show it to possible matches.",
+                    "Your profile, so it can show it to possible matches, and whether you're taking a break.",
                     "Who sent interests to whom, who matched, and when.",
                     "That a chat exists and when messages are sent, but not what they say.",
                     "Messages you choose to include when you report someone.",

@@ -69,7 +69,6 @@ private fun rememberTurnOn(): () -> Unit {
 fun NotificationSwitch(modifier: Modifier = Modifier) {
     val container = LocalContainer.current
     if (container.demo) return
-    val palette = LocalPalette.current
     val notifications = container.notifications
     val offered by notifications.offered.collectAsState()
     val on by notifications.on.collectAsState()
@@ -77,23 +76,30 @@ fun NotificationSwitch(modifier: Modifier = Modifier) {
     val turnOn = rememberTurnOn()
     if (!offered) return
 
+    SwitchPanel(
+        "Notifications",
+        "For new interests, matches and messages. They only say there's something new in Vindhu, never who or what.",
+        on = on || busy, enabled = !busy, onChange = { if (it) turnOn() else notifications.turnOff() }, modifier = modifier,
+    )
+}
+
+/** A setting on the Me screen that's on or off. The whole panel is the switch. */
+@Composable
+internal fun SwitchPanel(title: String, about: String, on: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit, modifier: Modifier = Modifier) {
+    val palette = LocalPalette.current
     Panel(modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
         Row(
             Modifier.fillMaxWidth()
-                .toggleable(on || busy, enabled = !busy, role = Role.Switch) { if (it) turnOn() else notifications.turnOff() }
+                .toggleable(on, enabled = enabled, role = Role.Switch, onValueChange = onChange)
                 .padding(horizontal = 22.dp, vertical = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {
-                Text("Notifications", style = MaterialTheme.typography.bodyLarge, color = palette.text)
-                Text(
-                    "For new interests, matches and messages. They only say there's something new in Vindhu, never who or what.",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = palette.textMuted,
-                )
+                Text(title, style = MaterialTheme.typography.bodyLarge, color = palette.text)
+                Text(about, style = MaterialTheme.typography.labelMedium, color = palette.textMuted)
             }
             Spacer(Modifier.width(12.dp))
-            Switch(checked = on || busy, onCheckedChange = null, colors = SwitchDefaults.colors(checkedTrackColor = palette.accent))
+            Switch(checked = on, onCheckedChange = null, colors = SwitchDefaults.colors(checkedTrackColor = palette.accent))
         }
     }
 }

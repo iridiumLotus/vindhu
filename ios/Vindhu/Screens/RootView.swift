@@ -101,7 +101,7 @@ struct MainTabs: View {
     var body: some View {
         TabView(selection: $tab) {
             Tab("Discover", systemImage: "sparkles", value: MainTab.discover) {
-                NavigationStack { DiscoverView(myGender: me.gender, openFirst: model.demoStart == .detail, answered: answered,
+                NavigationStack { DiscoverView(myGender: me.gender, openFirst: model.demoStart == .detail, onBreak: me.paused == true, answered: answered,
                                                unstarred: unstarred, reload: comebacks,
                                                onMatch: { matchedNow += 1 }, notices: notices) }
             }

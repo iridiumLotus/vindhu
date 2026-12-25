@@ -34,7 +34,13 @@ import androidx.lifecycle.repeatOnLifecycle
 import org.vindhu.app.chat.preparePhoto
 import org.vindhu.app.data.ChatPhoto
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -231,6 +237,19 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
     val context = LocalContext.current
     var preparingPhoto by remember { mutableStateOf(false) }
     var viewing by remember { mutableStateOf<ChatPhoto?>(null) }
+    /** My message that was held down, to take it back. */
+    var unsending by remember { mutableStateOf<ChatMessage?>(null) }
+    // A photo that was taken back is forgotten here too, also when it's open.
+    val photos = remember(match.id) { mutableMapOf<String, ChatPhoto>() }
+    LaunchedEffect(messages) {
+        messages.forEach { m ->
+            if (m.photo != null) photos[m.id] = m.photo
+            else if (m.removed) photos.remove(m.id)?.let {
+                PhotoMemory.forget(it)
+                if (viewing == it) viewing = null
+            }
+        }
+    }
     val pickPhoto = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         preparingPhoto = true
@@ -297,7 +316,7 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
                     val day = m.day()
                     Column {
                         if (messages.getOrNull(i - 1)?.day() != day) DayHeading(day)
-                        Bubble(m, live.profile.displayName, backupNote, onOpenPhoto = { viewing = it }, onReport = { reporting = true }, onRetry = {
+                        Bubble(m, live.profile.displayName, backupNote, onOpenPhoto = { viewing = it }, onReport = { reporting = true }, onUnsend = { unsending = m }, onRetry = {
                             scope.launch {
                                 runCatching { container.chat.retrySend(match, m.id) }
                                     .onFailure { error = it.userMessage("Couldn't send it. Check your connection and try again.") }
@@ -553,6 +572,30 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
         )
     }
 
+    unsending?.let { m ->
+        val notSent = m.failed || m.identityChanged
+        AlertDialog(
+            onDismissRequest = { unsending = null },
+            title = { Text(if (notSent) "Delete this message?" else if (m.photo != null) "Unsend this photo?" else "Unsend this message?") },
+            text = {
+                Text(
+                    if (notSent) "It hasn't been sent."
+                    else "It's removed for both of you. ${live.profile.displayName} may have seen it already, and will see that something was removed.",
+                )
+            },
+            confirmButton = {
+                TextButton({
+                    unsending = null
+                    scope.launch {
+                        runCatching { container.chat.unsend(match, m.id) }
+                            .onFailure { error = it.userMessage("Couldn't remove it. Check your connection and try again.") }
+                    }
+                }) { Text(if (notSent) "Delete" else "Unsend") }
+            },
+            dismissButton = { TextButton({ unsending = null }) { Text("Cancel") } },
+        )
+    }
+
     if (confirmUnmatch) {
         AlertDialog(
             onDismissRequest = { confirmUnmatch = false },
@@ -606,10 +649,14 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
     }
 
     if (reporting) {
+        // As they were when the report was opened: taking one back now doesn't take it out of the report.
+        val shareable = remember(messages.isEmpty()) {
+            // Only real, readable messages can be shared, and nothing is shared unless picked.
+            messages.filter { !it.pending && !it.failed && !it.undecryptable && !it.identityChanged && !it.removed }.takeLast(20)
+        }
         ReportDialog(
             match.profile,
-            // Only real, readable messages can be shared, and nothing is shared unless picked.
-            messages = messages.filter { !it.pending && !it.failed && !it.undecryptable && !it.identityChanged }.takeLast(20),
+            messages = shareable,
             onDismiss = { reporting = false },
         ) { blocked, message ->
             reporting = false
@@ -693,7 +740,7 @@ private fun DayHeading(day: LocalDate) {
 @Composable
 private fun Bubble(
     m: ChatMessage, theirName: String, backupNote: Boolean,
-    onOpenPhoto: (ChatPhoto) -> Unit, onReport: () -> Unit, onRetry: () -> Unit,
+    onOpenPhoto: (ChatPhoto) -> Unit, onReport: () -> Unit, onUnsend: () -> Unit, onRetry: () -> Unit,
 ) {
     val context = LocalContext.current
     // 12 or 24 hours, as set on the phone.
@@ -705,7 +752,7 @@ private fun Bubble(
         time,
     ).joinToString(". ")
     Column(Modifier.fillMaxWidth(), horizontalAlignment = if (m.isOwn) Alignment.End else Alignment.Start) {
-        Box(Modifier.semantics(mergeDescendants = true) { contentDescription = spoken }) { BubbleBody(m, onOpenPhoto, onReport, onRetry) }
+        Box(Modifier.semantics(mergeDescendants = true) { contentDescription = spoken }) { BubbleBody(m, onOpenPhoto, onReport, onUnsend, onRetry) }
         Text(
             time,
             style = MaterialTheme.typography.labelSmall,
@@ -725,27 +772,35 @@ private fun Bubble(
 }
 
 @Composable
-private fun BubbleBody(m: ChatMessage, onOpenPhoto: (ChatPhoto) -> Unit, onReport: () -> Unit, onRetry: () -> Unit) {
+private fun BubbleBody(m: ChatMessage, onOpenPhoto: (ChatPhoto) -> Unit, onReport: () -> Unit, onUnsend: () -> Unit, onRetry: () -> Unit) {
     val palette = LocalPalette.current
     val shape = RoundedCornerShape(
         topStart = 18.dp, topEnd = 18.dp,
         bottomStart = if (m.isOwn) 18.dp else 6.dp, bottomEnd = if (m.isOwn) 6.dp else 18.dp,
     )
     Row(Modifier.fillMaxWidth(), horizontalArrangement = if (m.isOwn) Arrangement.End else Arrangement.Start) {
+        if (m.removed) {
+            Text(
+                m.body, color = palette.textMuted,
+                style = MaterialTheme.typography.bodyMedium.copy(fontStyle = FontStyle.Italic),
+                modifier = Modifier.widthIn(max = 290.dp).border(1.dp, palette.line, shape).padding(horizontal = 16.dp, vertical = 10.dp),
+            )
+            return@Row
+        }
         if (m.photo != null && !m.undecryptable) {
             if (!m.isOwn && !PhotoMemory.isShown(m.photo)) CoveredPhoto(m.photo, shape, onShow = { PhotoMemory.show(m.photo) }, onReport = onReport)
-            else PhotoBubble(m, m.photo, shape, onOpen = { onOpenPhoto(m.photo) }, onRetry = onRetry)
+            else PhotoBubble(m, m.photo, shape, onOpen = { onOpenPhoto(m.photo) }, onUnsend = onUnsend, onRetry = onRetry)
             return@Row
         }
         val text = if (m.undecryptable) "🔒 Waiting for this message's key…" else m.body
         val style = MaterialTheme.typography.bodyLarge.let { if (m.undecryptable) it.copy(fontStyle = FontStyle.Italic) else it }
         if (m.isOwn) {
             // A failed message is tapped to try again.
-            val retry = if (m.failed) Modifier.clickable(role = Role.Button, onClickLabel = "Try sending again", onClick = onRetry) else Modifier
+            val taps = if (m.failed) Modifier.bubbleTaps("Try sending again", Role.Button, onRetry, onUnsend) else Modifier.bubbleHold(onUnsend)
             Box(
                 Modifier.widthIn(max = 290.dp).clip(shape)
                     .background(palette.accent)
-                    .then(retry)
+                    .then(taps)
                     .padding(horizontal = 16.dp, vertical = 12.dp),
             ) {
                 Column {
@@ -764,6 +819,20 @@ private fun BubbleBody(m: ChatMessage, onOpenPhoto: (ChatPhoto) -> Unit, onRepor
             )
         }
     }
+}
+
+/** Tapped, or (with [onHold]) held down to take it back. Screen readers offer both by name. */
+private fun Modifier.bubbleTaps(label: String, role: Role, onClick: () -> Unit, onHold: (() -> Unit)?) =
+    combinedClickable(role = role, onClickLabel = label, onLongClickLabel = "Unsend".takeIf { onHold != null }, onLongClick = onHold, onClick = onClick)
+
+/** Only held down: a plain message does nothing when it's tapped, so it isn't announced as a button. */
+@Composable
+private fun Modifier.bubbleHold(onHold: () -> Unit): Modifier {
+    val haptics = LocalHapticFeedback.current
+    val hold by rememberUpdatedState(onHold)
+    return pointerInput(Unit) {
+        detectTapGestures(onLongPress = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); hold() })
+    }.semantics { onLongClick("Unsend") { hold(); true } }
 }
 
 /** The line under one of my messages that isn't sent (yet); null once it is. */
@@ -788,6 +857,12 @@ internal object PhotoMemory {
 
     fun isShown(photo: ChatPhoto) = photo.source in shown
     fun show(photo: ChatPhoto) { shown[photo.source] = Unit }
+
+    /** It was taken back. */
+    fun forget(photo: ChatPhoto) {
+        shown.remove(photo.source)
+        listOfNotNull(photo.source, photo.thumbnail).forEach { cache.remove(it); cache.remove("$it#t") }
+    }
 
     operator fun get(key: String): ImageBitmap? = cache.get(key)
     operator fun set(key: String, value: ImageBitmap) { cache.put(key, value) }
@@ -873,12 +948,13 @@ private fun CoveredPhoto(photo: ChatPhoto, shape: RoundedCornerShape, onShow: ()
 }
 
 @Composable
-private fun PhotoBubble(m: ChatMessage, photo: ChatPhoto, shape: RoundedCornerShape, onOpen: () -> Unit, onRetry: () -> Unit) {
+private fun PhotoBubble(m: ChatMessage, photo: ChatPhoto, shape: RoundedCornerShape, onOpen: () -> Unit, onUnsend: () -> Unit, onRetry: () -> Unit) {
     val palette = LocalPalette.current
     val (image, failed) = rememberChatPhoto(photo, thumbnail = true)
     val tap = when {
-        m.isOwn && m.failed -> Modifier.clickable(role = Role.Button, onClickLabel = "Try sending again", onClick = onRetry)
-        image != null -> Modifier.clickable(role = Role.Image, onClickLabel = "Open photo", onClick = onOpen)
+        m.isOwn && m.failed -> Modifier.bubbleTaps("Try sending again", Role.Button, onRetry, onUnsend)
+        image != null -> Modifier.bubbleTaps("Open photo", Role.Image, onOpen, onUnsend.takeIf { m.isOwn })
+        m.isOwn -> Modifier.bubbleHold(onUnsend)
         else -> Modifier
     }
     Box(

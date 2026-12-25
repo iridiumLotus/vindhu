@@ -79,6 +79,15 @@ enum PhotoMemory {
         cache.setObject(image, forKey: key as NSString, cost: cost)
     }
 
+    /// It was taken back.
+    @MainActor static func forget(_ photo: ChatPhoto) {
+        for key in [photo.source, photo.thumbnail].compactMap({ $0 }) {
+            cache.removeObject(forKey: key as NSString)
+            cache.removeObject(forKey: "\(key)#t" as NSString)
+        }
+        ShownPhotos.shared.forget(photo)
+    }
+
     /// On sign-out, account deletion and account switch: no decrypted photo outlives the session.
     @MainActor static func clear() {
         cache.removeAllObjects()
@@ -96,5 +105,6 @@ final class ShownPhotos {
 
     func contains(_ photo: ChatPhoto) -> Bool { sources.contains(photo.source) }
     func show(_ photo: ChatPhoto) { sources.insert(photo.source) }
+    func forget(_ photo: ChatPhoto) { sources.remove(photo.source) }
     func clear() { sources = [] }
 }

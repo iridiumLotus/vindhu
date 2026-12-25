@@ -5,6 +5,8 @@ struct DiscoverView: View {
     var myGender: String
     /// Demo screenshots: open the first profile once loaded.
     var openFirst = false
+    /// I'm hidden myself: said here too, so a break isn't forgotten.
+    var onBreak = false
     /// People accepted, declined or blocked on other screens: they no longer belong here.
     var answered: [String] = []
     /// People whose star was taken away on the Interests screen.
@@ -166,6 +168,7 @@ struct DiscoverView: View {
     private var key: LoadKey { LoadKey(filter: filter, attempt: attempt, reload: reload) }
 
     private var subtitle: String {
+        if onBreak { return "You're taking a break: nobody new sees you" }
         if !swiped, !loading, profiles.count > 1 { return "Swipe up to see the next person" }
         // Only a real total: with more to load, the number here would just be the first page.
         if loading || profiles.isEmpty || nextCursor != nil || loadedKey == nil { return "" }

@@ -8,6 +8,8 @@ interface VindhuRepository {
     /** "I agree" to the current terms of use. */
     suspend fun acceptTerms()
     suspend fun saveProfile(input: ProfileInput): Profile
+    /** Take a break (hidden from everyone new), or come back. */
+    suspend fun setPaused(paused: Boolean)
     /** One page of people; pass the page's [DiscoverPage.nextCursor] back for the next one. */
     suspend fun discover(filter: DiscoverFilter, cursor: String? = null): DiscoverPage
     suspend fun sendInterest(userId: String): InterestResult
@@ -38,6 +40,7 @@ class RemoteRepository(private val api: ApiClient) : VindhuRepository {
     override suspend fun me() = api.me()
     override suspend fun acceptTerms() = api.acceptTerms()
     override suspend fun saveProfile(input: ProfileInput) = api.saveProfile(input)
+    override suspend fun setPaused(paused: Boolean) = api.setPaused(paused)
     override suspend fun discover(filter: DiscoverFilter, cursor: String?) = api.discover(filter, cursor)
     override suspend fun sendInterest(userId: String) = api.sendInterest(userId)
     override suspend fun interests(box: InterestBox) = api.interests(box)
@@ -65,7 +68,7 @@ class RemoteRepository(private val api: ApiClient) : VindhuRepository {
 }
 
 class DemoRepository : VindhuRepository {
-    private var myProfile: Profile? = DemoData.me
+    private var myProfile: Profile? = DemoData.me.copy(paused = false)
     private val profiles = DemoData.profiles.toMutableList()
     private val favorites = mutableSetOf(DemoData.profiles[1].id)
     private val sent = mutableSetOf<String>()
@@ -89,9 +92,15 @@ class DemoRepository : VindhuRepository {
             maritalStatus = input.maritalStatus, about = input.about, birthDate = input.birthDate,
             lookingFor = input.lookingFor, nameHidden = input.nameHidden, art = input.art, artHue = input.artHue,
             details = input.details ?: myProfile?.details.orEmpty(), interests = input.interests ?: myProfile?.interests.orEmpty(),
+            paused = myProfile?.paused ?: false,
         )
         myProfile = p
         return p
+    }
+
+    override suspend fun setPaused(paused: Boolean) {
+        pause()
+        myProfile = myProfile?.copy(paused = paused)
     }
 
     override suspend fun discover(filter: DiscoverFilter, cursor: String?): DiscoverPage {

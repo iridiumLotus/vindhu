@@ -7,6 +7,8 @@
   the invite was sent). Nobody can walk into a room by its ID.
 - Encryption: set once at creation, Megolm only; it can't be changed or redacted afterwards.
   Messages must be encrypted: plaintext messages are refused, even from a modified app.
+- Taking a message back: only whoever wrote it can. Both people have the same power level, so
+  Matrix itself would let either of them remove the other's messages.
 - Rooms: opened only with someone the API says may be invited, the trusted private preset only
   (both people get the same power level), no aliases, never published to a room directory.
 - Room settings: only the few a private chat needs, each set once while the room is created
@@ -213,12 +215,7 @@ class VindhuMatchGate:
         if event.sender in self._admins:
             return True, None
         if event.type == "m.room.redaction" and not event.is_state():
-            # Redacting a room setting would strip it (an encryption event without its algorithm,
-            # for one), so current state can't be redacted.
-            target = getattr(event, "redacts", None) or event.content.get("redacts")
-            if target and any(getattr(ev, "event_id", None) == target for ev in state_events.values()):
-                return False, None
-            return True, None
+            return await self._redaction_allowed(event), None
         if not event.is_state():
             # Plaintext would be readable by the server, and the other app couldn't tell it apart
             # from a real message: only encrypted events (and redactions) are let through.
@@ -233,6 +230,28 @@ class VindhuMatchGate:
                 return False, None
             return self._value_allowed(event.type, event.content), None
         return False, None
+
+    async def _redaction_allowed(self, event: Any) -> bool:
+        """Only your own message, in the same chat. Never a room setting: redacting one would strip it."""
+        # Anything else in there (a reason) would be readable by the server.
+        if set(event.content) - {"redacts"}:
+            return False
+        target_id = getattr(event, "redacts", None) or event.content.get("redacts")
+        if not isinstance(target_id, str):
+            return False
+        try:
+            # The module API has no call for reading one event.
+            target = await self._api._store.get_event(target_id, allow_none=True)
+        except Exception:
+            logger.exception("vindhu_match_gate: reading the message to remove failed")
+            return False
+        return (
+            target is not None
+            and target.type == "m.room.encrypted"
+            and not target.is_state()
+            and target.room_id == event.room_id
+            and target.sender == event.sender
+        )
 
     @staticmethod
     def _membership_allowed(event: Any, state_events: Any) -> bool:

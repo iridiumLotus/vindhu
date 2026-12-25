@@ -128,6 +128,21 @@ class AppViewModel(val container: AppContainer, launchDemo: DemoStart? = null) :
         state = AppState.Ready(profile)
     }
 
+    /** While the server is told about a break starting or ending. */
+    var changingBreak by mutableStateOf(false)
+        private set
+
+    fun setPaused(paused: Boolean) {
+        if (changingBreak) return
+        changingBreak = true
+        viewModelScope.launch {
+            runCatching { container.repository.setPaused(paused) }
+                .onSuccess { (state as? AppState.Ready)?.let { state = AppState.Ready(it.me.copy(paused = paused)) } }
+                .onFailure { error = it.userMessage("Couldn't change that. Check your connection and try again.") }
+            changingBreak = false
+        }
+    }
+
     /**
      * A fresh sign-in is needed (e.g. to move chats to this phone). Only the API token is
      * forgotten: chats and their keys stay on this phone.

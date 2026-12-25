@@ -29,6 +29,8 @@ data class Profile(
     val interests: List<String> = emptyList(),
     /** In Favourites: "matched", or "sent" when I've already asked them. */
     val contact: String? = null,
+    /** Only on my own profile: I'm taking a break. Null from a server that doesn't know breaks. */
+    val paused: Boolean? = null,
 )
 
 @Serializable
@@ -138,6 +140,8 @@ data class ChatMessage(
     val unconfirmedSender: Boolean = false,
     /** Read with a key from the chat backup, which can't prove who sent the message. */
     val fromBackup: Boolean = false,
+    /** Taken back by whoever sent it: nothing of it is left but who and when. */
+    val removed: Boolean = false,
 )
 
 /**

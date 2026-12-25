@@ -62,7 +62,10 @@ import androidx.compose.material.icons.rounded.Block
 import androidx.compose.foundation.ScrollState
 
 @Composable
-fun MeScreen(me: Profile, scroll: ScrollState, onEdit: () -> Unit, onAddMore: () -> Unit, onSecurity: () -> Unit, onBlocked: () -> Unit, onSignOut: () -> Unit, onDelete: () -> Unit) {
+fun MeScreen(
+    me: Profile, scroll: ScrollState, changingBreak: Boolean, onBreak: (Boolean) -> Unit,
+    onEdit: () -> Unit, onAddMore: () -> Unit, onSecurity: () -> Unit, onBlocked: () -> Unit, onSignOut: () -> Unit, onDelete: () -> Unit,
+) {
     val palette = LocalPalette.current
     val container = LocalContainer.current
     val demo = container.demo
@@ -72,7 +75,7 @@ fun MeScreen(me: Profile, scroll: ScrollState, onEdit: () -> Unit, onAddMore: ()
 
     // Scrolls below the status bar, so the card never slides under the clock.
     Column(Modifier.fillMaxSize().statusBarsPadding().verticalScroll(scroll)) {
-        ScreenHeader("Me", if (demo) "Demo mode · sample data" else "How others see you")
+        ScreenHeader("Me", if (me.paused == true) "You're taking a break" else if (demo) "Demo mode · sample data" else "How others see you")
         // Others get "Anonymous" from the API while the name is hidden.
         val shown = if (me.nameHidden) me.copy(displayName = "Anonymous") else me
         ProfileCard(shown, onInterest = null, onFavorite = null, modifier = Modifier.padding(horizontal = 16.dp).fillMaxWidth().height(520.dp))
@@ -92,6 +95,16 @@ fun MeScreen(me: Profile, scroll: ScrollState, onEdit: () -> Unit, onAddMore: ()
             }
         }
         NotificationSwitch(Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp))
+        me.paused?.let { paused ->
+            SwitchPanel(
+                "Take a break",
+                if (paused) "You're hidden from Discover. Only your matches, and people you've sent an interest to or got one from, still see you."
+                else "Hides you from Discover until you come back. Your matches and chats stay.",
+                // Shows where it's going while the server is told.
+                on = paused != changingBreak, enabled = !changingBreak, onChange = onBreak,
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp),
+            )
+        }
         Spacer(Modifier.height(16.dp))
         Panel(Modifier.padding(horizontal = 16.dp).fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
             Column(Modifier.padding(vertical = 6.dp)) {

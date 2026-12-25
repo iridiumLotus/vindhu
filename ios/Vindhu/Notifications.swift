@@ -290,25 +290,40 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
 /// The switch on the Me screen. Nothing at all when the server can't notify iOS.
 struct NotificationSwitch: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         let notifications = model.notifications
         if notifications.offered && !model.isDemo {
-            Toggle(isOn: Binding(get: { notifications.on || notifications.busy }, set: { $0 ? notifications.turnOn() : notifications.turnOff() })) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Notifications")
-                    Text("For new interests, matches and messages. They only say there's something new in Vindhu, never who or what.")
-                        .font(.caption)
-                        .foregroundStyle(Palette.muted)
-                }
-            }
-            .tint(Palette.of(scheme).accent)
-            .disabled(notifications.busy)
-            .padding(.horizontal, 20)
-            .padding(.vertical, 14)
-            .surface(20)
+            SettingSwitch(title: "Notifications",
+                          about: "For new interests, matches and messages. They only say there's something new in Vindhu, never who or what.",
+                          busy: notifications.busy,
+                          on: Binding(get: { notifications.on || notifications.busy }, set: { $0 ? notifications.turnOn() : notifications.turnOff() }))
         }
+    }
+}
+
+/// A setting on the Me screen that's on or off.
+struct SettingSwitch: View {
+    @Environment(\.colorScheme) private var scheme
+    var title: String
+    var about: String
+    var busy: Bool
+    @Binding var on: Bool
+
+    var body: some View {
+        Toggle(isOn: $on) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                Text(about)
+                    .font(.caption)
+                    .foregroundStyle(Palette.muted)
+            }
+        }
+        .tint(Palette.of(scheme).accent)
+        .disabled(busy)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 14)
+        .surface(20)
     }
 }
 

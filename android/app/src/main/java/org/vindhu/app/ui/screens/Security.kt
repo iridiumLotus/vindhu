@@ -57,7 +57,7 @@ fun SecurityScreen(onBack: () -> Unit) {
             "What it does see", Icons.Rounded.CheckCircle,
             listOf(
                 "Your email address (to sign in; never shown to anyone).",
-                "Your profile, so it can show it to possible matches.",
+                "Your profile, so it can show it to possible matches, and whether you're taking a break.",
                 "Who sent interests to whom, who matched, and when.",
                 "That a chat exists and when messages are sent, but not what they say.",
                 "Messages you choose to include when you report someone.",

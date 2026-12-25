@@ -73,12 +73,16 @@ So a forced reset either gets nothing, or makes the victim's matches see a secur
    - **Look up another account's chat devices.** This shows whether someone has set up chat and when they reinstall or move phones. Device names say only "Vindhu".
    - **Send device-to-device messages to any account.** The apps ignore these unless they come from a match.
 4. **The other person.** Encryption can't stop a match from screenshotting or photographing a chat. The Android app blocks screenshots on chat and recovery-key screens. iOS can't block screenshots, but the app hides chats and photos in the app-switcher preview. Neither stops a second phone photographing the screen.
-5. **Moderation of chats is report-based.** Offensive text on a profile is swapped for something silly before it is saved, but nobody can scan encrypted chats, photos included. The apps keep a received photo covered, and don't download it, until it's tapped; it can be reported without being opened. A report never includes the photo itself. Abuse handling relies on reports, blocking, rate limits and the match gate.
+5. **Moderation of chats is report-based.** Offensive text on a profile is swapped for something silly before it is saved, but nobody can scan encrypted chats, photos included. The apps keep a received photo covered, and don't download it, until it's tapped; it can be reported without being opened. A report never includes the photo itself. Abuse handling relies on reports, blocking, rate limits and the match gate. Someone can unsend a message before it's reported: the chat keeps "Message removed" with who sent it and when, and they can still be reported, but the text can't be added to the report any more.
 6. **Names are whatever people type.** A hidden name is revealed only once both people have shared, but nothing checks that a shared name is real. Someone can share a made-up name, see their match's real one, then unmatch. Hidden names stop strangers from seeing your name; they can't prove who the other person is. Meet safely and verify in person.
+
+7. **Unsending is a request, not a guarantee.** The other person may have seen the message, and a modified app could keep it. The server erases the encrypted message about a week after it was unsent. The encrypted file of a photo stays until the sender deletes their account, but its key was in the message.
 
 ## Server-side guarantees
 
 - People who haven't matched can't invite each other into a room. The Synapse match gate asks the API and **fails closed** if the API is down.
+- Only whoever wrote a message can unsend it. Both people in a chat have the same rights in Matrix, which would let either of them remove the other's messages, so the match gate checks it.
+- Someone taking a break isn't in Discover, and to anyone without a match or an open interest with them the API answers as if they weren't there.
 - Blocking removes the match and stops new invites in either direction. Unblocking doesn't bring the match or its chat back, and an interest that was declined stays declined.
 - Federation is off. The homeserver only talks to its own users.
 - Deleting an account erases the profile, interests, matches and blocks, and deactivates the Matrix account with `erase: true`.

@@ -15,6 +15,8 @@ protocol ChatService: AnyObject {
     func photoData(_ photo: ChatPhoto, thumbnail: Bool) async throws -> Data
     /// Try a message that failed to send (see `ChatMessage.failed`) again.
     func retrySend(_ messageId: String, in match: Match) async throws
+    /// Takes one of my messages back, for both of us. One that wasn't sent yet just goes away.
+    func unsend(_ messageId: String, in match: Match) async throws
     /// Accept the match's new security key (after checking with them) and resend held messages.
     func trustNewIdentity(of match: Match) async throws
     /// Matches whose security key changed since this phone last accepted it (verified or not).
@@ -209,6 +211,12 @@ final class DemoChatService: ChatService {
     func retrySend(_ messageId: String, in match: Match) async throws {
         guard let i = conversations[match.id]?.firstIndex(where: { $0.id == messageId }) else { return }
         conversations[match.id]?[i].failed = false
+        continuations[match.id]?.yield(conversations[match.id] ?? [])
+    }
+
+    func unsend(_ messageId: String, in match: Match) async throws {
+        guard let i = conversations[match.id]?.firstIndex(where: { $0.id == messageId }), let m = conversations[match.id]?[i] else { return }
+        conversations[match.id]?[i] = .removed(id: m.id, isOwn: m.isOwn, timestamp: m.timestamp)
         continuations[match.id]?.yield(conversations[match.id] ?? [])
     }
 
@@ -845,6 +853,9 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
             if case .other = text.msgType { return false }
             return true
         case .unableToDecrypt:
+            return true
+        // Shown as removed; it can still be the news they hadn't seen.
+        case .redacted:
             return true
         default:
             return false
@@ -1540,6 +1551,34 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         _ = try await timeline.retrySend(itemId: itemId, target: .event)
     }
 
+    // None of the checks for sending: this tells nobody anything, and must also work while sending is held.
+    func unsend(_ messageId: String, in match: Match) async throws {
+        let (collector, timeline) = clientLock.withLockUnchecked { (collectors[match.id], timelines[match.id]) }
+        guard let collector, let timeline else { throw ChatRoomError.notReady }
+        // Already gone: nothing to do.
+        guard let itemId = collector.ownItem(messageId) else { return }
+        try await answer(within: 20) { try await timeline.redactEvent(eventOrTransactionId: itemId, reason: nil) }
+    }
+
+    /// Stops waiting after `seconds`: without a connection the SDK can keep trying, and its calls can't be cancelled.
+    private func answer(within seconds: Double, _ work: @escaping @Sendable () async throws -> Void) async throws {
+        let (results, out) = AsyncStream.makeStream(of: Result<Void, Error>.self)
+        Task {
+            do {
+                try await work()
+                out.yield(.success(()))
+            } catch {
+                out.yield(.failure(error))
+            }
+        }
+        let timeout = Task {
+            try? await Task.sleep(for: .seconds(seconds))
+            out.yield(.failure(URLError(.timedOut)))
+        }
+        defer { timeout.cancel() }
+        for await result in results { return try result.get() }
+    }
+
     /// The match's timeline, opened once and shared with the chat screen.
     private func timeline(for match: Match, in chatRoom: Room) async throws -> Timeline {
         if let existing = clientLock.withLockUnchecked({ timelines[match.id] }) { return existing }
@@ -1976,19 +2015,24 @@ private final class TimelineCollector: TimelineListener, @unchecked Sendable {
     private var failed: [String: EventOrTransactionId] = [:]
     /// Messages held because the match's security key changed, resent once the user accepts it.
     private var held: [EventOrTransactionId] = []
+    /// My messages, by message id, so they can be taken back.
+    private var own: [String: EventOrTransactionId] = [:]
 
     func onUpdate(diff: [TimelineDiff]) {
         lock.lock()
         for d in diff { apply(d) }
         var messages: [ChatMessage] = []
         var nowHeld: [EventOrTransactionId] = []
+        var nowOwn: [String: EventOrTransactionId] = [:]
         for item in items {
             guard let m = Self.message(from: item, allowedSenders: allowedSenders) else { continue }
             if m.failed, let event = item.asEvent() { failed[m.id] = event.eventOrTransactionId }
+            if m.isOwn, !m.removed, let event = item.asEvent() { nowOwn[m.id] = event.eventOrTransactionId }
             if m.identityChanged, let event = item.asEvent() { nowHeld.append(event.eventOrTransactionId) }
             messages.append(m)
         }
         held = nowHeld
+        own = nowOwn
         lock.unlock()
         onChange(messages)
     }
@@ -1998,6 +2042,13 @@ private final class TimelineCollector: TimelineListener, @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return held
+    }
+
+    /// The SDK's id for one of my messages, to take it back.
+    func ownItem(_ messageId: String) -> EventOrTransactionId? {
+        lock.lock()
+        defer { lock.unlock() }
+        return own[messageId]
     }
 
     /// The SDK's id for a failed message, to retry it.
@@ -2033,6 +2084,10 @@ private final class TimelineCollector: TimelineListener, @unchecked Sendable {
     private static func message(from item: TimelineItem, allowedSenders: Set<String>) -> ChatMessage? {
         guard let event = item.asEvent(), case .msgLike(let content) = event.content else { return nil }
         guard allowedSenders.contains(event.sender) else { return nil }
+        // Taken back: there's nothing left that could have been encrypted, so the checks below don't apply.
+        if case .redacted = content.kind {
+            return .removed(id: item.uniqueId().id, isOwn: event.isOwn, timestamp: Date(timeIntervalSince1970: TimeInterval(event.timestamp) / 1000))
+        }
         // A message that wasn't encrypted could have been written by the server (or a modified app),
         // and would look like a real one: it isn't shown. Local echoes have no shield.
         var unconfirmedSender = false

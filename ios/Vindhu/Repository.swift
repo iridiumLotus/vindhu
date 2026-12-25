@@ -7,6 +7,8 @@ protocol VindhuRepository: AnyObject {
     /// "I agree" to the current terms of use.
     func acceptTerms() async throws
     func saveProfile(_ input: ProfileInput) async throws -> Profile
+    /// Take a break (hidden from everyone new), or come back.
+    func setPaused(_ paused: Bool) async throws
     /// `cursor` is the previous page's `nextCursor`; nil starts from the top.
     func discover(_ filter: DiscoverFilter, cursor: String?) async throws -> DiscoverPage
     func sendInterest(_ id: String) async throws -> InterestResult
@@ -42,6 +44,7 @@ final class RemoteRepository: VindhuRepository {
     func me() async throws -> Me { try await api.me() }
     func acceptTerms() async throws { try await api.acceptTerms() }
     func saveProfile(_ input: ProfileInput) async throws -> Profile { try await api.saveProfile(input) }
+    func setPaused(_ paused: Bool) async throws { try await api.setPaused(paused) }
     func discover(_ filter: DiscoverFilter, cursor: String?) async throws -> DiscoverPage { try await api.discover(filter, cursor: cursor) }
     func sendInterest(_ id: String) async throws -> InterestResult { try await api.sendInterest(id) }
     func interests(_ box: InterestBox) async throws -> [Interest] { try await api.interests(box) }
@@ -68,7 +71,11 @@ final class RemoteRepository: VindhuRepository {
 }
 
 final class DemoRepository: VindhuRepository {
-    private var myProfile: Profile? = DemoData.me
+    private var myProfile: Profile? = {
+        var p = DemoData.me
+        p.paused = false
+        return p
+    }()
     private var profiles = DemoData.profiles
     private var favoriteIds: Set<String> = [DemoData.profiles[1].id]
     private var sent: Set<String> = []
@@ -89,13 +96,19 @@ final class DemoRepository: VindhuRepository {
 
     func saveProfile(_ i: ProfileInput) async throws -> Profile {
         await pause()
-        let p = Profile(id: "demo-me", displayName: i.displayName, gender: i.gender, age: DemoData.age(from: i.birthDate),
+        var p = Profile(id: "demo-me", displayName: i.displayName, gender: i.gender, age: DemoData.age(from: i.birthDate),
                         atoll: i.atoll, island: i.island, job: i.job, education: i.education, heightCm: i.heightCm,
                         maritalStatus: i.maritalStatus, about: i.about, lookingFor: i.lookingFor,
                         nameHidden: i.nameHidden, art: i.art, artHue: i.artHue, birthDate: i.birthDate,
                         details: i.details ?? myProfile?.details, interests: i.interests ?? myProfile?.interests)
+        p.paused = myProfile?.paused ?? false
         myProfile = p
         return p
+    }
+
+    func setPaused(_ paused: Bool) async throws {
+        await pause()
+        myProfile?.paused = paused
     }
 
     func discover(_ f: DiscoverFilter, cursor: String?) async throws -> DiscoverPage {

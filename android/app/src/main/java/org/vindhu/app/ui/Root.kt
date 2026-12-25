@@ -293,7 +293,7 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
             AnimatedContent(tab, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "tab") { t ->
                 when (t) {
                     Tab.Discover -> DiscoverScreen(
-                        discover, notices, work, myGender = me.gender, openFirst = vm.demoStart == DemoStart.Detail,
+                        discover, notices, work, myGender = me.gender, onBreak = me.paused == true, openFirst = vm.demoStart == DemoStart.Detail,
                         onMatch = { matchedNow++ },
                     )
                     Tab.Interests -> InterestsScreen(
@@ -315,6 +315,8 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
                     Tab.Me -> MeScreen(
                         me = me,
                         scroll = meScroll,
+                        changingBreak = vm.changingBreak,
+                        onBreak = vm::setPaused,
                         onEdit = { overlay = Overlay.EditProfile },
                         onAddMore = { overlay = Overlay.AddMore },
                         onSecurity = { overlay = Overlay.Security },

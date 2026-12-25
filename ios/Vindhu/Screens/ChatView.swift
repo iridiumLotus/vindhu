@@ -48,6 +48,12 @@ struct ChatView: View {
     @State private var pickedPhoto: PhotosPickerItem?
     @State private var preparingPhoto = false
     @State private var viewing: ChatPhoto?
+    /// My message that was held down, to take it back.
+    @State private var unsending: ChatMessage?
+    /// The photos seen in this chat, by message, to forget one that's taken back.
+    @State private var photos: [String: ChatPhoto] = [:]
+    /// What could be added to the report when it was opened: taking a message back now doesn't take it out.
+    @State private var reportable: [ChatMessage] = []
 
     private var current: Match { live ?? match }
     private var sharedByMe: Bool { current.nameSharedByMe || sharedNow }
@@ -243,6 +249,7 @@ struct ChatView: View {
         .task(id: "\(match.id)-\(reload)") {
             do {
                 for try await list in model.chat.messages(for: match) {
+                    forgetRemovedPhotos(list)
                     withAnimation(.snappy) { messages = list }
                 }
             } catch ChatSetupError.onAnotherPhone {
@@ -269,6 +276,18 @@ struct ChatView: View {
         }
     }
 
+    /// A photo that was taken back is forgotten here too, also when it's open.
+    private func forgetRemovedPhotos(_ list: [ChatMessage]) {
+        for m in list {
+            if let photo = m.photo {
+                photos[m.id] = photo
+            } else if m.removed, let photo = photos.removeValue(forKey: m.id) {
+                PhotoMemory.forget(photo)
+                if viewing == photo { viewing = nil }
+            }
+        }
+    }
+
     private var openErrorShown: Binding<Bool> {
         Binding(get: { openError != nil }, set: { if !$0 { openError = nil } })
     }
@@ -282,12 +301,35 @@ struct ChatView: View {
         Binding(get: { showEnded && !reportOpen && reportThanks == nil && !reportBlocked }, set: { if !$0 { showEnded = false } })
     }
 
+    private var unsendShown: Binding<Bool> {
+        Binding(get: { unsending != nil }, set: { if !$0 { unsending = nil } })
+    }
+
+    private var unsendTitle: String {
+        guard let m = unsending else { return "" }
+        if isUnsent(m) { return "Delete this message?" }
+        return m.photo != nil ? "Unsend this photo?" : "Unsend this message?"
+    }
+
+    private func isUnsent(_ m: ChatMessage) -> Bool { m.failed || m.identityChanged }
+
+    private func unsend(_ m: ChatMessage) {
+        Task {
+            do {
+                try await model.chat.unsend(m.id, in: match)
+            } catch {
+                self.error = friendlyMessage(error, fallback: "Couldn't remove it. Check your connection and try again.")
+            }
+        }
+    }
+
     private var thanksShown: Binding<Bool> {
         Binding(get: { reportThanks != nil }, set: { if !$0 { reportThanks = nil } })
     }
 
     private var reportCandidates: [ChatMessage] {
-        Array(messages.filter { !$0.pending && !$0.failed && !$0.undecryptable && !$0.identityChanged }.suffix(20))
+        if reportOpen && !reportable.isEmpty { return reportable }
+        return Array(messages.filter { !$0.pending && !$0.failed && !$0.undecryptable && !$0.identityChanged && !$0.removed }.suffix(20))
     }
 
     /// Questions before an action: moving chats, signing in again, unmatching, blocking.
@@ -325,6 +367,14 @@ struct ChatView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("This chat closes for both of you and can't be reopened. You can still see each other in Discover. To stop that, block them instead.")
+        }
+        .alert(unsendTitle, isPresented: unsendShown, presenting: unsending) { m in
+            Button(isUnsent(m) ? "Delete" : "Unsend", role: .destructive) { unsend(m) }
+            Button("Cancel", role: .cancel) {}
+        } message: { m in
+            Text(isUnsent(m)
+                ? "It hasn't been sent."
+                : "It's removed for both of you. \(current.profile.displayName) may have seen it already, and will see that something was removed.")
         }
         .blockConfirmation(match.profile.displayName, isPresented: $confirmBlock) {
             Task {
@@ -372,7 +422,12 @@ struct ChatView: View {
             if blocked { onLeftMatch() }
             reportThanks = message
         }
-        .onChange(of: reporting) { _, open in if open { reportOpen = true } }
+        .onChange(of: reporting) { _, open in
+            guard open else { return }
+            reportable = []
+            reportable = reportCandidates
+            reportOpen = true
+        }
         .sheet(isPresented: $aboutCheck) {
             VerifyInfoSheet().presentationDetents([.medium, .large])
         }
@@ -510,12 +565,22 @@ struct ChatView: View {
         let text = m.undecryptable ? "🔒 Waiting for this message's key…" : m.body
         HStack {
             if m.isOwn { Spacer(minLength: 60) }
-            if let photo = m.photo, !m.undecryptable, !m.isOwn, !ShownPhotos.shared.contains(photo) {
+            if m.removed {
+                Text(text)
+                    .italic()
+                    .foregroundStyle(Palette.muted)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Palette.of(scheme).line))
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(spoken(m))
+            } else if let photo = m.photo, !m.undecryptable, !m.isOwn, !ShownPhotos.shared.contains(photo) {
                 CoveredPhoto(photo: photo, spoken: spoken(m), onShow: { ShownPhotos.shared.show(photo) }, onReport: { reporting = true })
             } else if let photo = m.photo, !m.undecryptable {
                 PhotoBubble(message: m, photo: photo, status: sendStatus(m), spoken: spoken(m)) {
                     if m.failed { retry(m) } else { viewing = photo }
                 }
+                .modifier(Unsendable(own: m.isOwn) { unsending = m })
             } else if m.isOwn {
                 VStack(alignment: .trailing, spacing: 2) {
                     Text(text)
@@ -536,6 +601,7 @@ struct ChatView: View {
                     .onTapGesture { if m.failed { retry(m) } }
                     .accessibilityAddTraits(m.failed ? .isButton : [])
                     .accessibilityHint(m.failed ? "Tries sending again" : "")
+                    .modifier(Unsendable(own: true) { unsending = m })
             } else {
                 Text(text)
                     .italic(m.undecryptable)
@@ -633,6 +699,23 @@ struct ChatView: View {
             } catch {
                 self.error = friendlyMessage(error, fallback: "Photo not sent. Check your connection and try again.")
             }
+        }
+    }
+}
+
+/// Holding down one of my messages offers to take it back. VoiceOver gets the same as an action.
+private struct Unsendable: ViewModifier {
+    var own: Bool
+    var onUnsend: () -> Void
+
+    func body(content: Content) -> some View {
+        if own {
+            content
+                .contentShape(.contextMenuPreview, .rect(cornerRadius: 18))
+                .contextMenu { Button("Unsend", systemImage: "arrow.uturn.backward", role: .destructive, action: onUnsend) }
+                .accessibilityAction(named: "Unsend", onUnsend)
+        } else {
+            content
         }
     }
 }

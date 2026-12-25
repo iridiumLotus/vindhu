@@ -982,6 +982,60 @@ describe("audit fixes", () => {
     expect((await call("GET", "/v1/discover?cursor=nonsense", man.token)).status).toBe(400);
   });
 
+  it("taking a break hides someone from everyone new, and changes nothing for the rest", async () => {
+    const [man, fan, admirer, asked, match] = [
+      await signUp("resting", person("Resting", "male")), await signUp("fan", person("Fan", "female")),
+      await signUp("admirer", person("Admirer", "female")), await signUp("asked", person("Asked", "female")), await signUp("match", person("Match", "female")),
+    ];
+    const ids = (r: { body: { profiles: { id: string }[] } }) => r.body.profiles.map((p) => p.id);
+    const discover = async (who: { token: string }) => ids(await call("GET", "/v1/discover", who.token));
+    for (const w of [fan, admirer]) await call("PUT", `/v1/favorites/${man.id}`, w.token);
+    await call("POST", `/v1/interests/${man.id}`, admirer.token);
+    await call("POST", `/v1/interests/${asked.id}`, man.token);
+    await call("POST", `/v1/interests/${match.id}`, man.token);
+    await call("POST", `/v1/interests/${man.id}/accept`, match.token);
+    const saved = async () => (await ownDb.query<{ updated_at: Date }>("SELECT updated_at FROM profiles WHERE user_id = $1", [man.id]))[0]!.updated_at;
+    const before = await saved();
+
+    expect((await call("GET", "/v1/me", man.token)).body.profile.paused).toBe(false);
+    expect((await call("PUT", "/v1/me/break", man.token, { paused: "yes" })).status).toBe(400);
+    expect((await call("PUT", "/v1/me/break", man.token, { paused: true })).body).toEqual({ paused: true });
+    expect((await call("GET", "/v1/me", man.token)).body.profile.paused).toBe(true);
+    expect(await saved()).toEqual(before);
+
+    // Nobody new: not in Discover, and not by an id someone still has from before either.
+    expect(await discover(fan)).toEqual([]);
+    expect((await call("GET", `/v1/profiles/${man.id}`, fan.token)).status).toBe(404);
+    expect((await call("POST", `/v1/interests/${man.id}`, fan.token)).status).toBe(404);
+    expect((await call("PUT", `/v1/favorites/${man.id}`, fan.token)).status).toBe(404);
+    expect(ids(await call("GET", "/v1/favorites", fan.token))).toEqual([]);
+    // Blocking them doesn't tell that they're still here.
+    await call("POST", `/v1/blocks/${man.id}`, fan.token);
+    expect((await call("GET", "/v1/blocks", fan.token)).body.blocked).toEqual([]);
+    await call("DELETE", `/v1/blocks/${man.id}`, fan.token);
+
+    // What was already there goes on, and nobody is told about the break.
+    expect(ids(await call("GET", "/v1/favorites", admirer.token))).toEqual([man.id]);
+    for (const w of [admirer, asked, match]) {
+      const seen = await call("GET", `/v1/profiles/${man.id}`, w.token);
+      expect(seen.status).toBe(200);
+      expect(seen.body).not.toHaveProperty("paused");
+    }
+    const matches = await call("GET", "/v1/matches", match.token);
+    expect(matches.body.matches[0].profile.id).toBe(man.id);
+    expect(JSON.stringify(matches.body)).not.toContain("paused");
+    expect((await call("GET", "/v1/interests", man.token)).body.interests).toHaveLength(1);
+    expect((await call("POST", `/v1/interests/${man.id}/accept`, asked.token)).body.status).toBe("matched");
+    expect((await call("POST", `/v1/interests/${admirer.id}/accept`, man.token)).body.status).toBe("matched");
+
+    // Saving the profile doesn't end the break. Coming back does.
+    expect((await call("PUT", "/v1/me/profile", man.token, person("Resting", "male"))).body.paused).toBe(true);
+    expect(await discover(fan)).toEqual([]);
+    await call("PUT", "/v1/me/break", man.token, { paused: false });
+    expect(await discover(fan)).toEqual([man.id]);
+    expect((await call("GET", `/v1/profiles/${man.id}`, fan.token)).body).not.toHaveProperty("paused");
+  });
+
   it("filters Discover by status and what people are looking for", async () => {
     const man = await signUp("filterer", person("Filterer", "male"));
     const her = await signUp("herself", person("Herself", "female"));

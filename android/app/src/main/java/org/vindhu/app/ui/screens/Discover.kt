@@ -172,6 +172,8 @@ fun DiscoverScreen(
     scope: CoroutineScope,
     myGender: String,
     openFirst: Boolean = false,
+    /** I'm hidden myself: said here too, so a break isn't forgotten. */
+    onBreak: Boolean = false,
     onMatch: () -> Unit = {},
 ) {
     val repo = LocalContainer.current.repository
@@ -278,7 +280,7 @@ fun DiscoverScreen(
             // Only a real total: with more to load, the number here would just be the first page.
             val count = profiles.size.takeIf { it > 0 && memory.nextCursor == null && state is Loadable.Loaded }
             val howTo = "Swipe up to see the next person".takeIf { !swiped && profiles.size > 1 && state is Loadable.Loaded }
-            ScreenHeader("Discover", howTo ?: count?.let {
+            ScreenHeader("Discover", if (onBreak) "You're taking a break: nobody new sees you" else howTo ?: count?.let {
                 if (it > 1 && memory.page >= it - 1) "That's everyone for now"
                 else if (it == 1) (if (filtering) "1 person matches your filters" else "1 person to meet") else if (filtering) "$it people match your filters" else "$it people to meet"
             }) {

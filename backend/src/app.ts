@@ -160,13 +160,14 @@ interface ProfileRow {
   art_hue: number | null;
   details: Record<string, string>;
   interests: string[];
+  paused: boolean;
   favorite?: boolean;
   /** Favourites only: "matched", "sent" (I've asked them), or null. */
   contact?: string | null;
 }
 
 const PROFILE_COLS = `p.user_id, p.display_name, p.gender, p.birth_date, p.atoll, p.island, p.job, p.education,
-  p.height_cm, p.marital_status, p.about, p.looking_for, p.name_hidden, p.art, p.art_hue, p.details, p.interests, date_part('year', age(p.birth_date))::int AS age`;
+  p.height_cm, p.marital_status, p.about, p.looking_for, p.name_hidden, p.art, p.art_hue, p.details, p.interests, p.paused, date_part('year', age(p.birth_date))::int AS age`;
 
 /**
  * How a profile looks to someone else. A hidden name shows as "Anonymous" unless `nameVisible`
@@ -195,6 +196,9 @@ function publicProfile(r: ProfileRow, nameVisible = false) {
     ...(r.contact ? { contact: r.contact } : {}),
   };
 }
+
+/** My own profile. Only I'm told that I'm taking a break: to others I'm just not there. */
+const ownProfile = (r: ProfileRow) => ({ ...publicProfile(r, true), birthDate: isoDate(r.birth_date), paused: r.paused });
 
 function isoDate(d: string | Date): string {
   return typeof d === "string" ? d.slice(0, 10) : d.toISOString().slice(0, 10);
@@ -477,6 +481,21 @@ export async function buildApp(deps: AppDeps) {
          AND NOT EXISTS (SELECT 1 FROM matches m WHERE (m.user_a = $1 AND m.user_b = $2) OR (m.user_a = $2 AND m.user_b = $1))
          AND NOT EXISTS (SELECT 1 FROM favorites f WHERE f.user_id = $1 AND f.target_id = $2)`,
       [viewer, target, own],
+    );
+    return rows.length > 0;
+  }
+
+  /**
+   * Whether `target` is taking a break and there's nothing between the two yet: to `viewer` they
+   * aren't there. Someone they're matched with, or who has or gets their interest, still sees them.
+   */
+  async function onBreak(viewer: string, target: string): Promise<boolean> {
+    if (viewer === target) return false;
+    const rows = await db.query(
+      `SELECT 1 FROM profiles t WHERE t.user_id = $2 AND t.paused
+         AND NOT EXISTS (SELECT 1 FROM interests i WHERE i.status = 'pending' AND ((i.from_user = $1 AND i.to_user = $2) OR (i.from_user = $2 AND i.to_user = $1)))
+         AND NOT EXISTS (SELECT 1 FROM matches m WHERE (m.user_a = $1 AND m.user_b = $2) OR (m.user_a = $2 AND m.user_b = $1))`,
+      [viewer, target],
     );
     return rows.length > 0;
   }
@@ -874,7 +893,7 @@ export async function buildApp(deps: AppDeps) {
     const [user] = await db.query<{ terms_version: string | null }>("SELECT terms_version FROM users WHERE id = $1", [req.uid]);
     return {
       userId: req.uid,
-      profile: p ? { ...publicProfile(p, true), birthDate: isoDate(p.birth_date) } : null,
+      profile: p ? ownProfile(p) : null,
       matrixUserId: matrixUserId(req.uid, config.matrix.serverName),
       // False sends the apps to their "agree to the terms" screen. Not enforced here: apps from
       // before that screen can't agree, and must keep working.
@@ -977,8 +996,20 @@ export async function buildApp(deps: AppDeps) {
     }
     // Gender is fixed after the first save so people can't hop between pools.
     const row = (await myProfile(req.uid))!;
-    return { ...publicProfile(row, true), birthDate: isoDate(row.birth_date) };
+    return ownProfile(row);
   });
+
+  /** Take a break, or come back. Leaves updated_at alone, or coming back would jump to the front of Discover. */
+  app.put(
+    "/v1/me/break",
+    { preHandler: authenticate, config: { rateLimit: { max: 30, timeWindow: "1 hour", keyGenerator: perAccount } } },
+    async (req, reply) => {
+      const { paused } = z.object({ paused: z.boolean() }).parse(req.body);
+      const rows = await db.query("UPDATE profiles SET paused = $2 WHERE user_id = $1 RETURNING 1", [req.uid, paused]);
+      if (rows.length === 0) return reply.code(409).send({ error: "profile_required" });
+      return { paused };
+    },
+  );
 
   // In turn with chat setup: a setup under way would otherwise make a chat account after this
   // looked for one to erase, and nothing would ever remove it.
@@ -1113,7 +1144,7 @@ export async function buildApp(deps: AppDeps) {
          EXISTS (SELECT 1 FROM favorites f WHERE f.user_id = $1 AND f.target_id = p.user_id) AS favorite,
          to_char(p.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') || '|' || p.user_id AS cursor
        FROM profiles p JOIN users u ON u.id = p.user_id
-       WHERE p.user_id <> $1 AND NOT u.banned AND p.gender = $2
+       WHERE p.user_id <> $1 AND NOT u.banned AND NOT p.paused AND p.gender = $2
          AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.blocker = $1 AND b.blocked = p.user_id) OR (b.blocker = p.user_id AND b.blocked = $1))
          AND NOT EXISTS (SELECT 1 FROM interests i WHERE (i.from_user = $1 AND i.to_user = p.user_id) OR (i.from_user = p.user_id AND i.to_user = $1 AND i.status = 'pending'))
          AND NOT EXISTS (SELECT 1 FROM matches m WHERE (m.user_a = $1 AND m.user_b = p.user_id) OR (m.user_b = $1 AND m.user_a = p.user_id))
@@ -1148,7 +1179,7 @@ export async function buildApp(deps: AppDeps) {
     if (await isBlockedEitherWay(req.uid, id)) return reply.code(404).send({ error: "not_found" });
     const p = await myProfile(id);
     // Like Discover: only profiles you could be shown there (or your own).
-    if (!p || (id !== req.uid && p.gender === me.gender) || (await isBanned(id)) || !(await reviewerMayReach(req.uid, id)) || (await outOfSight(req.uid, id))) {
+    if (!p || (id !== req.uid && p.gender === me.gender) || (await isBanned(id)) || !(await reviewerMayReach(req.uid, id)) || (await outOfSight(req.uid, id)) || (await onBreak(req.uid, id))) {
       return reply.code(404).send({ error: "not_found" });
     }
     return publicProfile(p, await nameVisibleTo(id, req.uid));
@@ -1171,7 +1202,7 @@ export async function buildApp(deps: AppDeps) {
       }
       // The store review account only reaches our own test accounts once REVIEW_CONTACTS is set.
       if (!(await reviewerMayReach(req.uid, target)) || !(await reviewerMayReach(target, req.uid))) return { status: "sent" };
-      if (await outOfSight(req.uid, target)) return reply.code(404).send({ error: "not_found" });
+      if ((await outOfSight(req.uid, target)) || (await onBreak(req.uid, target))) return reply.code(404).send({ error: "not_found" });
       // Changed their mind about someone they hid or declined.
       await db.query("DELETE FROM hides WHERE user_id = $1 AND target_id = $2", [req.uid, target]);
       const reverse = await db.query(
@@ -1313,7 +1344,7 @@ export async function buildApp(deps: AppDeps) {
     const me = await myProfile(req.uid);
     if (!me) return reply.code(409).send({ error: "profile_required" });
     const them = await myProfile(target);
-    if (!them || them.gender === me.gender || (await isBanned(target)) || (await isBlockedEitherWay(req.uid, target)) || !(await reviewerMayReach(req.uid, target)) || (await outOfSight(req.uid, target))) {
+    if (!them || them.gender === me.gender || (await isBanned(target)) || (await isBlockedEitherWay(req.uid, target)) || !(await reviewerMayReach(req.uid, target)) || (await outOfSight(req.uid, target)) || (await onBreak(req.uid, target))) {
       return reply.code(404).send({ error: "not_found" });
     }
     await db.query("INSERT INTO favorites (user_id, target_id) VALUES ($1, $2) ON CONFLICT DO NOTHING", [req.uid, target]);
@@ -1334,6 +1365,10 @@ export async function buildApp(deps: AppDeps) {
        FROM favorites f JOIN profiles p ON p.user_id = f.target_id
          JOIN users u ON u.id = p.user_id
        WHERE f.user_id = $1 AND NOT u.banned
+         -- Someone taking a break is back in the list when they are, unless there's more between us.
+         AND (NOT p.paused
+           OR EXISTS (SELECT 1 FROM interests i WHERE i.status = 'pending' AND ((i.from_user = $1 AND i.to_user = p.user_id) OR (i.from_user = p.user_id AND i.to_user = $1)))
+           OR EXISTS (SELECT 1 FROM matches m WHERE (m.user_a = $1 AND m.user_b = p.user_id) OR (m.user_b = $1 AND m.user_a = p.user_id)))
          AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.blocker = $1 AND b.blocked = p.user_id) OR (b.blocker = p.user_id AND b.blocked = $1))
          AND ($2::text[] IS NULL OR u.email = ANY($2::text[]))
        ORDER BY f.created_at DESC`,
@@ -1476,7 +1511,7 @@ export async function buildApp(deps: AppDeps) {
            AND NOT EXISTS (SELECT 1 FROM blocks r WHERE r.blocker = u.id AND r.blocked = $1) AS visible) v
          WHERE u.id = $2 ON CONFLICT DO NOTHING`,
         // The name as I saw it: a hidden one only if we had shared names.
-        [req.uid, target, ANONYMOUS, await nameVisibleTo(target, req.uid), config.reviewEmail, await outOfSight(req.uid, target)],
+        [req.uid, target, ANONYMOUS, await nameVisibleTo(target, req.uid), config.reviewEmail, (await outOfSight(req.uid, target)) || (await onBreak(req.uid, target))],
       );
       const matches = await db.query<{ room_id: string | null }>(
         "DELETE FROM matches WHERE (user_a = $1 AND user_b = $2) OR (user_a = $2 AND user_b = $1) RETURNING room_id",

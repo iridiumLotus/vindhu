@@ -118,6 +118,9 @@ ALTER TABLE profiles ADD CONSTRAINT profiles_art_check CHECK (art BETWEEN 0 AND 
 -- Colour shift for that art, as a hue rotation in degrees; null keeps the original colours.
 ALTER TABLE profiles ADD COLUMN IF NOT EXISTS art_hue smallint CHECK (art_hue BETWEEN 0 AND 359);
 
+-- Taking a break: not in Discover, and nobody new can reach them. Matches and chats go on as before.
+ALTER TABLE profiles ADD COLUMN IF NOT EXISTS paused boolean NOT NULL DEFAULT false;
+
 -- user_id has shared their real name with to_user (only meaningful between matches).
 CREATE TABLE IF NOT EXISTS name_shares (
   user_id     uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
