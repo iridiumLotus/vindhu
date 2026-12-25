@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.outlined.Badge
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Person
@@ -174,6 +175,7 @@ fun DiscoverScreen(
     openFirst: Boolean = false,
     /** I'm hidden myself: said here too, so a break isn't forgotten. */
     onBreak: Boolean = false,
+    checkedOnly: Boolean = false,
     onMatch: () -> Unit = {},
 ) {
     val repo = LocalContainer.current.repository
@@ -283,7 +285,7 @@ fun DiscoverScreen(
             ScreenHeader("Discover", if (onBreak) "You're taking a break: nobody new sees you" else howTo ?: count?.let {
                 if (it > 1 && memory.page >= it - 1) "That's everyone for now"
                 else if (it == 1) (if (filtering) "1 person matches your filters" else "1 person to meet") else if (filtering) "$it people match your filters" else "$it people to meet"
-            }) {
+            } ?: "Showing ID-checked people only".takeIf { checkedOnly }) {
                 Box {
                     GlassIconButton(Icons.Rounded.Tune, if (filtering) "Filters, on" else "Filters", { showFilter = true })
                     if (filtering) Box(Modifier.align(Alignment.TopEnd).size(12.dp).background(LocalPalette.current.accent, CircleShape))
@@ -649,6 +651,7 @@ private val CardFade = 88.dp
 @Composable
 internal fun FactFlow(profile: Profile, wrap: Boolean = false) {
     FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (profile.idChecked) FactChip(Icons.Outlined.Badge, "ID checked", strong = true)
         if (profile.nameHidden) FactChip(Icons.Outlined.VisibilityOff, "Name hidden")
         profile.place().takeIf { it.isNotEmpty() }?.let { FactChip(Icons.Outlined.LocationOn, it) }
         profile.heightCm?.let { FactChip(Icons.Outlined.Straighten, "$it cm") }
@@ -672,15 +675,16 @@ internal fun seeking(lookingFor: String): String = when (lookingFor) {
 
 /** One quick fact (island, job, ...): a small line icon and the words, no pill. */
 @Composable
-internal fun FactChip(icon: ImageVector, text: String, wrap: Boolean = false) {
+internal fun FactChip(icon: ImageVector, text: String, wrap: Boolean = false, strong: Boolean = false) {
     val palette = LocalPalette.current
+    val color = if (strong) palette.text else palette.textMuted
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Icon(icon, contentDescription = null, tint = palette.textMuted, modifier = Modifier.size(16.dp))
+        Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(16.dp))
         Spacer(Modifier.width(6.dp))
         Text(
             text,
             style = MaterialTheme.typography.bodyMedium.merge(ContentDirection),
-            color = palette.textMuted,
+            color = color,
             maxLines = if (wrap) Int.MAX_VALUE else 1,
             overflow = TextOverflow.Ellipsis,
         )

@@ -10,6 +10,9 @@ struct MeView: View {
     /// While the server is told about a break starting or ending.
     @State private var changingBreak = false
     @State private var breakError: String?
+    @State private var checkingId = false
+    /// While the server is told about seeing only ID-checked people.
+    @State private var changingCheckedOnly = false
     /// Applied app-wide in VindhuApp.
     @AppStorage(ThemeMode.storageKey) private var themeMode = ThemeMode.system.rawValue
 
@@ -37,6 +40,15 @@ struct MeView: View {
                                   // Shows where it's going while the server is told.
                                   on: Binding(get: { paused != changingBreak }, set: { setPaused($0) }))
                 }
+                if me.idChecked == true {
+                    let only = me.checkedOnly == true
+                    SettingSwitch(title: "ID-checked people only",
+                                  about: only
+                                      ? "You and people without the badge can't find each other. Your matches, and interests still waiting for an answer, stay."
+                                      : "Only see people with the \"ID checked\" badge, and only be seen by them.",
+                                  busy: changingCheckedOnly,
+                                  on: Binding(get: { only != changingCheckedOnly }, set: { setCheckedOnly($0) }))
+                }
                 VStack(spacing: 0) {
                     // A quiet offer, only while nothing is filled in. No progress bar or reminders.
                     if (me.details ?? [:]).isEmpty && (me.interests ?? []).isEmpty {
@@ -45,7 +57,11 @@ struct MeView: View {
                     }
                     row("Edit profile", "pencil") { editing = true }
                     Divider().padding(.leading, 56)
-                    NavigationLink { SecurityView() } label: { rowLabel("Privacy & security", "lock.shield") }
+                    if model.idCheck != nil, me.idChecked != true {
+                        row("Get the \"ID checked\" badge", "person.text.rectangle") { checkingId = true }
+                        Divider().padding(.leading, 56)
+                    }
+                    NavigationLink { SecurityView(idChecks: model.idCheck != nil || me.idChecked == true) } label: { rowLabel("Privacy & security", "lock.shield") }
                         .buttonStyle(.plain)
                     Divider().padding(.leading, 56)
                     NavigationLink { BlockedView(onUnblocked: onUnblocked) } label: { rowLabel("Blocked people", "hand.raised") }
@@ -76,6 +92,10 @@ struct MeView: View {
         .navigationDestination(isPresented: $addingMore) {
             ProfileEditView(existing: me, startAtMore: true) { me = $0 }
         }
+        .navigationDestination(isPresented: $checkingId) {
+            IdCheckView(me: $me)
+        }
+        .onAppear { if model.demoStart == .idcheck, me.idChecked != true { checkingId = true } }
         .navigationDestination(isPresented: $confirmDelete) {
             DeleteAccountView { model.deleteAccount() }
         }
@@ -89,6 +109,22 @@ struct MeView: View {
             do {
                 try await model.repository.setPaused(paused)
                 me.paused = paused
+            } catch {
+                breakError = friendlyMessage(error, fallback: "Couldn't change that. Check your connection and try again.")
+            }
+        }
+    }
+
+    private func setCheckedOnly(_ on: Bool) {
+        guard !changingCheckedOnly else { return }
+        changingCheckedOnly = true
+        Task {
+            defer { changingCheckedOnly = false }
+            do {
+                try await model.repository.setCheckedOnly(on)
+                me.checkedOnly = on
+                // Discover shows other people now.
+                onUnblocked()
             } catch {
                 breakError = friendlyMessage(error, fallback: "Couldn't change that. Check your connection and try again.")
             }
@@ -222,6 +258,8 @@ struct DeleteAccountView: View {
 }
 
 struct SecurityView: View {
+    var idChecks = false
+
     var body: some View {
         ScrollView {
             VStack(spacing: 14) {
@@ -236,7 +274,7 @@ struct SecurityView: View {
                     "That a chat exists and when messages are sent, but not what they say.",
                     "Messages you choose to include when you report someone.",
                     "If you turn on notifications: where Apple can reach the app on your phone. Apple passes on that there's something new, and isn't told who or what.",
-                ])
+                ] + (idChecks ? ["If you get the \"ID checked\" badge: that you were checked and when, and a scrambled code made from your ID number. Never your ID or your selfie."] : []))
                 BackupSection()
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Check it yourself").font(.headline)

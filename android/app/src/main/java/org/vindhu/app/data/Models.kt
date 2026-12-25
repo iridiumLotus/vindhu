@@ -31,6 +31,10 @@ data class Profile(
     val contact: String? = null,
     /** Only on my own profile: I'm taking a break. Null from a server that doesn't know breaks. */
     val paused: Boolean? = null,
+    /** Has the "ID checked" badge. */
+    val idChecked: Boolean = false,
+    /** Only on my own profile: I only see, and am only seen by, people with the badge. */
+    val checkedOnly: Boolean? = null,
 )
 
 @Serializable
@@ -63,7 +67,17 @@ data class Me(
     val termsAccepted: Boolean = true,
     /** The platforms this server can send notifications to. An older server doesn't say. */
     val notifications: List<String> = emptyList(),
+    /** Null when this server doesn't offer ID checks. */
+    val idCheck: IdCheckOffer? = null,
 )
+
+/** Who does the ID check, and what someone agrees to before one. Both come from the server, so another company can take over without a new app. */
+@Serializable
+data class IdCheckOffer(val by: String, val about: String)
+
+/** "none", "failed", "mismatch" (with the profile), "checked", or "open" with the [url] of its page. */
+@Serializable
+data class IdCheck(val state: String, val url: String? = null)
 
 @Serializable
 data class Interest(val profile: Profile, val status: String, val sentAt: String)

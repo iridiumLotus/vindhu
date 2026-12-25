@@ -88,6 +88,9 @@ final class APIClient: @unchecked Sendable {
     func me() async throws -> Me { try await get("/v1/me") }
     func saveProfile(_ input: ProfileInput) async throws -> Profile { try await send("PUT", "/v1/me/profile", input) }
     func setPaused(_ paused: Bool) async throws { try await raw("PUT", "/v1/me/break", body: try encoder.encode(["paused": paused])) }
+    func idCheck() async throws -> IdCheck { try await get("/v1/me/id-check") }
+    func startIdCheck() async throws -> IdCheck { try await send("POST", "/v1/me/id-check", ["agreed": true]) }
+    func setCheckedOnly(_ on: Bool) async throws { try await raw("PUT", "/v1/me/checked-only", body: try encoder.encode(["on": on])) }
     func acceptTerms() async throws { try await raw("POST", "/v1/me/terms") }
     func deleteAccount() async throws { try await raw("DELETE", "/v1/me") }
     /// `token` is the sign-in they're for.

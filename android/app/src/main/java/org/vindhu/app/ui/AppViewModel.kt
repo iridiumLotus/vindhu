@@ -9,6 +9,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.vindhu.app.AppContainer
 import org.vindhu.app.data.ApiException
+import org.vindhu.app.data.IdCheckOffer
 import org.vindhu.app.data.Profile
 import org.vindhu.app.data.userMessage
 
@@ -27,7 +28,7 @@ sealed interface AppState {
 }
 
 /** Screens a demo launch can open on (used for store screenshots: `adb shell am start -e demo chats ...`). */
-enum class DemoStart { Discover, Detail, Interests, Chats, Chat, Photo, Verify, Me, Welcome, Terms, Profile }
+enum class DemoStart { Discover, Detail, Interests, Chats, Chat, Photo, Verify, Me, IdCheck, Welcome, Terms, Profile }
 
 class AppViewModel(val container: AppContainer, launchDemo: DemoStart? = null) : ViewModel() {
     var state by mutableStateOf<AppState>(AppState.Loading)
@@ -70,10 +71,15 @@ class AppViewModel(val container: AppContainer, launchDemo: DemoStart? = null) :
     var userId by mutableStateOf("")
         private set
 
+    /** Null when the server doesn't offer ID checks. */
+    var idCheck by mutableStateOf<IdCheckOffer?>(null)
+        private set
+
     private suspend fun loadMe(): AppState = try {
         val me = container.repository.me()
         container.signedInAs(me.matrixUserId)
         userId = me.userId
+        idCheck = me.idCheck
         if (!container.demo) container.notifications.signedIn(me.userId, me.notifications)
         if (me.termsAccepted) signedInState(me.profile) else AppState.NeedsTerms(me.profile)
     } catch (e: CancellationException) {
@@ -140,6 +146,30 @@ class AppViewModel(val container: AppContainer, launchDemo: DemoStart? = null) :
                 .onSuccess { (state as? AppState.Ready)?.let { state = AppState.Ready(it.me.copy(paused = paused)) } }
                 .onFailure { error = it.userMessage("Couldn't change that. Check your connection and try again.") }
             changingBreak = false
+        }
+    }
+
+    /** The profile has changed on the server (the badge is there). Tried again by whoever asks, if it can't be read now. */
+    suspend fun reloadProfile() {
+        val profile = container.repository.me().profile ?: return
+        if (state is AppState.Ready) state = AppState.Ready(profile)
+    }
+
+    /** While the server is told about seeing only ID-checked people. */
+    var changingCheckedOnly by mutableStateOf(false)
+        private set
+
+    fun setCheckedOnly(on: Boolean, onChanged: () -> Unit) {
+        if (changingCheckedOnly) return
+        changingCheckedOnly = true
+        viewModelScope.launch {
+            runCatching { container.repository.setCheckedOnly(on) }
+                .onSuccess {
+                    (state as? AppState.Ready)?.let { state = AppState.Ready(it.me.copy(checkedOnly = on)) }
+                    onChanged()
+                }
+                .onFailure { error = it.userMessage("Couldn't change that. Check your connection and try again.") }
+            changingCheckedOnly = false
         }
     }
 

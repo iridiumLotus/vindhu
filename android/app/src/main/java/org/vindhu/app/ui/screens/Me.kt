@@ -59,12 +59,14 @@ import org.vindhu.app.ui.LocalContainer
 import org.vindhu.app.ui.components.ScreenHeader
 import org.vindhu.app.ui.glass.Panel
 import org.vindhu.app.ui.theme.LocalPalette
+import androidx.compose.material.icons.rounded.Badge
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.foundation.ScrollState
 
 @Composable
 fun MeScreen(
     me: Profile, scroll: ScrollState, changingBreak: Boolean, onBreak: (Boolean) -> Unit,
+    idCheckOffered: Boolean, onIdCheck: () -> Unit, changingCheckedOnly: Boolean, onCheckedOnly: (Boolean) -> Unit,
     onEdit: () -> Unit, onAddMore: () -> Unit, onSecurity: () -> Unit, onBlocked: () -> Unit, onSignOut: () -> Unit, onDelete: () -> Unit,
 ) {
     val palette = LocalPalette.current
@@ -106,12 +108,23 @@ fun MeScreen(
                 modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp),
             )
         }
+        if (me.idChecked) {
+            val only = me.checkedOnly == true
+            SwitchPanel(
+                "ID-checked people only",
+                if (only) "You and people without the badge can't find each other. Your matches, and interests still waiting for an answer, stay."
+                else "Only see people with the \"ID checked\" badge, and only be seen by them.",
+                on = only != changingCheckedOnly, enabled = !changingCheckedOnly, onChange = onCheckedOnly,
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp),
+            )
+        }
         Spacer(Modifier.height(16.dp))
         Panel(Modifier.padding(horizontal = 16.dp).fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
             Column(Modifier.padding(vertical = 6.dp)) {
                 // A quiet offer, only while nothing is filled in. No progress bar or reminders.
                 if (me.details.isEmpty() && me.interests.isEmpty()) MenuRow(Icons.Rounded.AddCircleOutline, "Add more about you", onClick = onAddMore)
                 MenuRow(Icons.Rounded.Edit, "Edit profile", onClick = onEdit)
+                if (idCheckOffered && !me.idChecked) MenuRow(Icons.Rounded.Badge, "Get the \"ID checked\" badge", onClick = onIdCheck)
                 MenuRow(Icons.Rounded.Shield, "Privacy & security", onClick = onSecurity)
                 MenuRow(Icons.Rounded.Block, "Blocked people", onClick = onBlocked)
                 MenuRow(Icons.AutoMirrored.Rounded.Logout, if (demo) "Leave demo" else "Sign out", onClick = onSignOut)

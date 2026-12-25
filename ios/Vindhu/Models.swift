@@ -28,6 +28,10 @@ struct Profile: Codable, Identifiable, Hashable {
     var contact: String?
     /// Only on my own profile: I'm taking a break. Nil from a server that doesn't know breaks.
     var paused: Bool?
+    /// Has the "ID checked" badge. Nil from a server that doesn't know it.
+    var idChecked: Bool?
+    /// Only on my own profile: I only see, and am only seen by, people with the badge.
+    var checkedOnly: Bool?
 
     /// Shown instead of "I'm interested" to someone already asked or matched.
     var contactLine: String? {
@@ -97,6 +101,20 @@ struct Me: Codable {
     var termsAccepted: Bool?
     /// The platforms this server can send notifications to. An older server doesn't say.
     var notifications: [String]?
+    /// Nil when this server doesn't offer ID checks.
+    var idCheck: IdCheckOffer?
+}
+
+/// Who does the ID check, and what someone agrees to before one. Both come from the server, so another company can take over without a new app.
+struct IdCheckOffer: Codable {
+    var by: String
+    var about: String
+}
+
+/// "none", "failed", "mismatch" (with the profile), "checked", or "open" with the `url` of its page.
+struct IdCheck: Codable {
+    var state: String
+    var url: String?
 }
 
 struct Interest: Codable, Identifiable {

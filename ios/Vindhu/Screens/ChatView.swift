@@ -167,11 +167,12 @@ struct ChatView: View {
         .fullScreenCover(item: $viewing) { PhotoViewer(photo: $0).environment(model) }
     }
 
-    /// At the top of every chat: nobody's identity is checked, so say how to stay safe.
+    /// At the top of every chat: an ID check is optional and says little about someone, so say how to stay safe.
     private var safetyNote: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("Stay safe").font(.footnote.weight(.semibold))
-            Text("Vindhu doesn't check who people are. Never send money to a match. Be careful if someone soon asks you to chat on another app. Meet in a public place or with family.")
+            Text((current.profile.idChecked == true ? "Their ID was checked. That doesn't show they're single or honest. " : "Vindhu hasn't checked who this person is. ")
+                + "Never send money to a match. Be careful if someone soon asks you to chat on another app. Meet in a public place or with family.")
                 .font(.footnote)
                 .foregroundStyle(Palette.muted)
         }

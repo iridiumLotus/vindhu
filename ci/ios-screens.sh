@@ -24,7 +24,7 @@ xcrun simctl status_bar "$UDID" override --time 9:41 --batteryState charged --ba
 xcrun simctl install "$UDID" "$APP"
 for theme in dark light; do
   xcrun simctl ui "$UDID" appearance "$theme"
-  for screen in welcome terms discover detail interests chats chat photo verify me; do
+  for screen in welcome terms discover detail interests chats chat photo verify me idcheck; do
     xcrun simctl terminate "$UDID" org.vindhu.app 2>/dev/null || true
     xcrun simctl launch "$UDID" org.vindhu.app -demo "$screen" -theme "$theme"
     sleep 8

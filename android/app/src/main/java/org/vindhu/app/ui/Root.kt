@@ -73,6 +73,7 @@ import org.vindhu.app.ui.glass.LocalHazeState
 import org.vindhu.app.ui.screens.ChatScreen
 import org.vindhu.app.ui.screens.ChatsScreen
 import org.vindhu.app.ui.screens.DiscoverScreen
+import org.vindhu.app.ui.screens.IdCheckScreen
 import org.vindhu.app.ui.screens.InterestsScreen
 import org.vindhu.app.ui.screens.MeScreen
 import org.vindhu.app.ui.screens.ProfileEditScreen
@@ -117,6 +118,7 @@ private sealed interface Overlay {
     data object AddMore : Overlay
     data object Security : Overlay
     data object Blocked : Overlay
+    data object IdCheck : Overlay
 }
 
 @Composable
@@ -204,12 +206,12 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
     val initialTab = when (vm.demoStart) {
         DemoStart.Interests -> Tab.Interests
         DemoStart.Chats, DemoStart.Chat, DemoStart.Photo, DemoStart.Verify -> Tab.Chats
-        DemoStart.Me -> Tab.Me
+        DemoStart.Me, DemoStart.IdCheck -> Tab.Me
         else -> Tab.Discover
     }
     // Saved with the activity, so rotating keeps the open chat or Edit profile on screen.
     var tab by rememberSaveable { mutableStateOf(initialTab) }
-    var overlay by rememberSaveable(stateSaver = OverlaySaver) { mutableStateOf<Overlay?>(null) }
+    var overlay by rememberSaveable(stateSaver = OverlaySaver) { mutableStateOf<Overlay?>(if (vm.demoStart == DemoStart.IdCheck) Overlay.IdCheck else null) }
     val me = ready.me
     // Which chat a demo launch opens, if any.
     var openChat by rememberSaveable {
@@ -278,11 +280,15 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
             return
         }
         Overlay.Security -> {
-            SecurityScreen(onBack = { overlay = null })
+            SecurityScreen(onBack = { overlay = null }, idChecks = vm.idCheck != null || me.idChecked)
             return
         }
         Overlay.Blocked -> {
             BlockedScreen(onBack = { overlay = null }, onUnblocked = discover::reset)
+            return
+        }
+        Overlay.IdCheck -> {
+            IdCheckScreen(vm.idCheck, checked = me.idChecked, onChecked = vm::reloadProfile, onBack = { overlay = null })
             return
         }
         null -> Unit
@@ -293,7 +299,7 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
             AnimatedContent(tab, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "tab") { t ->
                 when (t) {
                     Tab.Discover -> DiscoverScreen(
-                        discover, notices, work, myGender = me.gender, onBreak = me.paused == true, openFirst = vm.demoStart == DemoStart.Detail,
+                        discover, notices, work, myGender = me.gender, onBreak = me.paused == true, checkedOnly = me.checkedOnly == true, openFirst = vm.demoStart == DemoStart.Detail,
                         onMatch = { matchedNow++ },
                     )
                     Tab.Interests -> InterestsScreen(
@@ -317,6 +323,10 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
                         scroll = meScroll,
                         changingBreak = vm.changingBreak,
                         onBreak = vm::setPaused,
+                        idCheckOffered = vm.idCheck != null,
+                        onIdCheck = { overlay = Overlay.IdCheck },
+                        changingCheckedOnly = vm.changingCheckedOnly,
+                        onCheckedOnly = { vm.setCheckedOnly(it, onChanged = discover::reset) },
                         onEdit = { overlay = Overlay.EditProfile },
                         onAddMore = { overlay = Overlay.AddMore },
                         onSecurity = { overlay = Overlay.Security },
@@ -374,6 +384,7 @@ private val OverlaySaver = Saver<Overlay?, String>(
             Overlay.AddMore -> "more"
             Overlay.Security -> "security"
             Overlay.Blocked -> "blocked"
+            Overlay.IdCheck -> "idcheck"
             null -> ""
         }
     },
@@ -384,6 +395,7 @@ private val OverlaySaver = Saver<Overlay?, String>(
             s == "more" -> Overlay.AddMore
             s == "security" -> Overlay.Security
             s == "blocked" -> Overlay.Blocked
+            s == "idcheck" -> Overlay.IdCheck
             else -> null
         }
     },

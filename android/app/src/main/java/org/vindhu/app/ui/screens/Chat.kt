@@ -292,7 +292,7 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
             ) {
                 item {
                     Column(Modifier.fillMaxWidth().padding(bottom = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        if (!ended) SafetyNote()
+                        if (!ended) SafetyNote(live.profile.idChecked)
                         EncryptedBadge("Messages are end-to-end encrypted. Vindhu can't read them.")
                         // Encryption only keeps others out if this really is the match's phone.
                         if (!verified && !ended && theyHaveChat == true) {
@@ -842,15 +842,16 @@ private fun Modifier.bubbleHold(onHold: () -> Unit): Modifier {
     }.semantics { onLongClick("Unsend") { hold(); true } }
 }
 
-/** At the top of every chat: nobody's identity is checked, so say how to stay safe. */
+/** At the top of every chat: an ID check is optional and says little about someone, so say how to stay safe. */
 @Composable
-private fun SafetyNote() {
+private fun SafetyNote(idChecked: Boolean) {
     val palette = LocalPalette.current
     Panel(Modifier.fillMaxWidth().padding(bottom = 14.dp), shape = RoundedCornerShape(16.dp)) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("Stay safe", style = MaterialTheme.typography.labelLarge, color = palette.text)
             Text(
-                "Vindhu doesn't check who people are. Never send money to a match. Be careful if someone soon asks you to chat on another app. Meet in a public place or with family.",
+                (if (idChecked) "Their ID was checked. That doesn't show they're single or honest. " else "Vindhu hasn't checked who this person is. ") +
+                    "Never send money to a match. Be careful if someone soon asks you to chat on another app. Meet in a public place or with family.",
                 style = MaterialTheme.typography.bodySmall,
                 color = palette.textMuted,
             )

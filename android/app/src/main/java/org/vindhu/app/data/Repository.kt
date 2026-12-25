@@ -10,6 +10,12 @@ interface VindhuRepository {
     suspend fun saveProfile(input: ProfileInput): Profile
     /** Take a break (hidden from everyone new), or come back. */
     suspend fun setPaused(paused: Boolean)
+    /** How my ID check stands. */
+    suspend fun idCheck(): IdCheck
+    /** Agrees to the ID check and starts one, or goes on with the one that's open. */
+    suspend fun startIdCheck(): IdCheck
+    /** See, and be seen by, ID-checked people only. */
+    suspend fun setCheckedOnly(on: Boolean)
     /** One page of people; pass the page's [DiscoverPage.nextCursor] back for the next one. */
     suspend fun discover(filter: DiscoverFilter, cursor: String? = null): DiscoverPage
     suspend fun sendInterest(userId: String): InterestResult
@@ -41,6 +47,9 @@ class RemoteRepository(private val api: ApiClient) : VindhuRepository {
     override suspend fun acceptTerms() = api.acceptTerms()
     override suspend fun saveProfile(input: ProfileInput) = api.saveProfile(input)
     override suspend fun setPaused(paused: Boolean) = api.setPaused(paused)
+    override suspend fun idCheck() = api.idCheck()
+    override suspend fun startIdCheck() = api.startIdCheck()
+    override suspend fun setCheckedOnly(on: Boolean) = api.setCheckedOnly(on)
     override suspend fun discover(filter: DiscoverFilter, cursor: String?) = api.discover(filter, cursor)
     override suspend fun sendInterest(userId: String) = api.sendInterest(userId)
     override suspend fun interests(box: InterestBox) = api.interests(box)
@@ -81,7 +90,7 @@ class DemoRepository : VindhuRepository {
 
     override suspend fun acceptTerms() = pause()
 
-    override suspend fun me(): Me { pause(); return Me("demo-me", myProfile, "@demo:vindhu.local") }
+    override suspend fun me(): Me { pause(); return Me("demo-me", myProfile, "@demo:vindhu.local", idCheck = DemoData.idCheck) }
 
     override suspend fun saveProfile(input: ProfileInput): Profile {
         pause()
@@ -92,7 +101,7 @@ class DemoRepository : VindhuRepository {
             maritalStatus = input.maritalStatus, about = input.about, birthDate = input.birthDate,
             lookingFor = input.lookingFor, nameHidden = input.nameHidden, art = input.art, artHue = input.artHue,
             details = input.details ?: myProfile?.details.orEmpty(), interests = input.interests ?: myProfile?.interests.orEmpty(),
-            paused = myProfile?.paused ?: false,
+            paused = myProfile?.paused ?: false, idChecked = myProfile?.idChecked ?: false, checkedOnly = myProfile?.checkedOnly,
         )
         myProfile = p
         return p
@@ -103,12 +112,27 @@ class DemoRepository : VindhuRepository {
         myProfile = myProfile?.copy(paused = paused)
     }
 
+    override suspend fun idCheck(): IdCheck { pause(); return IdCheck(if (myProfile?.idChecked == true) "checked" else "none") }
+
+    /** Passes at once: there's no page to open in the demo. */
+    override suspend fun startIdCheck(): IdCheck {
+        pause()
+        myProfile = myProfile?.copy(idChecked = true, checkedOnly = false)
+        return IdCheck("checked")
+    }
+
+    override suspend fun setCheckedOnly(on: Boolean) {
+        pause()
+        myProfile = myProfile?.copy(checkedOnly = on)
+    }
+
     override suspend fun discover(filter: DiscoverFilter, cursor: String?): DiscoverPage {
         pause()
         val matched = matches.map { it.profile.id }.toSet()
         return DiscoverPage(
             profiles
                 .filter { it.id !in sent && it.id !in matched && it.id !in hidden && it.age in filter.minAge..filter.maxAge }
+                .filter { myProfile?.checkedOnly != true || it.idChecked }
                 .filter { filter.atoll == null || it.atoll == filter.atoll }
                 .filter { filter.maritalStatus.isEmpty() || it.maritalStatus in filter.maritalStatus }
                 .filter { filter.lookingFor.isEmpty() || it.lookingFor in filter.lookingFor }

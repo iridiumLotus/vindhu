@@ -24,7 +24,7 @@ struct VindhuApp: App {
 /// `xcrun simctl launch booted org.vindhu.app -demo chats -theme dark`
 /// (`-theme dark|light` overrides the Me → Appearance choice.)
 enum DemoStart: String {
-    case discover, detail, interests, chats, chat, photo, verify, me, welcome, terms, profile
+    case discover, detail, interests, chats, chat, photo, verify, me, idcheck, welcome, terms, profile
 }
 
 @MainActor
@@ -50,6 +50,8 @@ final class AppModel {
     var confirmingSignOut = false
     private(set) var demoStart: DemoStart?
     private(set) var isDemo = false
+    /// Nil when the server doesn't offer ID checks.
+    private(set) var idCheck: IdCheckOffer?
 
     let api: APIClient
     let notifications: Notifications
@@ -116,6 +118,7 @@ final class AppModel {
             let me = try await repository.me()
             // Chats kept on this phone from a different account must not show up for this one.
             PhotoMemory.clear()
+            idCheck = me.idCheck
             if !isDemo {
                 await matrixChat.forgetOtherAccount(matrixUserId: me.matrixUserId)
                 notifications.signedIn(userId: me.userId, platforms: me.notifications ?? [])

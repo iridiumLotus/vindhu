@@ -196,19 +196,25 @@ struct ProfileEditView: View {
                     }
                 }
                 field("Birth date", Dv.birthDate) {
-                    Button { pickingBirthDate = true } label: {
-                        HStack {
-                            Text(birthDate.map { birthDateLabel($0) } ?? "Choose date")
-                                .foregroundStyle(birthDate == nil ? Palette.muted : Color.primary)
-                            Spacer()
-                            Image(systemName: "calendar").foregroundStyle(Palette.muted)
+                    // The badge says it's the one on their ID card, so the server doesn't change it any more.
+                    if existing?.idChecked == true {
+                        Text(birthDate.map { birthDateLabel($0) } ?? "").padding(.horizontal, 6).padding(.vertical, 8)
+                    } else {
+                        Button { pickingBirthDate = true } label: {
+                            HStack {
+                                Text(birthDate.map { birthDateLabel($0) } ?? "Choose date")
+                                    .foregroundStyle(birthDate == nil ? Palette.muted : Color.primary)
+                                Spacer()
+                                Image(systemName: "calendar").foregroundStyle(Palette.muted)
+                            }
+                            .fieldStyle()
+                            .contentShape(.rect)
                         }
-                        .fieldStyle()
-                        .contentShape(.rect)
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Birth date, \(birthDate.map { birthDateLabel($0) } ?? "not set")")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Birth date, \(birthDate.map { birthDateLabel($0) } ?? "not set")")
-                    Text("Private. Only your age is shown to others.").font(.caption2).foregroundStyle(Palette.muted)
+                    Text(existing?.idChecked == true ? "Private. It matches your ID card, so it can't be changed." : "Private. Only your age is shown to others.")
+                        .font(.caption2).foregroundStyle(Palette.muted)
                 }
                 field("Atoll (optional)", Dv.atoll) {
                     Menu {

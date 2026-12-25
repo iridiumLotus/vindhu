@@ -101,7 +101,7 @@ struct MainTabs: View {
     var body: some View {
         TabView(selection: $tab) {
             Tab("Discover", systemImage: "sparkles", value: MainTab.discover) {
-                NavigationStack { DiscoverView(myGender: me.gender, openFirst: model.demoStart == .detail, onBreak: me.paused == true, answered: answered,
+                NavigationStack { DiscoverView(myGender: me.gender, openFirst: model.demoStart == .detail, onBreak: me.paused == true, checkedOnly: me.checkedOnly == true, answered: answered,
                                                unstarred: unstarred, reload: comebacks,
                                                onMatch: { matchedNow += 1 }, notices: notices) }
             }
@@ -138,7 +138,7 @@ struct MainTabs: View {
             switch model.demoStart {
             case .interests: tab = .interests
             case .chats, .chat, .photo, .verify: tab = .chats
-            case .me: tab = .me
+            case .me, .idcheck: tab = .me
             default: break
             }
         }

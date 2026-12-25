@@ -9,6 +9,12 @@ protocol VindhuRepository: AnyObject {
     func saveProfile(_ input: ProfileInput) async throws -> Profile
     /// Take a break (hidden from everyone new), or come back.
     func setPaused(_ paused: Bool) async throws
+    /// How my ID check stands.
+    func idCheck() async throws -> IdCheck
+    /// Agrees to the ID check and starts one, or goes on with the one that's open.
+    func startIdCheck() async throws -> IdCheck
+    /// See, and be seen by, ID-checked people only.
+    func setCheckedOnly(_ on: Bool) async throws
     /// `cursor` is the previous page's `nextCursor`; nil starts from the top.
     func discover(_ filter: DiscoverFilter, cursor: String?) async throws -> DiscoverPage
     func sendInterest(_ id: String) async throws -> InterestResult
@@ -45,6 +51,9 @@ final class RemoteRepository: VindhuRepository {
     func acceptTerms() async throws { try await api.acceptTerms() }
     func saveProfile(_ input: ProfileInput) async throws -> Profile { try await api.saveProfile(input) }
     func setPaused(_ paused: Bool) async throws { try await api.setPaused(paused) }
+    func idCheck() async throws -> IdCheck { try await api.idCheck() }
+    func startIdCheck() async throws -> IdCheck { try await api.startIdCheck() }
+    func setCheckedOnly(_ on: Bool) async throws { try await api.setCheckedOnly(on) }
     func discover(_ filter: DiscoverFilter, cursor: String?) async throws -> DiscoverPage { try await api.discover(filter, cursor: cursor) }
     func sendInterest(_ id: String) async throws -> InterestResult { try await api.sendInterest(id) }
     func interests(_ box: InterestBox) async throws -> [Interest] { try await api.interests(box) }
@@ -91,7 +100,7 @@ final class DemoRepository: VindhuRepository {
 
     func me() async throws -> Me {
         await pause()
-        return Me(userId: "demo-me", profile: myProfile, matrixUserId: "@demo:vindhu.local")
+        return Me(userId: "demo-me", profile: myProfile, matrixUserId: "@demo:vindhu.local", idCheck: DemoData.idCheck)
     }
 
     func saveProfile(_ i: ProfileInput) async throws -> Profile {
@@ -102,6 +111,8 @@ final class DemoRepository: VindhuRepository {
                         nameHidden: i.nameHidden, art: i.art, artHue: i.artHue, birthDate: i.birthDate,
                         details: i.details ?? myProfile?.details, interests: i.interests ?? myProfile?.interests)
         p.paused = myProfile?.paused ?? false
+        p.idChecked = myProfile?.idChecked
+        p.checkedOnly = myProfile?.checkedOnly
         myProfile = p
         return p
     }
@@ -111,12 +122,31 @@ final class DemoRepository: VindhuRepository {
         myProfile?.paused = paused
     }
 
+    func idCheck() async throws -> IdCheck {
+        await pause()
+        return IdCheck(state: myProfile?.idChecked == true ? "checked" : "none")
+    }
+
+    /// Passes at once: there's no page to open in the demo.
+    func startIdCheck() async throws -> IdCheck {
+        await pause()
+        myProfile?.idChecked = true
+        myProfile?.checkedOnly = false
+        return IdCheck(state: "checked")
+    }
+
+    func setCheckedOnly(_ on: Bool) async throws {
+        await pause()
+        myProfile?.checkedOnly = on
+    }
+
     func discover(_ f: DiscoverFilter, cursor: String?) async throws -> DiscoverPage {
         await pause()
         let matched = Set(matchList.map(\.profile.id))
         let page: [Profile] = profiles
             .filter { !sent.contains($0.id) && !hidden.contains($0.id) && !matched.contains($0.id) }
             .filter { (f.minAge...f.maxAge).contains($0.age) }
+            .filter { myProfile?.checkedOnly != true || $0.idChecked == true }
             .filter { f.atoll == nil || $0.atoll == f.atoll }
             .filter { f.maritalStatus.isEmpty || f.maritalStatus.contains($0.maritalStatus) }
             .filter { f.lookingFor.isEmpty || f.lookingFor.contains($0.lookingFor) }
@@ -195,6 +225,9 @@ enum DemoData {
         return Calendar.current.dateComponents([.year], from: d, to: .now).year ?? 0
     }
 
+    static let idCheck = IdCheckOffer(by: "Didit", about: "Didit, a company that checks IDs, looks at your national ID card and a selfie. You send them to Didit, not to us. "
+        + "We get the result and compare the birth date and sex on the card with your profile. Then we ask Didit to delete everything.")
+
     static let me = Profile(
         id: "demo-me", displayName: "Ahmed", gender: "male", age: 30, atoll: "Kaafu", island: "Malé",
         job: "Software engineer", education: "Degree", heightCm: 175, maritalStatus: "never_married",
@@ -212,7 +245,7 @@ enum DemoData {
                 about: "Night shifts taught me patience. Family means everything to me. I make the best mas huni on Addu."),
         Profile(id: "p3", displayName: "Fathimath", gender: "female", age: 31, atoll: "Kaafu", island: "Malé",
                 job: "Civil servant", education: "Master's", heightCm: 163, maritalStatus: "divorced",
-                about: "Calm, organised and a big believer in second chances. Weekend snorkeler."),
+                about: "Calm, organised and a big believer in second chances. Weekend snorkeler.", idChecked: true),
         Profile(id: "p4", displayName: "Hawwa", gender: "female", age: 26, atoll: "Haa Dhaalu", island: "Kulhudhuffushi",
                 job: "Accountant", education: "Degree", heightCm: 155, maritalStatus: "never_married",
                 about: "Numbers by day, baking by night. Looking for someone ready to settle down."),

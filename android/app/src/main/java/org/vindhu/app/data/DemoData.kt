@@ -9,6 +9,9 @@ import java.time.ZoneId
  * By default the demo user is a man seeing women; [asWoman] flips it (launch extra `-e as woman`).
  */
 object DemoData {
+    val idCheck = IdCheckOffer("Didit", "Didit, a company that checks IDs, looks at your national ID card and a selfie. You send them to Didit, not to us. " +
+        "We get the result and compare the birth date and sex on the card with your profile. Then we ask Didit to delete everything.")
+
     fun ageFrom(birthDate: String): Int =
         runCatching { Period.between(LocalDate.parse(birthDate), LocalDate.now()).years }.getOrDefault(0)
 
@@ -53,7 +56,7 @@ private object Men {
         Profile(
             "p3", "Fathimath", "female", 31, "Kaafu", "Malé", "Civil servant", "Master's", 163, "divorced",
             "Calm, organised and a big believer in second chances. Weekend snorkeler.",
-            art = 2,
+            art = 2, idChecked = true,
         ),
         Profile(
             "p4", "Hawwa", "female", 26, "Haa Dhaalu", "Kulhudhuffushi", "Accountant", "Degree", 155, "never_married",

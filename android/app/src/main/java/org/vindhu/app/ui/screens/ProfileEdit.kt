@@ -277,8 +277,13 @@ fun ProfileEditScreen(
                 }
             }
             Field("Birth date", Dv.BIRTH_DATE) {
-                PickerRow(if (birthDate.isEmpty()) "Choose date" else birthDateLabel(birthDate)) { showDate = true }
-                Text("Private. Only your age is shown to others.", style = MaterialTheme.typography.labelSmall,
+                // The badge says it's the one on their ID card, so the server doesn't change it any more.
+                if (existing?.idChecked == true) {
+                    Text(birthDateLabel(birthDate), color = palette.text, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp))
+                } else {
+                    PickerRow(if (birthDate.isEmpty()) "Choose date" else birthDateLabel(birthDate)) { showDate = true }
+                }
+                Text(if (existing?.idChecked == true) "Private. It matches your ID card, so it can't be changed." else "Private. Only your age is shown to others.", style = MaterialTheme.typography.labelSmall,
                     color = palette.textMuted, modifier = Modifier.padding(start = 6.dp, top = 6.dp))
             }
             Field("Atoll (optional)", Dv.ATOLL) {

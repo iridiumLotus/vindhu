@@ -33,7 +33,7 @@ import org.vindhu.app.ui.glass.GlassIconButton
 import org.vindhu.app.ui.theme.LocalPalette
 
 @Composable
-fun SecurityScreen(onBack: () -> Unit) {
+fun SecurityScreen(onBack: () -> Unit, idChecks: Boolean = false) {
     val palette = LocalPalette.current
     Column(
         Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
@@ -55,13 +55,14 @@ fun SecurityScreen(onBack: () -> Unit) {
         Spacer(Modifier.height(14.dp))
         Section(
             "What it does see", Icons.Rounded.CheckCircle,
-            listOf(
+            listOfNotNull(
                 "Your email address (to sign in; other people on Vindhu never see it).",
                 "Your profile, so it can show it to possible matches, and whether you're taking a break.",
                 "Who sent interests to whom, who matched, and when.",
                 "That a chat exists and when messages are sent, but not what they say.",
                 "Messages you choose to include when you report someone.",
                 "If you turn on notifications: where Google can reach the app on your phone. Google passes on that there's something new, and isn't told who or what.",
+                "If you get the \"ID checked\" badge: that you were checked and when, and a scrambled code made from your ID number. Never your ID or your selfie.".takeIf { idChecks },
             ),
         )
         Spacer(Modifier.height(14.dp))
