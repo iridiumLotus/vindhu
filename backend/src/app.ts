@@ -42,6 +42,8 @@ export interface AppDeps {
 }
 
 const OTP_TTL_MINUTES = 5;
+/** How long after a match ended a report can still include its messages. The privacy policy names it too. */
+const ENDED_MATCH_DAYS = 7;
 /** Wrong guesses allowed per code. */
 const OTP_MAX_ATTEMPTS = 5;
 /** Per email: codes sent (one every 30 s, five an hour) and wrong codes an hour across all codes. */
@@ -576,7 +578,15 @@ export async function buildApp(deps: AppDeps) {
   async function sweepRoomDeletions() {
     await sweepQueuedRooms();
     await sweepPairCleanups();
+    await forgetEndedMatches();
   }
+
+  /** Leaves out what an account deletion is taking away right now: waiting for it could hold up both. */
+  const forgetEndedMatches = () => db.query(
+    `DELETE FROM ended_matches WHERE (user_a, user_b) IN (
+       SELECT user_a, user_b FROM ended_matches WHERE ended_at <= now() - make_interval(days => $1) FOR UPDATE SKIP LOCKED)`,
+    [ENDED_MATCH_DAYS],
+  );
 
   async function sweepQueuedRooms() {
     const due = await db.query<{ room_id: string; tries: number }>(
@@ -633,6 +643,27 @@ export async function buildApp(deps: AppDeps) {
     );
     return rows[0].id;
   }
+
+  /**
+   * Ends the match between two people if `only` (about `m`) holds, and notes the pair for reports (see
+   * ended_matches). One statement, so there's no moment when a report finds neither. The accounts are
+   * locked before the match, as when one of them is deleted: the other way round, the two could wait
+   * for each other.
+   */
+  const endMatch = (a: string, b: string, only = "true", params: unknown[] = []) => db.query<{ room_id: string | null }>(
+    `WITH held AS MATERIALIZED (
+       SELECT id FROM users WHERE id IN ($1, $2) ORDER BY id FOR KEY SHARE
+     ), ended AS (
+       DELETE FROM matches m
+       WHERE (SELECT count(*) FROM held) = 2 AND m.user_a = LEAST($1::uuid, $2::uuid) AND m.user_b = GREATEST($1::uuid, $2::uuid) AND ${only}
+       RETURNING user_a, user_b, room_id
+     ), noted AS (
+       INSERT INTO ended_matches (user_a, user_b) SELECT user_a, user_b FROM ended
+       ON CONFLICT (user_a, user_b) DO UPDATE SET ended_at = EXCLUDED.ended_at
+     )
+     SELECT room_id FROM ended`,
+    [a, b, ...params],
+  );
 
   app.get("/health", async () => ({ ok: true }));
 
@@ -1470,10 +1501,9 @@ export async function buildApp(deps: AppDeps) {
     if (!pair) return reply.code(404).send({ error: "not_found" });
     const { user_a, user_b } = pair;
     const rows = await pairTurn(user_a, user_b, async () => {
-      const ended = await db.query<{ room_id: string | null }>(
-        `DELETE FROM matches m WHERE id = $1
-           AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id IN (m.user_a, m.user_b) AND u.banned)
-         RETURNING room_id`,
+      const ended = await endMatch(
+        user_a, user_b,
+        "m.id = $3 AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id IN (m.user_a, m.user_b) AND u.banned)",
         [id],
       );
       if (ended.length === 0) return ended;
@@ -1515,10 +1545,7 @@ export async function buildApp(deps: AppDeps) {
         // The name as I saw it: a hidden one only if we had shared names.
         [req.uid, target, ANONYMOUS, await nameVisibleTo(target, req.uid), config.reviewEmail, (await outOfSight(req.uid, target)) || (await onBreak(req.uid, target))],
       );
-      const matches = await db.query<{ room_id: string | null }>(
-        "DELETE FROM matches WHERE (user_a = $1 AND user_b = $2) OR (user_a = $2 AND user_b = $1) RETURNING room_id",
-        [req.uid, target],
-      );
+      const matches = await endMatch(req.uid, target);
       // A declined interest stays on record: otherwise blocking and unblocking someone who said no
       // would let the blocker ask them again.
       await db.query(
@@ -1585,10 +1612,16 @@ export async function buildApp(deps: AppDeps) {
     if ((await db.query("SELECT 1 FROM users WHERE id = $1", [r.userId])).length === 0) return { reported: true };
     // The store review account's reports about anyone but our test accounts go nowhere.
     if (!(await reviewerMayReach(req.uid, r.userId))) return { reported: true };
-    // Chat messages can only be real if the two were matched (the apps report before they block).
-    // Without a match, attached "messages" can't be from a chat, so they aren't kept.
+    // Chat messages can only be real if the two were matched, or had been until a few days ago: the
+    // other person may have ended the match first, to keep them out of the report.
+    // Without that, attached "messages" can't be from a chat, so they aren't kept.
     const [lo, hi] = req.uid < r.userId ? [req.uid, r.userId] : [r.userId, req.uid];
-    const matched = (await db.query("SELECT 1 FROM matches WHERE user_a = $1 AND user_b = $2", [lo, hi])).length > 0;
+    const matched = (await db.query(
+      `SELECT 1 FROM matches WHERE user_a = $1 AND user_b = $2
+       UNION ALL
+       SELECT 1 FROM ended_matches WHERE user_a = $1 AND user_b = $2 AND ended_at > now() - make_interval(days => $3)`,
+      [lo, hi, ENDED_MATCH_DAYS],
+    )).length > 0;
     const evidence = matched && r.evidence?.length ? JSON.stringify(r.evidence) : null;
     await db.query(
       "INSERT INTO reports (reporter, reported, reason, details, evidence, matched) VALUES ($1, $2, $3, $4, $5, $6)",

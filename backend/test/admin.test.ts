@@ -367,6 +367,28 @@ describe("moderating reports", () => {
     expect((await app.inject({ method: "GET", url: "/v1/me", headers: { authorization: `Bearer ${mal.token}` } })).statusCode).toBe(200);
   });
 
+  it("shows the messages of a report sent just after the other person ended the match", async () => {
+    const a = await person("Endeda", "female");
+    const b = await person("Endedb", "male");
+    const report = (body: string) => app.inject({
+      method: "POST", url: "/v1/reports", headers: { authorization: `Bearer ${a.token}` },
+      payload: { userId: b.id, reason: "scam", evidence: [{ sender: "them", body, timestamp: 1 }] },
+    });
+    const page = async () => (await inject("GET", `/admin/users/${b.id}`, { cookie: await signIn() })).body;
+    await report("made up before any match");
+    expect(await page()).toContain("they weren't matched when this was sent");
+    expect(await page()).not.toContain("made up before any match");
+    await db.query("DELETE FROM reports WHERE reported = $1", [b.id]);
+
+    await match(a, b);
+    const [m] = (await app.inject({ method: "GET", url: "/v1/matches", headers: { authorization: `Bearer ${b.token}` } })).json().matches;
+    await app.inject({ method: "DELETE", url: `/v1/matches/${m.id}`, headers: { authorization: `Bearer ${b.token}` } });
+    await report("send me money");
+    expect(await page()).toContain("send me money");
+    expect(await page()).not.toContain("they weren't matched when this was sent");
+    await db.query("DELETE FROM reports WHERE reported = $1", [b.id]);
+  });
+
   it("dismisses a report, and sends at most one notice per 15 minutes", async () => {
     const a = await person("Hawwa", "female");
     const b = await person("Ziyad", "male");
