@@ -108,7 +108,7 @@ export function privacyPage(contactEmail: string, siteUrl?: string, idChecksBy?:
 <tr><td>Chat metadata: that a chat exists between two matches, when encrypted messages are sent, and the size of encrypted photo files</td><td>Needed to deliver messages and photos. We can't see what they say or show.</td></tr>
 <tr><td>Reports you send, including any messages you choose to attach</td><td>To keep people safe. Messages are only included if you pick them. Photos are never attached: we only see that a photo was sent.</td></tr>
 <tr><td>Only if you turn on notifications: an address that lets Apple or Google reach the app on your phone</td><td>To tell you when there's a new interest, match or message. The notification only says there's something new, never who or what. Notifications are off until you turn them on, and we delete the address when you turn them off, sign out or delete your account. If your phone has no connection when you turn them off or sign out, we delete it the next time you open the app. In any case we delete it 30 days after you signed in.</td></tr>
-${by ? `<tr><td>Only if you ask for the "ID checked" badge: that your ID was checked and when, and a scrambled code made from your ID number</td><td>To show the badge, and so that one ID can't be used for several accounts. We don't keep the number itself, or your ID or selfie.</td></tr>
+${by ? `<tr><td>Only if you ask for the "ID checked" badge: that your ID was checked and when, and a scrambled code made from your ID number</td><td>To show the badge, and so that one ID can't be used for several accounts. We don't keep the number itself, or your ID or selfie. We also remember each try and how it ended for about 40 days, to limit how many checks one person can start.</td></tr>
 ` : ""}<tr><td>Technical data: your IP address and the requests your app makes (in server logs), and the IP address, device type and app version of each phone signed in to chat</td><td>To keep the service working and secure and to stop abuse such as spam and repeated sign-in attempts. Server logs are rotated automatically and are not used for anything else.</td></tr>
 </table>
 
@@ -143,7 +143,7 @@ ${by ? `<p>One more is involved only if you ask for the "ID checked" badge:</p>
 <p>If someone has blocked or reported you, that block or report stays, with a scrambled code made from your email address in place of your account. The code can't be turned back into your address, and we use it for one thing: if you sign up again with the same address, the block and the report still count. The block is deleted when the person who made it deletes their own account.</p>
 
 <h2>Age</h2>
-<p>Vindhu is only for adults aged 18 and over. We don't knowingly collect data from anyone younger, and accounts found to belong to minors are removed.${by ? " If an ID check shows that someone is under 18, their account is closed automatically. If that's wrong, email us and a person will look at it." : ""}</p>
+<p>Vindhu is only for adults aged 18 and over. We don't knowingly collect data from anyone younger, and accounts found to belong to minors are removed.${by ? " If an ID check shows that someone is under 18, their account is closed automatically and we keep a note of why. If that's wrong, email us and a person will look at it." : ""}</p>
 
 <h2>Security</h2>
 <p>Connections use HTTPS. Sign-in codes are stored hashed, expire after 5 minutes, are deleted soon after, and are limited to a few attempts. Chat encryption keys are kept in your phone's secure storage (Keychain on iOS, Keystore on Android).</p>

@@ -26,7 +26,7 @@ fun apiErrorMessage(status: Int, code: String, retryAfterSeconds: Int? = null): 
     code == "fresh_sign_in_required" -> "For your safety, sign in again before you move your chats."
     code == "chat_already_set_up" -> "Your chats are set up on another phone."
     code == "email_provider_not_accepted" -> "New accounts need a Gmail, iCloud, Outlook, Yahoo or Proton email address. Go back and use one of those."
-    code == "banned" -> "This account can't use Vindhu."
+    code == "banned" -> "This account can't use Vindhu. If you think that's wrong, write to feedback@vindhu.date."
     status == 401 -> "You've been signed out. Sign in again."
     status >= 500 -> "Vindhu isn't responding right now. Try again in a minute."
     else -> null

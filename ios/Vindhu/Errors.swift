@@ -27,7 +27,7 @@ func apiErrorMessage(status: Int, code: String, retryAfter: Int? = nil) -> Strin
     case (_, "fresh_sign_in_required"): return "For your safety, sign in again before you move your chats."
     case (_, "chat_already_set_up"): return "Your chats are set up on another phone."
     case (_, "email_provider_not_accepted"): return "New accounts need a Gmail, iCloud, Outlook, Yahoo or Proton email address. Go back and use one of those."
-    case (_, "banned"): return "This account can't use Vindhu."
+    case (_, "banned"): return "This account can't use Vindhu. If you think that's wrong, write to feedback@vindhu.date."
     case (401, _): return "You've been signed out. Sign in again."
     case (500..., _): return "Vindhu isn't responding right now. Try again in a minute."
     default: return nil
