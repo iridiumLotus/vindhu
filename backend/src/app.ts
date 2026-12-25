@@ -620,7 +620,8 @@ export async function buildApp(deps: AppDeps) {
   }
   const idChecks = createIdChecks({
     db, config, mailer, matrix, inTurn, checker: deps.idChecker,
-    warn: (e, message) => app.log.warn({ err: e }, message),
+    warn: (e, message) => app.log.warn(e === undefined ? {} : { err: e }, message),
+    alarm: (message) => app.log.error(message),
   });
   app.decorate("sweepIdChecks", idChecks.sweep);
   let sweepingIdChecks = false;

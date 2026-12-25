@@ -22,8 +22,8 @@ export interface IdCard {
   gender: "male" | "female";
 }
 
-/** "over": it ended without a result (left, or ran out of time), so it doesn't count. */
-export type Seen = { state: "open" | "over" | "no" } | { state: "yes"; card: IdCard };
+/** "over": it ended without a result (left, or ran out of time). `why` is for the log: a fixed word, never anything from the card. */
+export type Seen = { state: "open" | "over" } | { state: "no"; why?: string } | { state: "yes"; card: IdCard };
 
 /** A company that checks IDs. All three throw when there's no clear answer: that's "try later", never a no. */
 export interface IdChecker {
@@ -115,7 +115,7 @@ export class DiditChecker implements IdChecker {
     const { status: code, json } = await this.ask("GET", `/v3/session/${sessionId}/decision/`);
     if (code === 404) return { state: "over" };
     if (code !== 200) throw new Error(`Didit didn't show a check: ${code}`);
-    if (json.session_id !== sessionId || json.vendor_data !== token || json.workflow_id !== this.settings.workflowId) {
+    if (json.session_id !== sessionId || json.vendor_data !== token) {
       throw new Error("Didit showed a different check");
     }
     switch (status(json)) {
@@ -125,30 +125,35 @@ export class DiditChecker implements IdChecker {
         return { state: "over" };
       // Someone at Didit would have to look at it by hand. Unclear counts as a no.
       case "declined": case "in review":
-        return { state: "no" };
+        return { state: "no", why: status(json) };
       case "approved": {
         const card = this.card(json);
-        return card ? { state: "yes", card } : { state: "no" };
+        return typeof card === "string" ? { state: "no", why: card } : { state: "yes", card };
       }
       default:
         throw new Error("Didit gave a status we don't know");
     }
   }
 
-  /** The card, if each part passed on its own as well. A second try can leave more than one of each. */
-  private card(json: Json): IdCard | null {
+  /** The card, if each part passed on its own as well, or which part didn't. A second try can leave more than one of each. */
+  private card(json: Json): IdCard | string {
     const passed = (part: unknown) => list(part).filter((p) => status(p) === "approved");
-    if (passed(json.liveness_checks).length === 0 || passed(json.face_matches).length === 0) return null;
-    const cards = passed(json.id_verifications).map((c): IdCard | null => {
+    if (passed(json.liveness_checks).length === 0) return "liveness";
+    if (passed(json.face_matches).length === 0) return "face";
+    const cards = passed(json.id_verifications).map((c): IdCard | string => {
       const number = String(c.document_number ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
       const birthDate = String(c.date_of_birth ?? "");
       const gender = c.gender === "M" ? "male" : c.gender === "F" ? "female" : null;
-      if (c.document_type !== DIDIT_CARD || c.issuing_state !== this.settings.country) return null;
-      if (number.length < 4 || !/^\d{4}-\d{2}-\d{2}$/.test(birthDate) || Number.isNaN(Date.parse(birthDate)) || !gender) return null;
+      if (c.document_type !== DIDIT_CARD) return "document_type";
+      if (c.issuing_state !== this.settings.country) return "issuing_state";
+      if (number.length < 4) return "document_number";
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(birthDate) || Number.isNaN(Date.parse(birthDate))) return "date_of_birth";
+      if (!gender) return "gender";
       return { number, birthDate, gender };
     });
     const [first] = cards;
-    return first && cards.every((c) => JSON.stringify(c) === JSON.stringify(first)) ? first : null;
+    if (!first) return "id";
+    return cards.every((c) => JSON.stringify(c) === JSON.stringify(first)) ? first : "cards differ";
   }
 
   /** The person and all their checks: deleting only a check leaves a person behind at Didit. */
@@ -196,8 +201,13 @@ export function openIdChecker(config: IdCheckConfig | null, relay: Relay | "unus
 
 // ---- Someone's check ------------------------------------------------------------
 
-/** How many checks that came to a no someone gets in 30 days. Each one costs money. */
-const TRIES = 3;
+/** In 30 days: how many checks someone can start, and how many of them can come to a no. They cost money, half ones too. */
+const STARTS = 5;
+const NOES = 3;
+/** After this many failures in a row to have one deleted, no new ones are started until it works. */
+const STUCK_AFTER = 3;
+/** Starts the automatic report about someone under 18, which has no person as its sender. */
+export const FROM_ID_CHECK = "Sent by the ID check, not by a person:";
 /** When a check has surely run out at the company too, so nothing can be added to it any more. */
 const OVER_AFTER = "2 hours";
 /** Rows only count towards the limits after that, and say nothing about who once they left. */
@@ -222,8 +232,10 @@ export function createIdChecks(deps: {
   db: Db; config: Config; mailer: Mailer; matrix: MatrixAdmin; checker?: IdChecker;
   inTurn: <T>(uid: string, work: () => Promise<T>) => Promise<T>;
   warn: (e: unknown, message: string) => void;
+  /** Something a person has to look at. */
+  alarm: (message: string) => void;
 }): IdChecks {
-  const { db, config, checker, inTurn, warn } = deps;
+  const { db, config, checker, inTurn, warn, alarm } = deps;
   const monthly = config.idCheck?.monthly ?? 30;
   const returnTo = `${config.matrix.publicUrl.replace(/\/+$/, "")}/id-check-done`;
   const cardHash = (number: string) => createHmac("sha256", config.otpPepper).update(`id-card:${config.idCheck?.country ?? ""}:${number}`).digest("hex");
@@ -242,6 +254,7 @@ export function createIdChecks(deps: {
     if (!checker) return;
     const seen = await checker.look(row.session_id, row.token);
     if (seen.state === "open") return;
+    if (seen.state === "no") warn(undefined, `an ID check came to a no: ${seen.why ?? "unknown"}`);
     if (seen.state !== "yes") await end(row.token, seen.state === "no" ? "failed" : "dropped");
     else if (ageOn(new Date(seen.card.birthDate)) < 18) await tooYoung(uid, row.token);
     else await match(uid, row.token, seen.card);
@@ -275,7 +288,7 @@ export function createIdChecks(deps: {
          UPDATE id_checks SET result = 'failed', session_id = NULL, url = NULL, delete_at = now() WHERE token = $2 AND result IS NULL RETURNING 1
        )
        INSERT INTO reports (reported, reason, details) SELECT $1, 'underage', $3 FROM ended`,
-      [uid, token, "Sent by the ID check, not by a person: the ID card says they are under 18. The account was banned. Unban it if this is wrong."],
+      [uid, token, `${FROM_ID_CHECK} the ID card says they are under 18. The account was banned. Unban it if this is wrong.`],
     );
     await changeBan({ ...deps, log: (e) => warn(e, "matrix lock change failed") }, uid, true);
     const log = (e: unknown) => warn(e, "report notice failed");
@@ -293,10 +306,13 @@ export function createIdChecks(deps: {
       await db.query("UPDATE id_checks SET delete_at = CASE WHEN expires_at > now() THEN expires_at END, delete_tries = 0 WHERE token = $1 AND result IS NOT NULL", [token]);
     } catch (e) {
       warn(e, "deleting an ID check failed; will retry");
-      await db.query(
-        `UPDATE id_checks SET delete_tries = delete_tries + 1, delete_at = now() + make_interval(mins => LEAST(1440, 2 ^ LEAST(delete_tries, 11))::int) WHERE token = $1`,
+      const tried = await db.query<{ n: number }>(
+        `UPDATE id_checks SET delete_tries = delete_tries + 1, delete_at = now() + make_interval(mins => LEAST(1440, 2 ^ LEAST(delete_tries, 11))::int)
+         WHERE token = $1 RETURNING delete_tries AS n`,
         [token],
-      ).catch((err: unknown) => warn(err, "ID check queue failed"));
+      ).catch((err: unknown) => void warn(err, "ID check queue failed"));
+      // A key that may start checks but not delete them would otherwise go unnoticed.
+      if (tried?.[0]?.n === STUCK_AFTER) alarm("ID checks can't be deleted, so no new ones are started until that works. May the key delete people?");
     }
   }
 
@@ -328,13 +344,16 @@ export function createIdChecks(deps: {
       const now = await state(uid);
       if (now.state === "open") return now;
       if (now.state === "checked") return { error: "already_checked" as const };
-      const [used] = await db.query<{ mine: number; month: number }>(
-        `SELECT count(*) FILTER (WHERE user_id = $1 AND result IN ('failed', 'mismatch') AND started_at > now() - interval '30 days')::int AS mine,
-           count(*) FILTER (WHERE result IS DISTINCT FROM 'dropped' AND started_at >= date_trunc('month', now()))::int AS month
+      const [used] = await db.query<{ noes: number; mine: number; month: number; stuck: boolean }>(
+        `SELECT count(*) FILTER (WHERE user_id = $1 AND result IN ('failed', 'mismatch') AND started_at > now() - interval '30 days')::int AS noes,
+           count(*) FILTER (WHERE user_id = $1 AND result <> 'not_started' AND started_at > now() - interval '30 days')::int AS mine,
+           count(*) FILTER (WHERE result IS DISTINCT FROM 'not_started' AND started_at >= date_trunc('month', now()))::int AS month,
+           COALESCE(bool_or(delete_at IS NOT NULL AND delete_tries >= $2), false) AS stuck
          FROM id_checks`,
-        [uid],
+        [uid, STUCK_AFTER],
       );
-      if (used!.mine >= TRIES) return { error: "too_many_tries" as const };
+      if (used!.stuck) return { error: "try_later" as const };
+      if (used!.noes >= NOES || used!.mine >= STARTS) return { error: "too_many_tries" as const };
       if (used!.month >= monthly) return { error: "none_left" as const };
       // A new one every time, so having one deleted never takes a later one with it. Written down
       // first: if the answer gets lost, whatever was started is still deleted.
@@ -349,7 +368,7 @@ export function createIdChecks(deps: {
         return { state: "open" as const, url };
       } catch (e) {
         warn(e, "starting an ID check failed");
-        await end(token, "dropped");
+        await end(token, "not_started");
         return { error: "try_later" as const };
       }
     }),

@@ -298,7 +298,7 @@ CREATE TABLE IF NOT EXISTS id_checks (
   user_id       uuid REFERENCES users(id) ON DELETE SET NULL,
   session_id    text,
   url           text,
-  result        text CHECK (result IN ('checked', 'failed', 'mismatch', 'dropped')),
+  result        text CHECK (result IN ('checked', 'failed', 'mismatch', 'dropped', 'not_started')),
   started_at    timestamptz NOT NULL DEFAULT now(),
   expires_at    timestamptz NOT NULL,
   looked_at     timestamptz,

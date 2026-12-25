@@ -5,6 +5,7 @@ import type { Config } from "./config.js";
 import type { Db } from "./db.js";
 import { rateLimitKey, windowLimiter } from "./app.js";
 import { normalizeEmail, type Mailer } from "./mail.js";
+import { FROM_ID_CHECK } from "./idCheck.js";
 import { matrixUserId, userIdFromMxid, type MatrixAdmin } from "./matrix.js";
 import { escapeHtml as esc } from "./pages.js";
 import { RELAY_MARK, type Relay } from "./relay.js";
@@ -490,7 +491,7 @@ ${r.reported && !r.reported_banned ? `<form method="post" action="/admin/users/$
     return `<article class="card">
 <div class="row"><span class="tag${r.reason === "underage" || r.reason === "harassment" ? " bad" : ""}">${esc(REASONS[r.reason] ?? r.reason)}</span><span class="muted small">${esc(when(r.created_at))}</span></div>
 <p style="margin:10px 0 0">Reported: ${person(r.reported, r.reported_name, r.reported_email, banned + count)}${gone}</p>
-<p style="margin:2px 0 0" class="small">By: ${person(r.reporter, r.reporter_name, r.reporter_email)}${r.matched === false ? ` <span class="muted">(they weren't matched when this was sent)</span>` : ""}</p>
+<p style="margin:2px 0 0" class="small">By: ${!r.reporter && r.details.startsWith(FROM_ID_CHECK) ? "the ID check" : person(r.reporter, r.reporter_name, r.reporter_email)}${r.matched === false ? ` <span class="muted">(they weren't matched when this was sent)</span>` : ""}</p>
 ${r.details ? `<p class="details">${esc(r.details)}</p>` : ""}
 ${evidenceHtml(r)}${closed}${actions}
 </article>`;

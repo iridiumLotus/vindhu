@@ -25,7 +25,7 @@ describe("the badge", () => {
   const locked: string[] = [];
   const logs: string[] = [];
   /** What the company knows: the check's state by token, and whom it was asked to forget. */
-  const company = { seen: new Map<string, Seen>(), started: [] as string[], forgotten: [] as string[], down: false };
+  const company = { seen: new Map<string, Seen>(), started: [] as string[], forgotten: [] as string[], down: false, keeps: false };
   const checker: IdChecker = {
     by: "Checker", about: "About it.",
     async start(token, returnTo) {
@@ -41,7 +41,7 @@ describe("the badge", () => {
       return company.seen.get(token)!;
     },
     async forget(token) {
-      if (company.down) throw new Error("down");
+      if (company.down || company.keeps) throw new Error("down");
       company.forgotten.push(token);
     },
   };
@@ -80,7 +80,7 @@ describe("the badge", () => {
   }
 
   beforeEach(async () => {
-    Object.assign(company, { started: [], forgotten: [], down: false });
+    Object.assign(company, { started: [], forgotten: [], down: false, keeps: false });
     company.seen.clear();
     locked.length = logs.length = 0;
     const pg = new PGlite();
@@ -90,7 +90,7 @@ describe("the badge", () => {
     };
     await migrate(db);
     app = await buildApp({ db, config, matrix, idChecker: checker });
-    app.log.warn = ((...a: unknown[]) => void logs.push(a.map((x) => JSON.stringify(x, (_k, v) => (v instanceof Error ? { ...v, m: v.message } : v))).join())) as never;
+    app.log.error = app.log.warn = ((...a: unknown[]) => void logs.push(a.map((x) => JSON.stringify(x, (_k, v) => (v instanceof Error ? { ...v, m: v.message } : v))).join())) as never;
   });
   afterEach(async () => { await app.close(); await db.close(); });
 
@@ -152,7 +152,7 @@ describe("the badge", () => {
     await start(p);
     says(card("A1", "female", "1990-05-13"));
     expect(await state(p)).toEqual({ state: "mismatch" });
-    // Left halfway: costs nothing, so it doesn't count.
+    // Left halfway: not a no.
     await start(p);
     says({ state: "over" });
     expect(await state(p)).toEqual({ state: "none" });
@@ -162,6 +162,34 @@ describe("the badge", () => {
     expect(await start(p)).toMatchObject({ status: 429, body: { error: "too_many_tries" } });
     expect((await call("GET", "/v1/me", p.token)).body.profile.idChecked).toBe(false);
     await vi.waitFor(() => expect(company.forgotten).toEqual(company.started));
+  });
+
+  it("stops after five starts, however they ended", async () => {
+    const p = await person("female");
+    for (let i = 0; i < 5; i++) {
+      expect((await start(p)).status).toBe(200);
+      says({ state: "over" });
+      expect(await state(p)).toEqual({ state: "none" });
+    }
+    expect(await start(p)).toMatchObject({ status: 429, body: { error: "too_many_tries" } });
+  });
+
+  it("starts no more while the ones before can't be deleted", async () => {
+    await checked(await person("female"));
+    await vi.waitFor(() => expect(company.forgotten).toHaveLength(1));
+    company.keeps = true;
+    const p = await person("male");
+    for (let i = 0; i < 3; i++) {
+      expect(logs.join()).not.toContain("can't be deleted");
+      await db.query("UPDATE id_checks SET delete_at = now()");
+      await sweep();
+    }
+    expect(logs.join()).toContain("can't be deleted");
+    expect(await start(p)).toMatchObject({ status: 503, body: { error: "try_later" } });
+    company.keeps = false;
+    await db.query("UPDATE id_checks SET delete_at = now()");
+    await sweep();
+    expect((await start(p)).status).toBe(200);
   });
 
   it("is for one account per card, without telling the second one why", async () => {
@@ -321,7 +349,7 @@ describe("Didit, through the relay", () => {
 
   const card = { status: "Approved", document_type: "Identity Card", document_number: "a-123 456", issuing_state: "UTO", date_of_birth: "1990-05-12", gender: "F", warnings: [{ risk: "ADDRESS_NOT_PROCESSED" }] };
   const decision = (over: object = {}) => ({
-    session_id: id, vendor_data: token, workflow_id: "w-1", status: "Approved",
+    session_id: id, vendor_data: token, workflow_id: "in another form", status: "Approved",
     id_verifications: [card], liveness_checks: [{ status: "Approved" }], face_matches: [{ status: "Approved" }], ...over,
   });
   const look = (json: object, status = 200) => { answer = () => Response.json(json, { status }); return didit().look(id, token); };
@@ -345,19 +373,22 @@ describe("Didit, through the relay", () => {
     expect(await look(decision())).toEqual(yes);
     expect(out[0]!.init).toMatchObject({ method: "GET", body: undefined });
     expect(await look(decision({ status: "APPROVED", id_verifications: [{ status: "Declined" }, card, card] }))).toEqual(yes);
-    for (const no of [
-      { status: "Declined" }, { status: "In Review" }, { id_verifications: null }, { id_verifications: [] }, { liveness_checks: null }, { face_matches: [{ status: "Declined" }] },
-      ...[{ status: "In Review" }, { document_type: "Passport" }, { issuing_state: "ESP" }, { document_number: null }, { date_of_birth: null }, { date_of_birth: "12/05/1990" }, { date_of_birth: "1990-13-40" }, { gender: "U" }]
-        .map((c) => ({ id_verifications: [{ ...card, ...c }] })),
-      { id_verifications: [card, { ...card, document_number: "B999999" }] },
-    ]) expect([no, await look(decision(no))]).toEqual([no, { state: "no" }]);
+    // Whatever doesn't come back in the form we expect must be findable in the log: only the name of the part.
+    const cards = (c: object) => ({ id_verifications: [{ ...card, ...c }] });
+    for (const [why, no] of [
+      ["declined", { status: "Declined" }], ["in review", { status: "In Review" }], ["id", { id_verifications: null }], ["id", { id_verifications: [] }],
+      ["liveness", { liveness_checks: null }], ["face", { face_matches: [{ status: "Declined" }] }], ["id", cards({ status: "In Review" })],
+      ["document_type", cards({ document_type: "Passport" })], ["issuing_state", cards({ issuing_state: "ESP" })], ["document_number", cards({ document_number: null })],
+      ["date_of_birth", cards({ date_of_birth: null })], ["date_of_birth", cards({ date_of_birth: "12/05/1990" })], ["date_of_birth", cards({ date_of_birth: "1990-13-40" })],
+      ["gender", cards({ gender: "U" })], ["cards differ", { id_verifications: [card, { ...card, document_number: "B999999" }] }],
+    ] as const) expect([no, await look(decision(no))]).toEqual([no, { state: "no", why }]);
     for (const status of ["Not Started", "In Progress", "Awaiting User", "Resubmitted"]) expect(await look(decision({ status }))).toEqual({ state: "open" });
     for (const status of ["Expired", "Abandoned", "Kyc Expired"]) expect(await look(decision({ status }))).toEqual({ state: "over" });
     expect(await look({ detail: "Not found." }, 404)).toEqual({ state: "over" });
   });
 
   it("throws at anything else, without a word of the answer", async () => {
-    for (const other of [{ vendor_data: "f".repeat(32) }, { workflow_id: "w-2" }, { session_id: "x" }, { status: "New Status" }]) {
+    for (const other of [{ vendor_data: "f".repeat(32) }, { session_id: "x" }, { status: "New Status" }]) {
       await expect(look(decision(other))).rejects.toThrow(/^Didit (showed a different check|gave a status we don't know)$/);
     }
     for (const status of [400, 401, 403, 429, 500]) await expect(look(decision(), status)).rejects.toThrow(`Didit didn't show a check: ${status}`);
