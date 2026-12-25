@@ -46,7 +46,7 @@ class AppViewModel(val container: AppContainer, launchDemo: DemoStart? = null) :
             startDemo(launchDemo)
         } else {
             viewModelScope.launch {
-                state = if (container.store.apiToken() == null) AppState.SignedOut else loadMe()
+                state = if (container.store.apiToken() == null) AppState.SignedOut.also { container.notifications.signedOut() } else loadMe()
             }
         }
         // The server rejected our token while the app was open: sign out (chats stay on the phone).

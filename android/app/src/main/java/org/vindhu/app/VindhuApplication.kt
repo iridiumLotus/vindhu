@@ -89,10 +89,9 @@ class AppContainer(context: Context) {
     suspend fun sessionExpired() {
         PhotoMemory.clear()
         if (!demo) {
-            val ended = store.apiToken()
             // The token first: without one nothing can start chat again (see MatrixChatService.client).
             store.setApiToken(null)
-            notifications.signedOut(ended)
+            notifications.signedOut()
             matrixChat.pause()
         }
         demo = false

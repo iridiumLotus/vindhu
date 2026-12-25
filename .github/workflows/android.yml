@@ -42,9 +42,16 @@ jobs:
           VINDHU_UPLOAD_STORE_PASSWORD: ${{ secrets.VINDHU_UPLOAD_STORE_PASSWORD }}
           VINDHU_UPLOAD_KEY_ALIAS: ${{ secrets.VINDHU_UPLOAD_KEY_ALIAS }}
           VINDHU_UPLOAD_KEY_PASSWORD: ${{ secrets.VINDHU_UPLOAD_KEY_PASSWORD }}
+          FIREBASE_JSON_B64: ${{ secrets.VINDHU_FIREBASE_JSON_B64 }}
         run: |
-          trap 'rm -f "$VINDHU_UPLOAD_KEYSTORE"' EXIT
+          trap 'rm -f "$VINDHU_UPLOAD_KEYSTORE" "$RUNNER_TEMP/google-services.json"' EXIT
           printf '%s' "$UPLOAD_KEYSTORE_B64" | base64 --decode > "$VINDHU_UPLOAD_KEYSTORE"
+          if [ -n "$FIREBASE_JSON_B64" ]; then
+            printf '%s' "$FIREBASE_JSON_B64" | base64 --decode > "$RUNNER_TEMP/google-services.json"
+            export VINDHU_FIREBASE_JSON="$RUNNER_TEMP/google-services.json"
+          else
+            echo "::warning::No VINDHU_FIREBASE_JSON_B64 secret, so this bundle can't do notifications. Don't publish it over one that can."
+          fi
           ./gradlew bundleRelease --no-configuration-cache
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: hashFiles('android/app/build/outputs/bundle/release/app-release.aab') != ''

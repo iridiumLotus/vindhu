@@ -124,7 +124,7 @@ struct MainTabs: View {
         .overlay { VerificationOverlay() }
         // Offer to save a new recovery key, or ask for it on a new phone.
         .overlay { BackupPrompts() }
-        .modifier(AskAboutNotifications())
+        .modifier(NotificationDialogs())
         .tint(Palette.tint)
         // Chat gets ready on its own while the app is open, so the other person can write before a chat is opened here.
         .task(id: "\(scenePhase == .active)-\(matchedNow)") {

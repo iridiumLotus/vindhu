@@ -31,6 +31,12 @@ MAIL_FROM=
 # ADMIN_URL=
 # Discord webhook link for report notices, instead of email (keep it secret).
 # REPORT_DISCORD_WEBHOOK=
+# Notifications (key files go in deploy/keys/, see docs/SELF_HOSTING.md):
+# APNS_KEY_FILE=
+# APNS_KEY_ID=
+# APNS_TEAM_ID=
+# FCM_SERVICE_ACCOUNT_FILE=
+# APP_ID=
 # Addresses of a Cloudflare Tunnel connector or Cloudflare's proxy in front of Caddy (empty = none;
 # see docs/SELF_HOSTING.md). Separate them with spaces and keep the double quotes, for example:
 # TRUSTED_PROXIES="173.245.48.0/20 103.21.244.0/22"

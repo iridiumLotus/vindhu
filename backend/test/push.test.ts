@@ -211,12 +211,37 @@ describe("who gets a notification", () => {
     expect(sent).toHaveLength(1);
   });
 
+  it("not the later one, when what it was about has been taken back", async () => {
+    const { a, b, write } = await pair();
+    const c = await person("male");
+    await on(b.token, "u");
+    await write(a);
+    await write(a);
+    await call("POST", `/v1/interests/${b.id}`, c.token);
+    await db.query("INSERT INTO blocks (blocker, blocked, listed) VALUES ($1, $2, true)", [a.id, b.id]);
+    await call("DELETE", `/v1/interests/${b.id}`, c.token);
+    await wait(GAP + 60);
+    expect(sent).toHaveLength(1);
+    // One of the two still stands: they're told.
+    const d = await person("male");
+    await wait(GAP);
+    await call("POST", `/v1/interests/${b.id}`, d.token);
+    await settled();
+    expect(sent).toHaveLength(2);
+    const e = await person("male");
+    await call("POST", `/v1/interests/${b.id}`, e.token);
+    await call("DELETE", `/v1/interests/${b.id}`, d.token);
+    await wait(GAP + 60);
+    expect(sent).toHaveLength(3);
+  });
+
   it("stops when it's turned off, and only on that phone", async () => {
     const { a, b, write } = await pair();
     const other = signIn(b.id, 100);
     await on(b.token, "k");
     await on(other, "l");
-    expect((await call("DELETE", "/v1/me/notifications", b.token)).body).toEqual({ on: false });
+    // Without a sign-in: the app may only get through after signing out.
+    expect((await call("POST", "/v1/notifications/off", undefined, { platform: "android", address: phone("k") })).body).toEqual({ on: false });
     await write(a);
     await settled();
     expect(sent).toEqual([`android:${phone("l")}`]);
@@ -301,7 +326,7 @@ describe("who gets a notification", () => {
       { platform: "web", address: "a".repeat(64) }, { platform: "android", address: "a".repeat(400) }, {},
     ]) expect((await call("PUT", "/v1/me/notifications", a.token, body)).status).toBe(400);
     expect((await call("PUT", "/v1/me/notifications", undefined, { platform: "ios", address: "a".repeat(64) })).status).toBe(401);
-    expect((await call("DELETE", "/v1/me/notifications")).status).toBe(401);
+    expect((await call("POST", "/v1/notifications/off", undefined, { platform: "android", address: "%" })).status).toBe(400);
   });
 });
 
@@ -324,6 +349,8 @@ describe("Apple", () => {
       stream.on("end", () => {
         seen.push({ headers, body });
         if (reply.status === 0) return stream.session?.destroy();
+        if (reply.status === 1 && String(headers[":path"]).endsWith("bad")) return stream.close(2);
+        if (reply.status === 1) return void setTimeout(() => { stream.respond({ ":status": 200 }); stream.end(); }, 60);
         stream.respond({ ":status": reply.status });
         stream.end(reply.reason ? JSON.stringify({ reason: reply.reason }) : "");
       });
@@ -358,6 +385,21 @@ describe("Apple", () => {
     expect(await result(403, "InvalidProviderToken")).toBe("refused");
     expect(warnings).toHaveLength(2);
     expect(warnings.join()).not.toContain("abab");
+  });
+
+  it("makes a new signature when Apple says it has expired, and only then", async () => {
+    const auth = async (status: number, reason: string) => { reply = { status, reason }; const r = await sender.send("ab".repeat(32)); return [r, seen.at(-1)!.headers.authorization]; };
+    const [, first] = await auth(200, "");
+    expect(await auth(403, "BadCertificate")).toEqual(["refused", first]);
+    expect(await auth(403, "ExpiredProviderToken")).toEqual(["later", first]);
+    expect((await auth(200, ""))[1]).not.toBe(first);
+  });
+
+  it("one that fails doesn't take the others with it", async () => {
+    reply = { status: 1 };
+    const before = sessions;
+    expect(await Promise.all(["ab", "bad", "cd"].map((x) => sender.send(x)))).toEqual(["sent", "later", "sent"]);
+    expect(sessions).toBe(before);
   });
 
   it("opens a new connection after one breaks", async () => {

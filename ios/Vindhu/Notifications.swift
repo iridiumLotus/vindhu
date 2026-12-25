@@ -13,13 +13,22 @@ final class Notifications {
     /// Whether this server can notify iOS at all.
     private(set) var offered = false
     private(set) var on = false
+    /// Being turned on right now.
+    private(set) var busy = false
     /// The one time the app itself asks whether to turn them on.
     var asking = false
+    /// The phone's settings don't allow them.
+    var blocked = false
+    /// Why turning them on didn't work.
+    var problem: String?
 
     private let api: APIClient
     private let currentToken: () -> String?
-    /// Who is signed in, once that's known.
+    /// Who is signed in. Nil while that isn't known yet, and when it's nobody (`signedOut`).
     private var account: String?
+    private var nobody = false
+    /// The server knows what's wanted here. If not, it's tried again when the app is next opened.
+    private var settled = false
     private var waiting: [CheckedContinuation<String, Error>] = []
     /// One change at a time, or signing out and in again could leave the server with the wrong answer.
     private var last: Task<Void, Never>?
@@ -34,23 +43,16 @@ final class Notifications {
 
     // MARK: Kept on this phone
 
-    private enum Key {
-        static let wantedBy = "notifications.wantedBy"
-        static let asked = "notifications.asked"
-        static let told = "notifications.told"
-        static let all = [wantedBy, asked, told]
-    }
+    private let kept = UserDefaults.standard
 
-    /// The account that turned them on here. Kept when signing out: signing in again brings them back.
-    private var wantedBy: String? {
-        get { UserDefaults.standard.string(forKey: Key.wantedBy) }
-        set { UserDefaults.standard.set(newValue, forKey: Key.wantedBy) }
-    }
+    /// Each account's own choice stays when it signs out: signing in again brings notifications back.
+    private func wants(_ id: String) -> Bool { kept.bool(forKey: "notifications.wanted.\(id)") }
+    private func setWants(_ id: String, _ value: Bool) { kept.set(value, forKey: "notifications.wanted.\(id)") }
 
     /// The address the server may still have for this phone.
     private var told: String? {
-        get { UserDefaults.standard.string(forKey: Key.told) }
-        set { UserDefaults.standard.set(newValue, forKey: Key.told) }
+        get { kept.string(forKey: "notifications.told") }
+        set { kept.set(newValue, forKey: "notifications.told") }
     }
 
     // MARK: Signing in and out
@@ -58,70 +60,78 @@ final class Notifications {
     /// Signed in as `userId`, on a server that can notify `platforms`.
     func signedIn(userId: String, platforms: [String]) {
         account = userId
-        // Someone else's choice doesn't count for this account.
-        if wantedBy != userId { wantedBy = nil }
+        nobody = false
         offered = platforms.contains("ios")
-        asking = offered && wantedBy == nil && UserDefaults.standard.string(forKey: Key.asked) != userId
+        asking = offered && !wants(userId) && !kept.bool(forKey: "notifications.asked.\(userId)")
         inTurn { await self.update() }
     }
 
-    /// Signed out of this phone; `token` is the sign-in that ended.
-    func signedOut(token: String?) {
+    /// Signed out of this phone, or found so when the app starts.
+    func signedOut() {
         account = nil
+        nobody = true
         on = false
         asking = false
+        blocked = false
+        problem = nil
         clearShown()
-        if told != nil { inTurn { await self.untell(token: token) } }
+        // At once, and without needing a connection: Apple stops passing them on to this phone.
+        UIApplication.shared.unregisterForRemoteNotifications()
+        inTurn { await self.update() }
     }
 
-    /// The account is deleted: nothing about it stays here.
+    /// The account is deleted: nothing about it stays here. The server has forgotten the phone with it.
     func wipe() {
-        account = nil
-        on = false
-        asking = false
-        clearShown()
-        for key in Key.all { UserDefaults.standard.removeObject(forKey: key) }
-        UIApplication.shared.unregisterForRemoteNotifications()
+        if let account {
+            kept.removeObject(forKey: "notifications.wanted.\(account)")
+            kept.removeObject(forKey: "notifications.asked.\(account)")
+        }
+        signedOut()
     }
 
     // MARK: Turning on and off
 
     func answered() {
-        UserDefaults.standard.set(account, forKey: Key.asked)
+        if let account { kept.set(true, forKey: "notifications.asked.\(account)") }
         asking = false
     }
 
-    enum Answer { case on, notAllowed, failed(String) }
-
-    /// Asks for the phone's permission when it's needed, then turns them on.
-    func turnOn() async -> Answer {
+    /// Asks for the phone's permission when it's needed, then turns them on. Goes on when the screen is left.
+    func turnOn() {
         answered()
-        let center = UNUserNotificationCenter.current()
-        if await center.notificationSettings().authorizationStatus == .notDetermined {
-            _ = try? await center.requestAuthorization(options: [.alert, .sound])
-        }
-        guard await allowed() else { return .notAllowed }
-        guard let mine = account else { return .failed("You've been signed out. Sign in again.") }
-        var problem: Error?
-        await inTurn {
-            // Signed out, or in as someone else, while this waited.
-            guard self.account == mine else { problem = NotAvailable(); return }
-            do {
-                try await self.tell()
-                guard self.account == mine else { problem = NotAvailable(); return }
-                self.wantedBy = mine
-                self.on = true
-            } catch {
-                problem = error
+        guard let who = account, !busy else { return }
+        busy = true
+        Task {
+            defer { busy = false }
+            let center = UNUserNotificationCenter.current()
+            let asks = await center.notificationSettings().authorizationStatus == .notDetermined
+            if asks { _ = try? await center.requestAuthorization(options: [.alert, .sound]) }
+            guard await allowed() else {
+                // Someone who says no to the phone's own question has just answered: say no more.
+                if !asks, account == who { blocked = true }
+                return
             }
-        }.value
-        if let problem { return .failed(friendlyMessage(problem, fallback: "Couldn't turn on notifications. Check your connection and try again.")) }
-        return .on
+            await inTurn {
+                do {
+                    if try await self.tell(who), self.account == who {
+                        self.setWants(who, true)
+                        self.on = true
+                        self.settled = true
+                    }
+                } catch {
+                    if self.account == who {
+                        self.problem = friendlyMessage(error, fallback: "Couldn't turn on notifications. Check your connection and try again.")
+                    }
+                }
+                // The server may have heard it even so.
+                if !self.on { self.settled = await self.stop() }
+            }.value
+        }
     }
 
     func turnOff() {
         answered()
-        wantedBy = nil
+        if let account { setWants(account, false) }
         on = false
         clearShown()
         inTurn { await self.update() }
@@ -130,42 +140,59 @@ final class Notifications {
     /// Off to the phone's settings to allow them: they're on as soon as that's done.
     func wantOnceAllowed() {
         answered()
-        wantedBy = account
+        if let account { setWants(account, true) }
     }
 
-    /// The app came on screen. They may be back from the phone's settings.
+    /// The app came on screen. They may be back from the phone's settings, or have a connection again.
     func shown() {
         clearShown()
-        guard account != nil else { return }
+        guard account != nil || nobody else { return }
         inTurn {
-            let should = self.offered && self.account != nil && self.wantedBy == self.account
-            if self.on != (should ? await self.allowed() : false) { await self.update() }
+            let should = await self.shouldBeOn()
+            if !self.settled || self.on != should { await self.update() }
         }
     }
 
-    /// Makes the server's side fit what's wanted and allowed here. Tried again at the next start when it fails.
+    /// Makes the server's side fit what's wanted and allowed here.
     private func update() async {
-        let permitted = await allowed()
-        let wanted = offered && account != nil && wantedBy == account && permitted
-        on = wanted
-        if wanted {
-            try? await tell()
-        } else if told != nil {
-            await untell(token: currentToken())
+        guard account != nil || nobody else { return }
+        let should = await shouldBeOn()
+        on = should
+        if should, let who = account {
+            settled = (try? await tell(who)) ?? false
+        } else {
+            settled = await stop()
         }
     }
 
-    private func tell() async throws {
-        let address = try await address()
-        told = address
-        try await api.notificationsOn(address: address)
+    private func shouldBeOn() async -> Bool {
+        let permitted = await allowed()
+        guard let account else { return false }
+        return offered && wants(account) && permitted
     }
 
-    private func untell(token: String?) async {
-        // Apple stops passing them on to this phone, also when the server can't be told.
+    /// False when `who` signed out meanwhile, so the server wasn't told.
+    private func tell(_ who: String) async throws -> Bool {
+        guard let token = currentToken(), account == who else { return false }
+        let mine = try await address()
+        guard account == who else { return false }
+        if let told, told != mine { try await api.notificationsOff(address: told) }
+        told = mine
+        try await api.notificationsOn(address: mine, token: token)
+        return true
+    }
+
+    /// Whether the server has forgotten this phone.
+    private func stop() async -> Bool {
         UIApplication.shared.unregisterForRemoteNotifications()
-        if let token { try? await api.notificationsOff(token: token) }
-        told = nil
+        guard let old = told else { return true }
+        do {
+            try await api.notificationsOff(address: old)
+            told = nil
+            return true
+        } catch {
+            return false
+        }
     }
 
     private func allowed() async -> Bool {
@@ -214,7 +241,7 @@ final class Notifications {
     fileprivate func registered(_ address: String) {
         if !waiting.isEmpty { return answer(.success(address)) }
         // Not asked for: Apple gave this phone another address.
-        if address != told, account != nil, wantedBy == account { inTurn { await self.update() } }
+        if address != told, on { inTurn { await self.update() } }
     }
 
     fileprivate func registrationFailed(_ error: Error) { answer(.failure(error)) }
@@ -248,14 +275,11 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
 struct NotificationSwitch: View {
     @Environment(AppModel.self) private var model
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.openURL) private var openURL
-    @State private var busy = false
-    @State private var notAllowed = false
-    @State private var problem: String?
 
     var body: some View {
-        if model.notifications.offered && !model.isDemo {
-            Toggle(isOn: Binding(get: { model.notifications.on || busy }, set: { $0 ? turnOn() : model.notifications.turnOff() })) {
+        let notifications = model.notifications
+        if notifications.offered && !model.isDemo {
+            Toggle(isOn: Binding(get: { notifications.on || notifications.busy }, set: { $0 ? notifications.turnOn() : notifications.turnOff() })) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Notifications")
                     Text("For new interests, matches and messages. They only say there's something new in Vindhu, never who or what.")
@@ -264,56 +288,42 @@ struct NotificationSwitch: View {
                 }
             }
             .tint(Palette.of(scheme).accent)
-            .disabled(busy)
+            .disabled(notifications.busy)
             .padding(.horizontal, 20)
             .padding(.vertical, 14)
             .surface(20)
-            .alert("Notifications are blocked", isPresented: $notAllowed) {
+        }
+    }
+}
+
+/// The one question after signing in ("Not now" is final: from then on there's only the switch), and
+/// what went wrong when turning them on. Over every tab, as people may have moved on.
+struct NotificationDialogs: ViewModifier {
+    @Environment(AppModel.self) private var model
+    @Environment(\.openURL) private var openURL
+
+    func body(content: Content) -> some View {
+        @Bindable var notifications = model.notifications
+        content
+            .alert("Turn on notifications?", isPresented: $notifications.asking) {
+                Button("Turn on") { notifications.turnOn() }
+                Button("Not now", role: .cancel) { notifications.answered() }
+            } message: {
+                Text("Vindhu can tell you about new interests, matches and messages.\n\nA notification shows the name Vindhu and that there's something new, never who or what. You can turn them off any time under Me.")
+            }
+            .alert("Notifications are blocked", isPresented: $notifications.blocked) {
                 Button("Open Settings") {
-                    model.notifications.wantOnceAllowed()
+                    notifications.wantOnceAllowed()
                     if let url = URL(string: UIApplication.openNotificationSettingsURLString) { openURL(url) }
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
                 Text("Your phone doesn't let Vindhu show notifications. You can allow them in Settings.")
             }
-            .alert("Vindhu", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
+            .alert("Vindhu", isPresented: Binding(get: { notifications.problem != nil }, set: { if !$0 { notifications.problem = nil } })) {
                 Button("OK") {}
             } message: {
-                Text(problem ?? "")
+                Text(notifications.problem ?? "")
             }
-        }
-    }
-
-    private func turnOn() {
-        busy = true
-        Task {
-            switch await model.notifications.turnOn() {
-            case .on: break
-            case .notAllowed: notAllowed = true
-            case .failed(let message): problem = message
-            }
-            busy = false
-        }
-    }
-}
-
-/// Asked once, after signing in. "Not now" is final: from then on there's only the switch.
-struct AskAboutNotifications: ViewModifier {
-    @Environment(AppModel.self) private var model
-
-    func body(content: Content) -> some View {
-        @Bindable var notifications = model.notifications
-        content.alert("Turn on notifications?", isPresented: $notifications.asking) {
-            Button("Turn on") {
-                Task {
-                    // Someone who says no to the phone's own question has just answered: don't ask again.
-                    if case .failed(let message) = await model.notifications.turnOn() { model.error = message }
-                }
-            }
-            Button("Not now", role: .cancel) { model.notifications.answered() }
-        } message: {
-            Text("Vindhu can tell you about new interests, matches and messages.\n\nA notification shows the name Vindhu and that there's something new, never who or what. You can turn them off any time under Me.")
-        }
     }
 }

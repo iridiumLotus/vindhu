@@ -103,7 +103,12 @@ final class AppModel {
         #endif
         MatrixChatService.clearAfterReinstall()
         DiscoverFilter.dropOldAgeLimit()
-        state = Keychain.get("api_token") == nil ? .signedOut : await loadMe()
+        if Keychain.get("api_token") == nil {
+            notifications.signedOut()
+            state = .signedOut
+        } else {
+            state = await loadMe()
+        }
     }
 
     private func loadMe() async -> State {
@@ -163,10 +168,9 @@ final class AppModel {
     private func sessionExpired() async {
         PhotoMemory.clear()
         if !isDemo {
-            let ended = Keychain.get("api_token")
             // The token first: without one nothing can start chat again (see `getClient`).
             Keychain.set("api_token", nil)
-            notifications.signedOut(token: ended)
+            notifications.signedOut()
             await matrixChat.pause()
         }
         isDemo = false
@@ -190,10 +194,10 @@ final class AppModel {
             // closed while the rest waits for a connection. Again at the end for anything a chat
             // setup under way saved in between.
             Keychain.clearAll()
+            notifications.wipe()
             await matrixChat.signOut()
             Keychain.clearAll()
             DiscoverFilter.forget()
-            notifications.wipe()
         }
         isDemo = false
         demoStart = nil

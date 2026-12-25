@@ -16,7 +16,18 @@ Every room is created encrypted, and Synapse also enforces `encryption_enabled_b
 | Profile (name, age, atoll, island, job, education, height, marital status, about, optional lifestyle answers and interests) | The server shows it to possible matches and filters on it. |
 | Interests, favourites, matches, blocks and people someone chose not to see, with timestamps | It has to, to run matching. |
 | That two people have a chat room, and when messages are sent and how big they are | Matrix metadata. |
+| Where to reach a phone, if its owner turned on notifications | To send them. Deleted when they're turned off, at sign-out, with the account, and when the sign-in runs out after 30 days. A phone without a connection at that moment tells the server the next time the app is opened. |
 | Report evidence | Only the messages a reporter chooses to share. Their own app decrypts them. |
+
+## Notifications
+
+Off until someone turns them on in the app. They come through Apple (iOS) or Google's Firebase Cloud Messaging (Android), which is the only way to reach an app that isn't open.
+
+- **Nothing in them.** A new interest, a new match and a new message all send the same thing: that there's something new. No name, no text, no chat, no count. The words "You have something new in Vindhu" are fixed (on Android the app writes them itself).
+- **What Apple or Google learns:** that this phone has Vindhu with notifications on, and when it gets one. That shows roughly when someone's account is active, though not why. A phone gets at most one a minute.
+- **What the chat server says:** when an encrypted message is sent, the Synapse module tells the API which room and who sent it, both of which the API's server already knows. Matrix's own push system stays off.
+- On Android nothing of Firebase runs before notifications are turned on, and its statistics are switched off.
+- Someone holding the phone can see that there's something new in Vindhu, so the name of the app shows on the lock screen if the phone is set to show notifications there.
 
 ## Keys on the device
 

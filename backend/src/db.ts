@@ -255,7 +255,7 @@ CREATE INDEX IF NOT EXISTS reports_left_hash ON reports (left_hash) WHERE left_h
 
 -- Phones that asked for notifications: where Apple or Google can reach the app on them. Tied to the
 -- sign-in on that phone, so it stops with it. Gone when notifications are turned off, on signing
--- out, and with the account.
+-- out, when the sign-in runs out, and with the account.
 CREATE TABLE IF NOT EXISTS push_devices (
   platform      text NOT NULL CHECK (platform IN ('ios', 'android')),
   address       text NOT NULL,

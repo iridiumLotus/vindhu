@@ -32,3 +32,16 @@ For production:
    - Never list an address that visitors can connect from, or anyone could pick the address they're counted under. While ports 80 and 443 are open to the internet, don't list Docker's network, its gateway or a whole private range: Docker can hand visitors' connections to Caddy from its own gateway address.
 
 The kit's Caddyfile adds HSTS (`max-age=31536000; includeSubDomains`, which covers every subdomain of your domain, so serve them all over HTTPS), `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer` and `X-Frame-Options: DENY` to both hosts.
+
+## Notifications
+
+Optional. Without them the apps work as usual and don't offer notifications. A notification never says more than that there's something new (see [THREAT_MODEL.md](THREAT_MODEL.md#notifications)). Apple and Google only accept notifications from an app's own maker, so this needs your own builds of the apps, with your own app ID (`APP_ID`, default `org.vindhu.app`).
+
+Put the key files in `deploy/keys/` (never in git; the API must be able to read them) and set these in `deploy/.env`:
+
+- **iOS:** developer.apple.com → Identifiers → your app → turn on *Push Notifications*. Then Keys → **+** → *Apple Push Notifications service*, for **Production**. Download the `.p8` (only once).
+  `APNS_KEY_FILE=/keys/<file>.p8`, `APNS_KEY_ID=<its ID>`, `APNS_TEAM_ID=<your team>`. TestFlight and the App Store both use Apple's production service; a build run straight from Xcode doesn't, and gets no notifications.
+- **Android:** a Firebase project with an Android app under your app ID. The app needs its `google-services.json` when it is built (see [RELEASING.md](RELEASING.md)). The server needs the key of a service account with only the role *Firebase Cloud Messaging API Admin*.
+  `FCM_SERVICE_ACCOUNT_FILE=/keys/<file>.json`
+
+The API says at start which of the two are on. The server has to reach `api.push.apple.com`, `fcm.googleapis.com` and `oauth2.googleapis.com`. New messages also need the match-gate module from this repo in Synapse (the kit has it).

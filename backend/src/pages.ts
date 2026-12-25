@@ -70,7 +70,7 @@ export function privacyPage(contactEmail: string, siteUrl?: string): string {
   return page(
     "Privacy policy",
     `<h1>Privacy policy</h1>
-<p class="meta">Last updated 24 December 2026</p>
+<p class="meta">Last updated 25 December 2026</p>
 
 <p>Vindhu is an app for adults who are looking for marriage. This policy explains what we collect, why, and what we can't see. Vindhu is open source, so anyone can check that it does what this page says.</p>
 
@@ -86,6 +86,7 @@ export function privacyPage(contactEmail: string, siteUrl?: string): string {
 <tr><td>Interests, favourites, matches, blocks and people you chose not to see, with timestamps</td><td>To run matching, and so blocked people can't contact you.</td></tr>
 <tr><td>Chat metadata: that a chat exists between two matches, when encrypted messages are sent, and the size of encrypted photo files</td><td>Needed to deliver messages and photos. We can't see what they say or show.</td></tr>
 <tr><td>Reports you send, including any messages you choose to attach</td><td>To keep people safe. Messages are only included if you pick them. Photos are never attached: we only see that a photo was sent.</td></tr>
+<tr><td>Only if you turn on notifications: an address that lets Apple or Google reach the app on your phone</td><td>To tell you when there's a new interest, match or message. The notification only says there's something new, never who or what. Notifications are off until you turn them on, and we delete the address when you turn them off, sign out or delete your account, and in any case 30 days after you signed in.</td></tr>
 <tr><td>Technical data: your IP address and the requests your app makes (in server logs), and the IP address, device type and app version of each phone signed in to chat</td><td>To keep the service working and secure and to stop abuse such as spam and repeated sign-in attempts. Server logs are rotated automatically and are not used for anything else.</td></tr>
 </table>
 
@@ -101,6 +102,10 @@ export function privacyPage(contactEmail: string, siteUrl?: string): string {
 <ul>
 <li><strong>Cloudflare</strong> carries all connections between the app and our servers and protects them from attacks. Your connection is encrypted up to Cloudflare, which passes it on to us; it sees the same data our servers receive, except your messages, which stay end-to-end encrypted.</li>
 <li><strong>Proton Mail</strong> sends our emails (such as sign-in codes), so it receives your email address and what the email says.</li>
+</ul>
+<p>Two more are involved only if you turn on notifications:</p>
+<ul>
+<li><strong>Apple</strong> (on iOS) or <strong>Google</strong> (on Android, through Firebase Cloud Messaging) brings the notification to your phone. They can see that Vindhu sent your phone a notification, and when. We don't tell them your name, your email address, who it's about, or whether it's an interest, a match or a message. On Android, Google also gives the app on your phone a number of its own and gets basic details such as the app version and phone model.</li>
 </ul>
 
 <h2>Keeping and deleting your data</h2>

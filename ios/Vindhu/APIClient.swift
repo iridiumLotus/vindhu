@@ -89,12 +89,15 @@ final class APIClient: @unchecked Sendable {
     func saveProfile(_ input: ProfileInput) async throws -> Profile { try await send("PUT", "/v1/me/profile", input) }
     func acceptTerms() async throws { try await raw("POST", "/v1/me/terms") }
     func deleteAccount() async throws { try await raw("DELETE", "/v1/me") }
-    func notificationsOn(address: String) async throws {
-        try await raw("PUT", "/v1/me/notifications", body: try encoder.encode(["platform": "ios", "address": address]))
+    /// `token` is the sign-in they're for.
+    func notificationsOn(address: String, token: String) async throws {
+        try await raw("PUT", "/v1/me/notifications", body: try encoder.encode(["platform": "ios", "address": address]), token: .some(token))
     }
 
-    /// `token` is the sign-in they're turned off for, which may have just ended here.
-    func notificationsOff(token: String) async throws { try await raw("DELETE", "/v1/me/notifications", token: .some(token)) }
+    /// Works after signing out too.
+    func notificationsOff(address: String) async throws {
+        try await raw("POST", "/v1/notifications/off", body: try encoder.encode(["platform": "ios", "address": address]))
+    }
 
     /// One-time chat credentials. `reset` moves chats to this phone and needs a fresh sign-in.
     /// `token` is the sign-in that started the setup, which may no longer be the current one.

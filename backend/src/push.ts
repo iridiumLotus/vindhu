@@ -93,23 +93,24 @@ export class ApnsSender implements PushSender {
     try {
       answer = await this.post(address);
     } catch {
-      // The connection may have died without saying so: the next try opens a new one.
-      this.session?.destroy();
-      this.session = null;
       return "later";
     }
     const { status, reason } = answer;
     if (status === 200) return "sent";
     if (status === 410 || reason === "BadDeviceToken") return "gone";
     if (status === 429 || status >= 500) return "later";
-    if (status === 403) this.token = null;
+    if (reason === "ExpiredProviderToken") {
+      this.token = null;
+      return "later";
+    }
     this.warn(`Apple refused a notification: ${status} ${reason}`);
     return "refused";
   }
 
   private post(address: string): Promise<{ status: number; reason: string }> {
     return new Promise((resolve, reject) => {
-      const request = this.connection().request({
+      const session = this.connection();
+      const request = session.request({
         [constants.HTTP2_HEADER_METHOD]: "POST",
         [constants.HTTP2_HEADER_PATH]: `/3/device/${address}`,
         authorization: this.authorization(),
@@ -123,7 +124,13 @@ export class ApnsSender implements PushSender {
       let status = 0;
       let body = "";
       request.setEncoding("utf8");
-      request.setTimeout(TIMEOUT_MS, () => request.destroy(new Error("timeout")));
+      request.setTimeout(TIMEOUT_MS, () => {
+        // The connection may have died without saying so: the next one goes over a new connection,
+        // and this one closes once whatever else is on it is done.
+        if (this.session === session) this.session = null;
+        request.destroy(new Error("timeout"));
+        session.close();
+      });
       request.on("response", (headers) => (status = Number(headers[constants.HTTP2_HEADER_STATUS])));
       request.on("data", (chunk: string) => (body += chunk));
       request.on("error", reject);
@@ -293,8 +300,8 @@ export class LogPushSender implements PushSender {
 export const SIGN_IN_DAYS = 30;
 
 export interface Notifier {
-  /** There's something new for this person. Returns at once: nothing waits for Apple or Google. */
-  news(uid: string): void;
+  /** There's something new for this person, because of `from`. Returns at once: nothing waits for Apple or Google. */
+  news(uid: string, from: string): void;
   /** They're using the app right now. */
   active(uid: string): void;
   /** Resolves when nothing is being sent (for tests). */
@@ -314,7 +321,7 @@ export function createNotifier(options: {
   const platforms = Object.keys(senders);
   const lastSent = new Map<string, number>();
   const lastActive = new Map<string, number>();
-  const waiting = new Map<string, NodeJS.Timeout>();
+  const waiting = new Map<string, { timer: NodeJS.Timeout; from: Set<string> }>();
   const retries = new Set<NodeJS.Timeout>();
   const sending = new Set<Promise<void>>();
   let closed = false;
@@ -328,14 +335,27 @@ export function createNotifier(options: {
     sending.add(mine);
   }
 
-  function sendNow(uid: string) {
+  function sendNow(uid: string, from: Set<string>) {
     const now = Date.now();
     forgetOld(lastSent, now);
     lastSent.set(uid, now);
-    start(toAllPhones(uid));
+    start(toAllPhones(uid, from));
   }
 
-  async function toAllPhones(uid: string): Promise<void> {
+  /** Whether there's still something of theirs to find. A block, an unmatch or a withdrawn interest takes it back. */
+  async function stillThere(uid: string, from: Set<string>): Promise<boolean> {
+    const found = await db.query(
+      `SELECT 1 FROM users u WHERE u.id = ANY($2::uuid[]) AND NOT u.banned
+         AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.blocker = u.id AND b.blocked = $1) OR (b.blocker = $1 AND b.blocked = u.id))
+         AND (EXISTS (SELECT 1 FROM matches m WHERE m.user_a = LEAST(u.id, $1) AND m.user_b = GREATEST(u.id, $1))
+           OR EXISTS (SELECT 1 FROM interests i WHERE i.from_user = u.id AND i.to_user = $1 AND i.status = 'pending'))
+       LIMIT 1`,
+      [uid, [...from]],
+    );
+    return found.length > 0;
+  }
+
+  async function toAllPhones(uid: string, from: Set<string>): Promise<void> {
     // Checked at the last moment: they may have been banned or moved to another phone since.
     const phones = await db.query<{ platform: PushPlatform; address: string }>(
       `SELECT d.platform, d.address FROM push_devices d JOIN users u ON u.id = d.user_id
@@ -344,47 +364,51 @@ export function createNotifier(options: {
          AND d.signed_in_at > now() - make_interval(days => $3)`,
       [uid, platforms, SIGN_IN_DAYS],
     );
-    await Promise.all(phones.map((p) => toPhone(uid, p.platform, p.address, true)));
+    if (phones.length === 0 || !(await stillThere(uid, from))) return;
+    await Promise.all(phones.map((p) => toPhone(uid, p.platform, p.address, from)));
   }
 
-  async function toPhone(uid: string, platform: PushPlatform, address: string, mayRetry: boolean): Promise<void> {
+  /** Without `from` this was the second try. */
+  async function toPhone(uid: string, platform: PushPlatform, address: string, from?: Set<string>): Promise<void> {
     const asked = new Date();
     const result = await senders[platform]!.send(address);
     if (result === "gone") {
       // Unless the phone told us its address again meanwhile.
       await db.query("DELETE FROM push_devices WHERE platform = $1 AND address = $2 AND told_at <= $3", [platform, address, asked]);
-    } else if (result === "later" && mayRetry && !closed) {
+    } else if (result === "later" && from && !closed) {
       const timer = setTimeout(() => {
         retries.delete(timer);
-        if (!closed) start(retry(uid, platform, address, asked.getTime()));
+        if (!closed) start(retry(uid, platform, address, from, asked.getTime()));
       }, retryMs);
       timer.unref();
       retries.add(timer);
     }
   }
 
-  async function retry(uid: string, platform: PushPlatform, address: string, since: number): Promise<void> {
+  async function retry(uid: string, platform: PushPlatform, address: string, from: Set<string>, since: number): Promise<void> {
     if ((lastActive.get(uid) ?? 0) > since) return;
     // They may have signed out or turned notifications off while this waited.
     const still = await db.query("SELECT 1 FROM push_devices WHERE user_id = $1 AND platform = $2 AND address = $3", [uid, platform, address]);
-    if (still.length > 0) await toPhone(uid, platform, address, false);
+    if (still.length > 0 && (await stillThere(uid, from))) await toPhone(uid, platform, address);
   }
 
   return {
-    news(uid) {
+    news(uid, sender) {
       if (closed || platforms.length === 0) return;
       const now = Date.now();
       const wait = (lastSent.get(uid) ?? -Infinity) + gapMs - now;
-      if (wait <= 0 && !waiting.has(uid)) return sendNow(uid);
+      const already = waiting.get(uid);
+      if (wait <= 0 && !already) return sendNow(uid, new Set([sender]));
       // Someone writing ten messages in a row makes one or two notifications, not ten. The later
       // one is only for people who haven't opened the app since: the others have seen it already.
-      clearTimeout(waiting.get(uid));
+      clearTimeout(already?.timer);
+      const from = (already?.from ?? new Set()).add(sender);
       const timer = setTimeout(() => {
         waiting.delete(uid);
-        if ((lastActive.get(uid) ?? 0) <= now) sendNow(uid);
+        if ((lastActive.get(uid) ?? 0) <= now) sendNow(uid, from);
       }, Math.max(wait, 0));
       timer.unref();
-      waiting.set(uid, timer);
+      waiting.set(uid, { timer, from });
     },
     active(uid) {
       if (platforms.length === 0) return;
@@ -397,7 +421,7 @@ export function createNotifier(options: {
     },
     close() {
       closed = true;
-      for (const timer of [...waiting.values(), ...retries]) clearTimeout(timer);
+      for (const timer of [...[...waiting.values()].map((w) => w.timer), ...retries]) clearTimeout(timer);
       for (const sender of Object.values(senders)) sender.close?.();
     },
   };

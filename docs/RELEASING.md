@@ -26,6 +26,8 @@ cd android && VINDHU_API_URL=https://<your-api> ./gradlew bundleRelease
 # -> android/app/build/outputs/bundle/release/app-release.aab
 ```
 
+**Notifications** need the app's Firebase settings: `google-services.json` from the Firebase project, also kept outside the repo in `../vindhu-signing/` (or point `VINDHU_FIREBASE_JSON` at it). They aren't secret, but they belong to one server's project. A build without them works and just doesn't offer notifications, and says so while building.
+
 On manual runs (Actions → android → Run workflow; never on pushes or pull requests), CI builds a signed bundle once these GitHub **secrets** exist (repo → Settings → Secrets and variables → Actions):
 
 | Secret | Value |
@@ -34,6 +36,7 @@ On manual runs (Actions → android → Run workflow; never on pushes or pull re
 | `VINDHU_UPLOAD_STORE_PASSWORD` | `storePassword` from `keystore.properties` |
 | `VINDHU_UPLOAD_KEY_ALIAS` | `vindhu-upload` |
 | `VINDHU_UPLOAD_KEY_PASSWORD` | `keyPassword` from `keystore.properties` |
+| `VINDHU_FIREBASE_JSON_B64` | base64 of `google-services.json`; without it the bundle has no notifications, and the run says so |
 
 Set them from the files, so the values never appear on screen:
 
@@ -56,6 +59,8 @@ The certificate's private key and files live **outside the repo**, in `../vindhu
 - `distribution.p12` + `p12.password`: both of the above, password-protected, for CI
 
 Back them up to a password manager with the Android upload key.
+
+The app ID needs the **Push Notifications** capability (developer.apple.com → Identifiers). The script stops with a message when it's missing, and makes a new profile when the old one doesn't allow notifications.
 
 ### One-time setup
 
@@ -92,7 +97,7 @@ gh variable set APPLE_TEAM_ID -R <owner>/<repo> --body <TEAM_ID>
 
 When the certificate nears expiry, repeat step 2 and the two `IOS_DIST_P12_*` secrets.
 
-- **Manual runs** (Actions → ios → Run workflow) build a signed `.ipa` (artifact `vindhu-ios-appstore`). Pushes only build for the simulator. The archive is signed by hand (`ios/ci-signing.yml`): with automatic signing, every run would leave another development certificate in the account until it is full.
+- **Manual runs** (Actions → ios → Run workflow) build a signed `.ipa` (artifact `vindhu-ios-appstore`). Pushes only build for the simulator, and so do manual runs on a branch other than `main` unless **testflight** or **adhoc** is ticked. The archive is signed by hand (`ios/ci-signing.yml`): with automatic signing, every run would leave another development certificate in the account until it is full.
 - **Actions → ios → Run workflow** with **testflight** ticked uploads that build to TestFlight.
 
 ## Both platforms

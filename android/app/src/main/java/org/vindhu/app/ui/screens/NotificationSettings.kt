@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Intent
 import android.os.Build
 import android.provider.Settings
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
@@ -25,45 +26,41 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.launch
-import org.vindhu.app.data.userMessage
 import org.vindhu.app.ui.LocalContainer
 import org.vindhu.app.ui.glass.Panel
 import org.vindhu.app.ui.theme.LocalPalette
 
-/**
- * Asks for the phone's permission when it's needed, then turns notifications on. [onNotAllowed] when
- * the phone says no.
- */
+/** Asks for the phone's permission when it's needed, then turns notifications on. */
 @Composable
-private fun rememberTurnOn(onNotAllowed: () -> Unit, onProblem: (String) -> Unit, onBusy: (Boolean) -> Unit = {}): () -> Unit {
+private fun rememberTurnOn(): () -> Unit {
     val notifications = LocalContainer.current.notifications
-    val scope = rememberCoroutineScope()
-    fun turnOn() {
-        if (!notifications.allowed()) return onNotAllowed()
-        scope.launch {
-            onBusy(true)
-            try {
-                notifications.turnOn()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                onProblem(e.userMessage("Couldn't turn on notifications. Try again."))
-            } finally {
-                onBusy(false)
-            }
+    val activity = LocalActivity.current
+    fun saidNoBefore() = Build.VERSION.SDK_INT >= 33 && activity?.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS) == true
+    var hadSaidNo by remember { mutableStateOf(false) }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        when {
+            notifications.allowed() -> notifications.turnOn()
+            // Android asked, and they've just said no: that's an answer. Otherwise it didn't even ask.
+            hadSaidNo || saidNoBefore() -> notifications.answered()
+            else -> notifications.isBlocked()
         }
     }
-    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { turnOn() }
-    return { if (Build.VERSION.SDK_INT >= 33 && !notifications.allowed()) permission.launch(Manifest.permission.POST_NOTIFICATIONS) else turnOn() }
+    return {
+        when {
+            notifications.allowed() -> notifications.turnOn()
+            Build.VERSION.SDK_INT >= 33 -> {
+                hadSaidNo = saidNoBefore()
+                permission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            else -> notifications.isBlocked()
+        }
+    }
 }
 
 /** The switch on the Me screen. Nothing at all when this build or the server can't do notifications. */
@@ -75,10 +72,8 @@ fun NotificationSwitch(modifier: Modifier = Modifier) {
     val notifications = container.notifications
     val offered by notifications.offered.collectAsState()
     val on by notifications.on.collectAsState()
-    var notAllowed by remember { mutableStateOf(false) }
-    var problem by remember { mutableStateOf<String?>(null) }
-    var busy by remember { mutableStateOf(false) }
-    val turnOn = rememberTurnOn(onNotAllowed = { notAllowed = true }, onProblem = { problem = it }, onBusy = { busy = it })
+    val busy by notifications.busy.collectAsState()
+    val turnOn = rememberTurnOn()
     if (!offered) return
 
     Panel(modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
@@ -100,38 +95,21 @@ fun NotificationSwitch(modifier: Modifier = Modifier) {
             Switch(checked = on || busy, onCheckedChange = null, colors = SwitchDefaults.colors(checkedTrackColor = palette.accent))
         }
     }
-
-    if (notAllowed) {
-        val context = LocalContext.current
-        AlertDialog(
-            onDismissRequest = { notAllowed = false },
-            title = { Text("Notifications are blocked") },
-            text = { Text("Your phone doesn't let Vindhu show notifications. You can allow them in the phone's settings.") },
-            confirmButton = {
-                TextButton({
-                    notAllowed = false
-                    notifications.wantOnceAllowed()
-                    runCatching {
-                        context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
-                    }
-                }) { Text("Open settings") }
-            },
-            dismissButton = { TextButton({ notAllowed = false }) { Text("Cancel") } },
-        )
-    }
-    problem?.let { message -> ProblemDialog(message) { problem = null } }
 }
 
-/** Asked once, after signing in. "Not now" is final: from then on there's only the switch. */
+/**
+ * The one question after signing in ("Not now" is final: from then on there's only the switch), and
+ * what went wrong when turning them on. Over every signed-in screen, as people may have moved on.
+ */
 @Composable
-fun AskAboutNotifications() {
+fun NotificationDialogs() {
     val container = LocalContainer.current
     if (container.demo) return
     val notifications = container.notifications
     val asking by notifications.asking.collectAsState()
-    var problem by remember { mutableStateOf<String?>(null) }
-    // Someone who says no to the phone's own question has just answered: don't ask again.
-    val turnOn = rememberTurnOn(onNotAllowed = {}, onProblem = { problem = it })
+    val blocked by notifications.blocked.collectAsState()
+    val problem by notifications.problem.collectAsState()
+    val turnOn = rememberTurnOn()
     if (asking) {
         AlertDialog(
             onDismissRequest = notifications::answered,
@@ -146,14 +124,27 @@ fun AskAboutNotifications() {
             dismissButton = { TextButton(notifications::answered) { Text("Not now") } },
         )
     }
-    problem?.let { message -> ProblemDialog(message) { problem = null } }
-}
-
-@Composable
-private fun ProblemDialog(message: String, onDismiss: () -> Unit) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        text = { Text(message) },
-        confirmButton = { TextButton(onDismiss) { Text("OK") } },
-    )
+    if (blocked) {
+        val context = LocalContext.current
+        val close = { notifications.blocked.value = false }
+        AlertDialog(
+            onDismissRequest = close,
+            title = { Text("Notifications are blocked") },
+            text = { Text("Your phone doesn't let Vindhu show notifications. You can allow them in the phone's settings.") },
+            confirmButton = {
+                TextButton({
+                    close()
+                    notifications.wantOnceAllowed()
+                    runCatching {
+                        context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+                    }
+                }) { Text("Open settings") }
+            },
+            dismissButton = { TextButton(close) { Text("Cancel") } },
+        )
+    }
+    problem?.let { message ->
+        val close = { notifications.problem.value = null }
+        AlertDialog(onDismissRequest = close, text = { Text(message) }, confirmButton = { TextButton(close) { Text("OK") } })
+    }
 }

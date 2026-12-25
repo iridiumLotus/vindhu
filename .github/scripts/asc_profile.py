@@ -92,9 +92,9 @@ def main() -> None:
     profile = None
     for p in call("GET", "/profiles", **{"filter[name]": name, "include": "certificates", "limit": "50"})["data"]:
         cert_ids = {c["id"] for c in p["relationships"]["certificates"].get("data", [])}
+        usable = not ad_hoc and p["attributes"]["profileState"] == "ACTIVE" and cert["id"] in cert_ids
         # A profile made before the app ID could do notifications doesn't allow them.
-        allows = contents(p).get("Entitlements", {})
-        if not ad_hoc and p["attributes"]["profileState"] == "ACTIVE" and cert["id"] in cert_ids and "aps-environment" in allows:
+        if usable and "aps-environment" in contents(p).get("Entitlements", {}):
             profile = p
         else:
             call("DELETE", f"/profiles/{p['id']}")  # stale, wrong certificate, no notifications, or an ad-hoc profile being refreshed

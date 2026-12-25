@@ -580,7 +580,10 @@ export async function buildApp(deps: AppDeps) {
     }
   }
   let sweeping = false;
+  /** Addresses of phones whose sign-in has run out. They get nothing any more; this forgets them too. */
+  const forgetOldPhones = () => db.query("DELETE FROM push_devices WHERE signed_in_at < now() - make_interval(days => $1)", [SIGN_IN_DAYS]);
   const sweepTimer = setInterval(() => {
+    forgetOldPhones().catch((e) => app.log.warn({ err: e }, "old phones sweep failed"));
     if (sweeping) return;
     sweeping = true;
     sweepRoomDeletions()
@@ -886,22 +889,17 @@ export async function buildApp(deps: AppDeps) {
    * ID). The apps ask first, and say it again at every start: addresses change. One per sign-in, and
    * whoever signed in last on a phone is the only one it's for.
    */
+  const phoneAddress = z.discriminatedUnion("platform", [
+    z.object({ platform: z.literal("ios"), address: z.string().regex(/^[0-9a-fA-F]{64,200}$/).toLowerCase() }),
+    z.object({ platform: z.literal("android"), address: z.string().regex(/^[\w-]{16,200}$/) }),
+  ]);
   app.put(
     "/v1/me/notifications",
     { preHandler: authenticate, config: { rateLimit: { max: 60, timeWindow: "1 hour", keyGenerator: perAccount } } },
     async (req) => {
-      const { platform, address } = z
-        .discriminatedUnion("platform", [
-          z.object({ platform: z.literal("ios"), address: z.string().regex(/^[0-9a-fA-F]{64,200}$/).toLowerCase() }),
-          z.object({ platform: z.literal("android"), address: z.string().regex(/^[\w-]{16,200}$/) }),
-        ])
-        .parse(req.body);
+      const { platform, address } = phoneAddress.parse(req.body);
       const signedInAt = req.user.iat ?? 0;
-      await db.query(
-        `DELETE FROM push_devices WHERE (user_id = $1 AND signed_in_at = to_timestamp($2::float8))
-           OR signed_in_at < now() - make_interval(days => $3)`,
-        [req.uid, signedInAt, SIGN_IN_DAYS],
-      );
+      await db.query("DELETE FROM push_devices WHERE user_id = $1 AND signed_in_at = to_timestamp($2::float8)", [req.uid, signedInAt]);
       await db.query(
         `INSERT INTO push_devices (user_id, platform, address, signed_in_at) VALUES ($1, $2, $3, to_timestamp($4::float8))
          ON CONFLICT (platform, address) DO UPDATE
@@ -912,9 +910,14 @@ export async function buildApp(deps: AppDeps) {
     },
   );
 
-  /** Turned off on this phone, or signing out of it. */
-  app.delete("/v1/me/notifications", { preHandler: authenticate }, async (req) => {
-    await db.query("DELETE FROM push_devices WHERE user_id = $1 AND signed_in_at = to_timestamp($2::float8)", [req.uid, req.user.iat ?? 0]);
+  /**
+   * Turned off on this phone, or signed out of it. Needs no sign-in: the app may only get through
+   * after it has forgotten its own. Only the phone itself knows its address, and all this can do is
+   * stop notifications to it. In the body, so the address stays out of the request logs.
+   */
+  app.post("/v1/notifications/off", { config: { rateLimit: { max: 120, timeWindow: "1 hour" } } }, async (req) => {
+    const { platform, address } = phoneAddress.parse(req.body);
+    await db.query("DELETE FROM push_devices WHERE platform = $1 AND address = $2", [platform, address]);
     return { on: false };
   });
 
@@ -1183,7 +1186,7 @@ export async function buildApp(deps: AppDeps) {
           [req.uid, target],
         );
         const matchId = await createMatch(req.uid, target);
-        notifier.news(target);
+        notifier.news(target, req.uid);
         return { status: "matched", matchId };
       }
       const added = await db.query(
@@ -1191,7 +1194,7 @@ export async function buildApp(deps: AppDeps) {
         [req.uid, target],
       );
       // Once a day for the same two people: withdrawing and sending again must not buzz their phone again.
-      if (added.length > 0 && interestNews.take(`${req.uid}|${target}`)) notifier.news(target);
+      if (added.length > 0 && interestNews.take(`${req.uid}|${target}`)) notifier.news(target, req.uid);
       return { status: "sent" };
     });
   });
@@ -1244,7 +1247,7 @@ export async function buildApp(deps: AppDeps) {
       );
       if (rows.length === 0) return reply.code(404).send({ error: "not_found" });
       const matchId = await createMatch(req.uid, from);
-      notifier.news(from);
+      notifier.news(from, req.uid);
       return { status: "matched", matchId };
     });
   });
@@ -1605,7 +1608,7 @@ export async function buildApp(deps: AppDeps) {
        FROM matches WHERE room_id = $1 AND (user_a = $2 OR user_b = $2)`,
       [room, from],
     );
-    if (match && !(await isBanned(from)) && !(await isBlockedEitherWay(from, match.other))) notifier.news(match.other);
+    if (match && !(await isBanned(from)) && !(await isBlockedEitherWay(from, match.other))) notifier.news(match.other, from);
     return { ok: true };
   });
 

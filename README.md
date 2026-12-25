@@ -83,6 +83,8 @@ See [docs/SELF_HOSTING.md](docs/SELF_HOSTING.md). Besides the database, Matrix a
 | `ADMIN_PUBLIC` | `true` opens `/admin` to the internet. Then an address that gets 5 wrong emails or codes in a day can't sign in for 7 days. Default: only the server's own network (LAN, Docker, loopback) can reach it, and never through Cloudflare. |
 | `ADMIN_URL` | Dashboard link in report notices, e.g. `http://192.168.1.10:8480/admin`. Default: the API's public URL + `/admin`. |
 | `REPORT_DISCORD_WEBHOOK` | Optional Discord webhook link (a secret). A notice that a report came in, without names or details, then goes to that channel, and by email only when Discord doesn't take it. |
+| `APNS_KEY_FILE`, `APNS_KEY_ID`, `APNS_TEAM_ID` | Optional: notifications on iOS. An Apple push key (`.p8`) for your build of the app, its ID and your team's. See [docs/SELF_HOSTING.md](docs/SELF_HOSTING.md#notifications). |
+| `FCM_SERVICE_ACCOUNT_FILE` | Optional: notifications on Android. The key file of a Google service account that may send through your Firebase project. |
 | `SITE_URL` | The public website, for links in emails and on the privacy and terms pages. The deploy kit sets it to `https://$DOMAIN` unless you set it. |
 | `BLOCKED_WORDS` | Optional comma-separated words or phrases to keep off profiles, on top of the built-in list, for example in your language. Text with them is swapped for something silly. Whole words only. |
 | `EMAIL_PROVIDERS` | Mail domains new accounts may use, comma-separated. Empty means the big providers (Gmail, iCloud, Outlook, Yahoo, Proton), which keeps out throwaway addresses; `any` accepts every address. Existing accounts always keep working. |
@@ -95,7 +97,7 @@ GitHub Actions cover the backend (typecheck, tests, the full Docker stack plus `
 
 ## Roadmap
 
-- [ ] Push notifications, with no message content in the push
+- [x] Push notifications that never say who or what
 - [ ] Profile verification without uploading an ID card
 - [ ] Passkey sign-in
 

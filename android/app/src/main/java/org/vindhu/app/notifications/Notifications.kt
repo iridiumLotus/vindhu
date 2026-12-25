@@ -26,6 +26,7 @@ import org.vindhu.app.MainActivity
 import org.vindhu.app.R
 import org.vindhu.app.data.ApiClient
 import org.vindhu.app.data.SessionStore
+import org.vindhu.app.data.userMessage
 
 /**
  * "You have something new in Vindhu": a new interest, match or message, without saying which, or
@@ -47,117 +48,173 @@ class Notifications(
     /** One change at a time, or signing out and in again could leave the server with the wrong answer. */
     private val turn = Mutex()
 
-    /** Who is signed in, once that's known. */
+    /** Who is signed in. Null while that isn't known yet, and when it's nobody ([signedOut]). */
     @Volatile private var account: String? = null
+    @Volatile private var nobody = false
 
-    /** The account that turned them on here. Kept when signing out: signing in again brings them back. */
-    private var wantedBy: String?
-        get() = prefs.getString("wanted_by", null)
-        set(value) = prefs.edit(commit = true) { putString("wanted_by", value) }
+    /** The server and Google know what's wanted here. If not, it's tried again when the app is next opened. */
+    @Volatile private var settled = false
+
+    /** The app is on screen: what's new shows there. */
+    @Volatile private var inFront = false
+
+    // Each account's own choice stays when it signs out: signing in again brings notifications back.
+    private fun wants(id: String) = prefs.getBoolean("wanted.$id", false)
+    private fun setWants(id: String, value: Boolean) = prefs.edit(commit = true) { putBoolean("wanted.$id", value) }
 
     /** The address the server may still have for this phone. */
     private var told: String?
         get() = prefs.getString("told", null)
         set(value) = prefs.edit(commit = true) { putString("told", value) }
 
+    /** Google may still have given this phone an address. */
+    private var live: Boolean
+        get() = prefs.getBoolean("live", false)
+        set(value) = prefs.edit(commit = true) { putBoolean("live", value) }
+
     /** Whether this app and this server can do notifications at all. */
     val offered: StateFlow<Boolean> get() = _offered
     private val _offered = MutableStateFlow(false)
 
+    /** Kept on the phone too, for when Google starts the app to pass something on. */
     val on: StateFlow<Boolean> get() = _on
-    private val _on = MutableStateFlow(false)
+    private val _on = MutableStateFlow(prefs.getBoolean("on", false))
+    private fun setOn(value: Boolean) {
+        prefs.edit(commit = true) { putBoolean("on", value) }
+        _on.value = value
+    }
+
+    /** Being turned on right now. */
+    val busy: StateFlow<Boolean> get() = _busy
+    private val _busy = MutableStateFlow(false)
 
     /** The one time the app itself asks whether to turn them on. */
     val asking: StateFlow<Boolean> get() = _asking
     private val _asking = MutableStateFlow(false)
 
-    /** The app is on screen: what's new shows there. */
-    @Volatile private var inFront = false
+    /** The phone's settings don't allow them. */
+    val blocked = MutableStateFlow(false)
+
+    /** Why turning them on didn't work. */
+    val problem = MutableStateFlow<String?>(null)
 
     /** Signed in as [userId], on a server that can notify [platforms]. */
     fun signedIn(userId: String, platforms: List<String>) {
         account = userId
-        // Someone else's choice doesn't count for this account.
-        if (wantedBy != userId) wantedBy = null
+        nobody = false
         _offered.value = address != null && "android" in platforms
-        _asking.value = _offered.value && wantedBy == null && prefs.getString("asked", null) != userId
+        _asking.value = _offered.value && !wants(userId) && !prefs.getBoolean("asked.$userId", false)
         scope.launch { update() }
     }
 
+    /** Signed out of this phone, or found so when the app starts. */
+    fun signedOut() {
+        account = null
+        nobody = true
+        setOn(false)
+        forgetQuestions()
+        scope.launch { update() }
+    }
+
+    /** The account is deleted: nothing about it stays here. The server has forgotten the phone with it. */
+    fun wipe() {
+        account?.let { prefs.edit(commit = true) { remove("wanted.$it").remove("asked.$it") } }
+        signedOut()
+    }
+
+    private fun forgetQuestions() {
+        _asking.value = false
+        blocked.value = false
+        problem.value = null
+        manager.cancel(ID)
+    }
+
     fun answered() {
-        prefs.edit { putString("asked", account) }
+        account?.let { prefs.edit { putBoolean("asked.$it", true) } }
         _asking.value = false
     }
 
-    /** Makes the server's side fit what's wanted and allowed here. Tried again at the next start when it fails. */
-    private suspend fun update() = turn.withLock {
-        val wanted = _offered.value && account != null && wantedBy == account && allowed()
-        _on.value = wanted
-        quietly { if (wanted) tell() else if (told != null) untell(store.apiToken()) }
-    }
-
-    private suspend fun tell() {
-        val mine = address?.get() ?: return
-        told = mine
-        api.notificationsOn(mine)
-    }
-
-    private suspend fun untell(token: String?) {
-        val removed = token != null && quietly { api.notificationsOff(token) }
-        // Google stops passing them on to this phone, also when the server couldn't be told.
-        val forgotten = quietly { address?.forget() }
-        if (removed || forgotten) told = null
-    }
-
-    /** Needs the phone's permission first (see `rememberTurnOn`). Throws when it didn't work, and stays off. */
-    suspend fun turnOn() {
+    /** Needs the phone's permission first (see `rememberTurnOn`). Goes on when the screen is left. */
+    fun turnOn() {
         answered()
-        turn.withLock {
-            tell()
-            wantedBy = account
-            _on.value = true
+        val who = account ?: return
+        _busy.value = true
+        scope.launch {
+            turn.withLock {
+                try {
+                    if (tell(who) && account == who) {
+                        setWants(who, true)
+                        setOn(true)
+                        settled = true
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (account == who) problem.value = e.userMessage("Couldn't turn on notifications. Try again.")
+                } finally {
+                    _busy.value = false
+                }
+                // The server may have heard it even so.
+                if (!on.value) settled = stop()
+            }
         }
     }
 
     fun turnOff() {
         answered()
-        wantedBy = null
-        _on.value = false
+        account?.let { setWants(it, false) }
+        setOn(false)
         manager.cancel(ID)
         scope.launch { update() }
+    }
+
+    fun isBlocked() {
+        answered()
+        blocked.value = true
     }
 
     /** Off to the phone's settings to allow them: they're on as soon as that's done. */
     fun wantOnceAllowed() {
         answered()
-        wantedBy = account
+        account?.let { setWants(it, true) }
     }
 
-    /** Signed out of this phone; [token] is the sign-in that ended. */
-    fun signedOut(token: String?) {
-        account = null
-        _on.value = false
-        _asking.value = false
-        manager.cancel(ID)
-        if (told != null) scope.launch { turn.withLock { untell(token) } }
+    /** Makes the server's and Google's side fit what's wanted and allowed here. */
+    private suspend fun update() = turn.withLock {
+        val who = account
+        if (who == null && !nobody) return@withLock
+        val should = shouldBeOn()
+        setOn(should)
+        settled = if (should && who != null) quietly { tell(who) } else stop()
     }
 
-    /** The account is deleted: nothing about it stays here. */
-    fun wipe() {
-        val leave = told != null
-        account = null
-        prefs.edit(commit = true) { clear() }
-        _on.value = false
-        _asking.value = false
-        manager.cancel(ID)
-        if (leave) scope.launch { turn.withLock { quietly { address?.forget() } } }
+    private fun shouldBeOn(): Boolean = _offered.value && account?.let { wants(it) } == true && allowed()
+
+    /** False when [who] signed out meanwhile, so the server wasn't told. */
+    private suspend fun tell(who: String): Boolean {
+        val token = store.apiToken()
+        if (address == null || token == null || account != who) return false
+        live = true
+        val mine = address.get()
+        if (account != who) return false
+        told?.let { if (it != mine) api.notificationsOff(it) }
+        told = mine
+        api.notificationsOn(mine, token)
+        return true
+    }
+
+    /** Whether both have forgotten this phone. Google's part is enough for nothing more to arrive. */
+    private suspend fun stop(): Boolean {
+        val google = !live || quietly { address?.forget(); live = false }
+        val server = told?.let { quietly { api.notificationsOff(it); told = null } } ?: true
+        return google && server
     }
 
     fun shown() {
         inFront = true
         manager.cancel(ID)
-        // They may be back from the phone's settings.
-        if (account != null && _on.value != (_offered.value && wantedBy == account && allowed())) scope.launch { update() }
+        // They may be back from the phone's settings, or have a connection again.
+        if ((account != null || nobody) && (!settled || on.value != shouldBeOn())) scope.launch { update() }
     }
 
     fun hidden() {
@@ -166,17 +223,17 @@ class Notifications(
 
     /** Called when the app starts, on screen or not: an address that is in use has to be kept up. */
     fun started() {
-        if (told != null) address?.keep()
+        if (live) address?.keep()
     }
 
     /** Google says what this phone's address is, which it also does when it's the same one. */
     fun addressIs(current: String) {
-        if (current != told && account != null && wantedBy == account) scope.launch { update() }
+        if (current != told && on.value) scope.launch { update() }
     }
 
     /** There's something new. Not called on the screen's thread. */
     fun news() {
-        if (inFront || wantedBy == null || !allowed()) return
+        if (inFront || !on.value || !allowed()) return
         if (runBlocking { store.apiToken() } == null) return
         show()
     }

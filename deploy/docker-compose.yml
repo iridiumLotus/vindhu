@@ -53,6 +53,14 @@ services:
       ADMIN_PUBLIC: ${ADMIN_PUBLIC:-}
       ADMIN_URL: ${ADMIN_URL:-}
       REPORT_DISCORD_WEBHOOK: ${REPORT_DISCORD_WEBHOOK:-}
+      APP_ID: ${APP_ID:-}
+      APNS_KEY_FILE: ${APNS_KEY_FILE:-}
+      APNS_KEY_ID: ${APNS_KEY_ID:-}
+      APNS_TEAM_ID: ${APNS_TEAM_ID:-}
+      FCM_SERVICE_ACCOUNT_FILE: ${FCM_SERVICE_ACCOUNT_FILE:-}
+    volumes:
+      # The key files for notifications, if you use them (see docs/SELF_HOSTING.md).
+      - ./keys:/keys:ro
 
   synapse:
     image: matrixdotorg/synapse:v1.167.1

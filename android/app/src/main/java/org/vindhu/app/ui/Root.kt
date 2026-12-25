@@ -154,6 +154,7 @@ fun VindhuRoot(vm: AppViewModel) {
                     MainScaffold(vm, s)
                     // Over every screen, so a match's verification request shows wherever you are.
                     org.vindhu.app.ui.screens.VerificationOverlay(vm.container.chat)
+                    org.vindhu.app.ui.screens.NotificationDialogs()
                 }
             }
 
@@ -342,7 +343,6 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
         // Discover and Interests show them themselves, below or on an open profile.
         if (tab == Tab.Chats || tab == Tab.Me) NoticeHost(notices, Modifier.align(Alignment.TopCenter))
     }
-    org.vindhu.app.ui.screens.AskAboutNotifications()
 
     if (confirmSignOut) {
         AlertDialog(
