@@ -8,14 +8,17 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
 import org.vindhu.app.ui.AppViewModel
 import org.vindhu.app.ui.DemoStart
+import org.vindhu.app.ui.SafeUriHandler
 import org.vindhu.app.ui.VindhuRoot
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -61,7 +64,10 @@ class MainActivity : ComponentActivity() {
             val dark = forcedDark ?: mode.isDark(isSystemInDarkTheme())
             // Status and navigation bar icons follow the app's theme, not just the phone's.
             LaunchedEffect(dark) { applySystemBars(dark) }
-            VindhuTheme(dark = dark) { VindhuRoot(vm) }
+            val links = SafeUriHandler(this, LocalUriHandler.current)
+            CompositionLocalProvider(LocalUriHandler provides links) {
+                VindhuTheme(dark = dark) { VindhuRoot(vm) }
+            }
         }
     }
 
