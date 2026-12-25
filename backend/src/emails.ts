@@ -17,6 +17,7 @@ export function signInEmail(code: string, ttlMinutes: number, site = "https://vi
   const text =
     `Your Vindhu sign-in code is ${code}\n\n` +
     `Enter it in the Vindhu app. It expires in ${ttlMinutes} minutes.\n\n` +
+    `Never give this code to anyone. Only use it in the Vindhu app.\n\n` +
     `If you didn't ask for this code, you can ignore this email. Someone may have typed your address by mistake.\n\n` +
     `Vindhu · ${site}`;
 
@@ -54,6 +55,7 @@ export function signInEmail(code: string, ttlMinutes: number, site = "https://vi
     <tr><td align="center" bgcolor="#6E2FA6" style="padding:12px 22px 12px 28px;border-radius:14px;background:#6E2FA6;font-family:'SF Mono',Menlo,Consolas,'Roboto Mono',monospace;font-size:32px;line-height:40px;font-weight:700;letter-spacing:6px;white-space:nowrap;color:#FFFFFF;-webkit-user-select:all;user-select:all;">${code}</td></tr>
     </table>
     <p class="muted" style="margin:14px 0 0;font-size:14px;line-height:21px;color:#6B5A78;">It expires in ${ttlMinutes} minutes.</p>
+    <p class="muted" style="margin:10px 0 0;font-size:14px;line-height:21px;color:#6B5A78;">Never give this code to anyone. Only use it in the Vindhu app.</p>
     <p class="muted" style="margin:10px 0 0;font-size:13px;line-height:20px;color:#8A7A96;">If you didn't ask for this code, you can ignore this email. Someone may have typed your address by mistake.</p>
   </td></tr>
   </table>
