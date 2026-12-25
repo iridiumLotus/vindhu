@@ -119,7 +119,7 @@ export function privacyPage(contactEmail: string, siteUrl?: string): string {
 <h2>Who processes data for us</h2>
 <p>We run our own servers, so the data above is stored by us. Two providers help us deliver the service, and may use the data only for that:</p>
 <ul>
-<li><strong>Cloudflare</strong> carries all connections between the app and our servers and protects them from attacks. Your connection is encrypted up to Cloudflare, which passes it on to us; it sees the same data our servers receive, except your messages, which stay end-to-end encrypted.</li>
+<li><strong>Cloudflare</strong> carries all connections between the app and our servers and protects them from attacks. Your connection is encrypted up to Cloudflare, which passes it on to us; it sees the same data our servers receive, except your messages, which stay end-to-end encrypted. It also passes our notifications on to Apple and Google.</li>
 <li><strong>Proton Mail</strong> sends our emails (such as sign-in codes), so it receives your email address and what the email says.</li>
 </ul>
 <p>Two more are involved only if you turn on notifications:</p>

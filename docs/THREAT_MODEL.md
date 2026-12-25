@@ -25,6 +25,7 @@ Off until someone turns them on in the app. They come through Apple (iOS) or Goo
 
 - **Nothing in them.** A new interest, a new match and a new message all send the same thing: that there's something new. No name, no text, no chat, no count. The words "You have something new in Vindhu" are fixed (on Android the app writes them itself).
 - **What Apple or Google learns:** that this phone has Vindhu with notifications on, and when it gets one. That shows roughly when someone's account is active, though not why. A phone gets at most one a minute.
+- **What a relay sees:** the server can send notifications through a small relay at Cloudflare, so Apple and Google never learn the server's address. Cloudflare then sees what they see. The relay keeps no logs and no keys.
 - **What the chat server says:** when an encrypted message is sent, the Synapse module tells the API which room and who sent it, both of which the API's server already knows. Matrix's own push system stays off.
 - On Android nothing of Firebase runs before notifications are turned on, and its statistics are switched off.
 - Someone holding the phone can see that there's something new in Vindhu, so the name of the app shows on the lock screen if the phone is set to show notifications there.
