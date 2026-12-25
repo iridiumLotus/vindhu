@@ -1459,11 +1459,27 @@ class MatrixChatService(
     }
 
     // None of the checks for sending: this tells nobody anything, and must also work while sending is held.
+    // So it doesn't wait in the send queue either (Timeline.redactEvent would): it's done once the server
+    // has done it, or it fails. Leaving the chat meanwhile doesn't stop it.
     override suspend fun unsend(match: Match, messageId: String) {
         val timeline = timelines[match.id] ?: throw NoChatYetException()
-        // Already gone: nothing to do.
-        val id = ownSends[match.id]?.get(messageId) ?: return
-        withTimeoutOrNull(20_000) { timeline.redactEvent(id, null); true } ?: throw IOException("No answer from the chat server")
+        val room = watched[match.id]?.room ?: throw NoChatYetException()
+        withContext(NonCancellable) {
+            withTimeoutOrNull(20_000) {
+                while (true) {
+                    // Already gone: nothing to do.
+                    val id = ownSends[match.id]?.get(messageId) ?: break
+                    if (id is EventOrTransactionId.EventId) {
+                        room.redact(id.eventId, null)
+                        break
+                    }
+                    if (timeline.abortSend(id, SendTarget.Event)) break
+                    // Just being sent: it can be removed as soon as it has arrived.
+                    delay(300)
+                }
+                true
+            }
+        } ?: throw IOException("No answer from the chat server")
     }
 
     override suspend fun trustNewIdentity(match: Match) {

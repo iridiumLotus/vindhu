@@ -1552,12 +1552,26 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
     }
 
     // None of the checks for sending: this tells nobody anything, and must also work while sending is held.
+    // So it doesn't wait in the send queue either (Timeline.redactEvent would): it's done once the server
+    // has done it, or it fails.
     func unsend(_ messageId: String, in match: Match) async throws {
-        let (collector, timeline) = clientLock.withLockUnchecked { (collectors[match.id], timelines[match.id]) }
-        guard let collector, let timeline else { throw ChatRoomError.notReady }
-        // Already gone: nothing to do.
-        guard let itemId = collector.ownItem(messageId) else { return }
-        try await answer(within: 20) { try await timeline.redactEvent(eventOrTransactionId: itemId, reason: nil) }
+        let (collector, timeline, room) = clientLock.withLockUnchecked { (collectors[match.id], timelines[match.id], watched[match.id]?.room) }
+        guard let collector, let timeline, let room else { throw ChatRoomError.notReady }
+        let giveUp = Date.now.addingTimeInterval(20)
+        try await answer(within: 20) {
+            while Date.now < giveUp {
+                // Already gone: nothing to do.
+                guard let itemId = collector.ownItem(messageId) else { return }
+                if case .eventId(let eventId) = itemId {
+                    try await room.redact(eventId: eventId, reason: nil)
+                    return
+                }
+                if try await timeline.abortSend(itemId: itemId, target: .event) { return }
+                // Just being sent: it can be removed as soon as it has arrived.
+                try await Task.sleep(for: .milliseconds(300))
+            }
+            throw URLError(.timedOut)
+        }
     }
 
     /// Stops waiting after `seconds`: without a connection the SDK can keep trying, and its calls can't be cancelled.

@@ -142,6 +142,8 @@ data class ChatMessage(
     val fromBackup: Boolean = false,
     /** Taken back by whoever sent it: nothing of it is left but who and when. */
     val removed: Boolean = false,
+    /** I'm taking it back, and the server hasn't confirmed yet. */
+    val removing: Boolean = false,
 )
 
 /**

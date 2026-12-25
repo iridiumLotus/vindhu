@@ -50,6 +50,7 @@ struct ChatView: View {
     @State private var viewing: ChatPhoto?
     /// My message that was held down, to take it back.
     @State private var unsending: ChatMessage?
+    @State private var removing: Set<String> = []
     /// The photos seen in this chat, by message, to forget one that's taken back.
     @State private var photos: [String: ChatPhoto] = [:]
     /// What could be added to the report when it was opened: taking a message back now doesn't take it out.
@@ -314,10 +315,12 @@ struct ChatView: View {
     private func isUnsent(_ m: ChatMessage) -> Bool { m.failed || m.identityChanged }
 
     private func unsend(_ m: ChatMessage) {
+        removing.insert(m.id)
         Task {
             do {
                 try await model.chat.unsend(m.id, in: match)
             } catch {
+                removing.remove(m.id)
                 self.error = friendlyMessage(error, fallback: "Couldn't remove it. Check your connection and try again.")
             }
         }
@@ -619,6 +622,7 @@ struct ChatView: View {
     }
 
     private func sendStatus(_ m: ChatMessage) -> String? {
+        if removing.contains(m.id) && !m.removed { return "Removing…" }
         if m.identityChanged { return "Held · not sent" }
         if m.failed { return "Not sent · tap to retry" }
         if m.pending { return "Sending…" }

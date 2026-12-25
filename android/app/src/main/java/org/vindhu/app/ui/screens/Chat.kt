@@ -239,6 +239,7 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
     var viewing by remember { mutableStateOf<ChatPhoto?>(null) }
     /** My message that was held down, to take it back. */
     var unsending by remember { mutableStateOf<ChatMessage?>(null) }
+    var removing by remember { mutableStateOf(setOf<String>()) }
     // A photo that was taken back is forgotten here too, also when it's open.
     val photos = remember(match.id) { mutableMapOf<String, ChatPhoto>() }
     LaunchedEffect(messages) {
@@ -316,7 +317,7 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
                     val day = m.day()
                     Column {
                         if (messages.getOrNull(i - 1)?.day() != day) DayHeading(day)
-                        Bubble(m, live.profile.displayName, backupNote, onOpenPhoto = { viewing = it }, onReport = { reporting = true }, onUnsend = { unsending = m }, onRetry = {
+                        Bubble(if (m.id in removing && !m.removed) m.copy(removing = true) else m, live.profile.displayName, backupNote, onOpenPhoto = { viewing = it }, onReport = { reporting = true }, onUnsend = { unsending = m }, onRetry = {
                             scope.launch {
                                 runCatching { container.chat.retrySend(match, m.id) }
                                     .onFailure { error = it.userMessage("Couldn't send it. Check your connection and try again.") }
@@ -586,9 +587,10 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
             confirmButton = {
                 TextButton({
                     unsending = null
+                    removing += m.id
                     scope.launch {
                         runCatching { container.chat.unsend(match, m.id) }
-                            .onFailure { error = it.userMessage("Couldn't remove it. Check your connection and try again.") }
+                            .onFailure { removing -= m.id; error = it.userMessage("Couldn't remove it. Check your connection and try again.") }
                     }
                 }) { Text(if (notSent) "Delete" else "Unsend") }
             },
@@ -837,6 +839,7 @@ private fun Modifier.bubbleHold(onHold: () -> Unit): Modifier {
 
 /** The line under one of my messages that isn't sent (yet); null once it is. */
 private fun sendStatus(m: ChatMessage): String? = when {
+    m.removing -> "Removing…"
     m.identityChanged -> "Held · not sent"
     m.failed -> "Not sent · tap to retry"
     m.pending -> "Sending…"
