@@ -207,7 +207,7 @@ for (const [label, id] of [["recorded room", room.body?.room_id], ["room opened 
   check(`block ends the ${label}`, gone, id ? "" : "no room");
 }
 
-// Deleting an account takes the person out of their chats.
+// Deleting an account ends the person's chats, for the other person too.
 const mariyam = await signUp("mariyam", { displayName: "Mariyam", gender: "female", birthDate: "1997-05-05" });
 const ibrahim = await signUp("ibrahim", { displayName: "Ibrahim", gender: "male", birthDate: "1994-09-09" });
 await json("POST", `${API}/v1/interests/${mariyam.id}`, { token: ibrahim.token });
@@ -218,14 +218,14 @@ if (miId) {
   await json("PUT", `${API}/v1/matches/${mi.body.matchId}/room`, { token: ibrahim.token, body: { roomId: miId } });
   await json("POST", `${MX}/_matrix/client/v3/join/${encodeURIComponent(miId)}`, { token: mariyam.mxToken, body: {} });
 }
+const talking = Boolean(miId) && (await stillIn(ibrahim, miId)) && (await stillIn(mariyam, miId));
 const deleted = await json("DELETE", `${API}/v1/me`, { token: mariyam.token });
-let left = false;
-for (let i = 0; i < 40 && miId && !left; i++) {
-  const m = await json("GET", `${MX}/_matrix/client/v3/rooms/${encodeURIComponent(miId)}/state/m.room.member/${encodeURIComponent(mariyam.mxid)}`, { token: ibrahim.mxToken });
-  left = m.body?.membership === "leave";
-  if (!left) await new Promise((r) => setTimeout(r, 500));
+let ended = false;
+for (let i = 0; i < 40 && talking && !ended; i++) {
+  ended = !(await stillIn(ibrahim, miId));
+  if (!ended) await new Promise((r) => setTimeout(r, 500));
 }
-check("a deleted account leaves its chats", deleted.status === 200 && left, `status ${deleted.status} room ${miRoom.status}`);
+check("deleting an account ends its chats", deleted.status === 200 && ended, `status ${deleted.status} room ${miRoom.status} talking ${talking}`);
 
 // New phone: a fresh sign-in may reset the chat account, which signs out the old device.
 const again = await json("POST", `${API}/v1/auth/email/request`, { body: { email: hassan.email } });
