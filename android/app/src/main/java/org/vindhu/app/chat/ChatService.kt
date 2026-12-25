@@ -113,6 +113,7 @@ import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import org.matrix.rustcomponents.sdk.LatestEventValue
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.async
 import kotlinx.coroutines.CompletableDeferred
 import org.vindhu.app.data.isConnectionProblem
@@ -1340,10 +1341,15 @@ class MatrixChatService(
         val timeline = room.timeline()
         timelines[match.id] = timeline
         val items = mutableListOf<TimelineItem>()
+        // When several messages came while the app was away, the SDK starts the list over with only the
+        // newest: what came before is loaded again.
+        val refill = Channel<Unit>(Channel.CONFLATED)
+        refill.trySend(Unit)
         val handle = timeline.addListener(object : TimelineListener {
             override fun onUpdate(diff: List<TimelineDiff>) {
                 synchronized(items) {
                     diff.forEach { items.apply(it) }
+                    if (diff.any { it is TimelineDiff.Clear || it is TimelineDiff.Reset }) refill.trySend(Unit)
                     val held = mutableListOf<EventOrTransactionId>()
                     val own = mutableMapOf<String, EventOrTransactionId>()
                     trySend(
@@ -1383,7 +1389,21 @@ class MatrixChatService(
                 }
             }
         })
-        launch { runCatching { timeline.paginateBackwards(50u) } }
+        launch {
+            for (again in refill) {
+                var rounds = 0
+                while (rounds < 10 && synchronized(items) { items.size } < 50) {
+                    try {
+                        if (timeline.paginateBackwards(50u)) break
+                        rounds++
+                    } catch (e: Exception) {
+                        if (e is kotlinx.coroutines.CancellationException) throw e
+                        // No connection: tried again while the chat is open.
+                        delay(5000)
+                    }
+                }
+            }
+        }
         awaitClose {
             handle.cancel()
             infoHandle.cancel()

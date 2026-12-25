@@ -813,7 +813,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
     private func theirNewestMessage(_ room: Room, match: Match) async throws -> Double? {
         let (updates, feed) = AsyncStream.makeStream(of: [ChatMessage].self)
         let timeline = try await room.timeline()
-        let handle = await timeline.addListener(listener: TimelineCollector(allowedSenders: [room.ownUserId(), match.matrixUserId]) { feed.yield($0) })
+        let handle = await timeline.addListener(listener: TimelineCollector(allowedSenders: [room.ownUserId(), match.matrixUserId], onStartedOver: {}) { feed.yield($0) })
         defer { handle.cancel() }
         _ = try await timeline.paginateBackwards(numEvents: 20)
         // What was loaded arrives in a moment, or there is nothing from them.
@@ -1487,7 +1487,11 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
                     // Anything sent by someone other than the two of us is dropped, even if they got in.
                     let allowed: Set<String> = [chatRoom.ownUserId(), match.matrixUserId]
                     let timeline = try await chatRoom.timeline()
-                    let listener = TimelineCollector(allowedSenders: allowed) { continuation.yield($0) }
+                    // When several messages came while the app was away, the SDK starts the list over with only
+                    // the newest: what came before is loaded again.
+                    let (refills, refill) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
+                    refill.yield()
+                    let listener = TimelineCollector(allowedSenders: allowed, onStartedOver: { refill.yield() }) { continuation.yield($0) }
                     self.clientLock.withLockUnchecked {
                         self.timelines[match.id] = timeline
                         self.collectors[match.id] = listener
@@ -1522,7 +1526,18 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
                     }
                     let roomInfoHandle = chatRoom.subscribeToRoomInfoUpdates(listener: watcher)
                     self.clientLock.withLockUnchecked { self.roomInfoHandles[match.id] = roomInfoHandle }
-                    _ = try? await timeline.paginateBackwards(numEvents: 50)
+                    for await _ in refills {
+                        var rounds = 0
+                        while rounds < 10, listener.count < 50, !Task.isCancelled {
+                            do {
+                                if try await timeline.paginateBackwards(numEvents: 50) { break }
+                                rounds += 1
+                            } catch {
+                                // No connection: tried again while the chat is open.
+                                try? await Task.sleep(for: .seconds(5))
+                            }
+                        }
+                    }
                 } catch {
                     continuation.finish(throwing: error)
                 }
@@ -2018,10 +2033,12 @@ private final class TimelineCollector: TimelineListener, @unchecked Sendable {
     private var items: [TimelineItem] = []
     private let lock = NSLock()
     private let allowedSenders: Set<String>
+    private let onStartedOver: () -> Void
     private let onChange: ([ChatMessage]) -> Void
 
-    init(allowedSenders: Set<String>, onChange: @escaping ([ChatMessage]) -> Void) {
+    init(allowedSenders: Set<String>, onStartedOver: @escaping () -> Void, onChange: @escaping ([ChatMessage]) -> Void) {
         self.allowedSenders = allowedSenders
+        self.onStartedOver = onStartedOver
         self.onChange = onChange
     }
 
@@ -2049,6 +2066,20 @@ private final class TimelineCollector: TimelineListener, @unchecked Sendable {
         own = nowOwn
         lock.unlock()
         onChange(messages)
+        let startedOver = diff.contains { d in
+            switch d {
+            case .clear, .reset: true
+            default: false
+            }
+        }
+        if startedOver { onStartedOver() }
+    }
+
+    /// How much of the chat is loaded.
+    var count: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return items.count
     }
 
     /// The SDK's ids for messages held by an identity change.
