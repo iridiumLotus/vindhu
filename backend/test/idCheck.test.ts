@@ -334,9 +334,14 @@ describe("the badge", () => {
     expect((await call("GET", "/v1/matches", her.token)).body.matches).toEqual([]);
     expect((await call("GET", "/v1/interests", other.token)).body.interests).toHaveLength(1);
     expect(await db.query("SELECT reported, returned_at IS NOT NULL AS back FROM reports")).toEqual([{ reported: three.id, back: true }]);
-    expect(await left()).toEqual([]);
-    // Taking the block back is for good.
+    // The old address is still blocked too. Taking the block back is for good, for both.
+    const four = await again(one);
+    expect(await sees(four)).toBe(false);
+    await leave(four);
+    await sweep();
+    expect(await left()).toHaveLength(1);
     await call("DELETE", `/v1/blocks/${three.id}`, her.token);
+    expect(await left()).toEqual([]);
     await sweep();
     expect(await sees(three)).toBe(true);
   });
@@ -366,6 +371,7 @@ describe("the badge", () => {
     // The old address comes back while the card is with the new one: blocked as well, without the card.
     const four = await back(one);
     expect(await db.query("SELECT card_hash FROM users WHERE id = $1", [four.id])).toEqual([{ card_hash: null }]);
+    expect((await blockedBy(her)).sort()).toEqual([three.id, four.id].sort());
   });
 
   it("blocks both when the old address and the card come back at once", async () => {
@@ -520,7 +526,10 @@ describe("a name on a profile and on a card", () => {
       ["Abdul Rahman Hassan", "ABDULRAHMAN MOHAMED HASSAN", true], ["Abdulrahman", "ABDUL RAHMAN MOHAMED", true], ["Hassan Abdul Rahman", "ABDULRAHMAN MOHAMED HASSAN", true],
       // An initial counts once, and a name can't be cut up into something else.
       ["A\u200bm\u200bi\u200bn Ali", "MOHAMED ALI NASIR IBRAHIM", false], ["A.M.I.N Ali", "MOHAMED ALI NASIR IBRAHIM", false], ["M. N. Ali", "MOHAMED ALI NASIR IBRAHIM", true],
-      ["Fat Him Ath", "FATHIMATH ALI", false], ["Mid Name", "TEST MIDNAME", false],
+      ["Fat Him Ath", "FATHIMATH ALI", false], ["Mid Name", "TEST MIDNAME", false], ["Fathi Math", "FATHIMATH ALI", false], ["Fath M. Imath", "FATHIMATH MOHAMED", false],
+      ["Abdul Hai", "ABDULHAI", true], ["Abu Bakr Ali", "ABUBAKR ALI", true], ["Al Hassan", "ALHASSAN", true], ["Nur Aisha", "NURAISHA", true], ["Aminath Ali Didi", "AMINATH ALIDIDI", true],
+      ["Bin", "AHMED BIN HASSAN", false], ["Ahmed bin Hassan", "AHMED BIN HASSAN", true], ["ſara", "SARA", false], ["Aliŉasir", "ALI NASIR", false],
+      ["....Ali", "ALI", false], ["Ali ---", "ALI", false], ["Mohamed\u00a0 Ali ", "MOHAMED ALI", true], ["Saʼid Ma`sood", "SAID MASOOD", true], ["Miħael Groß", "MIHAEL GROẞ", true],
       // The name in two scripts, and letters without a plain form of their own.
       ["Mohamed Ali", "MOHAMED ALI މުހައްމަދު ޢަލީ", true], ["Soren", "SØREN", true], ["Søren", "SOREN", true],
     ] as const) expect([name, card, nameFits(name, card)]).toEqual([name, card, fit]);

@@ -296,6 +296,8 @@ ALTER TABLE profiles ADD CONSTRAINT profiles_checked_only_check CHECK (NOT check
 -- The card's hash is only kept along with a block or a report that is.
 ALTER TABLE left_blocks ADD COLUMN IF NOT EXISTS left_card text;
 ALTER TABLE reports ADD COLUMN IF NOT EXISTS left_card text;
+-- The account that got the block back by its card. The row stays, for when the old address comes back too.
+ALTER TABLE left_blocks ADD COLUMN IF NOT EXISTS given_to uuid REFERENCES users(id) ON DELETE SET NULL;
 CREATE INDEX IF NOT EXISTS left_blocks_card ON left_blocks (left_card) WHERE left_card IS NOT NULL;
 CREATE INDEX IF NOT EXISTS reports_left_card ON reports (left_card) WHERE left_card IS NOT NULL;
 -- The automatic report about someone under 18. Only the ID check sets this: anyone can write the same words.

@@ -215,19 +215,25 @@ export function openIdChecker(config: IdCheckConfig | null, relay: Relay | "unus
 
 // ---- Names ----------------------------------------------------------------------
 
-/** English letters, with or without accents, and what goes between names: nothing invisible, and nothing that only looks like a letter. */
-const NAME = /^[A-Za-z\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u024F\u1E00-\u1EFF .'’-]+$/;
-const PLAIN: Record<string, string> = { Ø: "O", Æ: "AE", Œ: "OE", Đ: "D", Ð: "D", Ł: "L", Þ: "TH" };
+/**
+ * English letters, with or without accents, and single signs between them: nothing invisible, and
+ * nothing that only looks like a letter (the long s does, and an n with its own apostrophe).
+ */
+const LETTER = "(?![\\u017F\\u0149\\u1E9B-\\u1E9D])[A-Za-z\\u00C0-\\u00D6\\u00D8-\\u00F6\\u00F8-\\u024F\\u1E00-\\u1EFF]";
+const NAME = new RegExp(`^(?:${LETTER})+(?:(?:['’‘\`´ʼ -]|\\. ?)(?:${LETTER})+)*\\.?$`);
+const PLAIN: Record<string, string> = { Ø: "O", Æ: "AE", Œ: "OE", Đ: "D", Ð: "D", Ħ: "H", Ł: "L", Þ: "TH", ẞ: "SS" };
 
 /** The words of a name in plain capitals. Other scripts count as gaps: a card can have the name in two. */
 const wordsOf = (name: string) => name.replace(/['’‘`´ʼ]/g, "").toUpperCase().normalize("NFKD")
-  .replace(/\p{M}/gu, "").replace(/[ØÆŒĐÐŁÞ]/g, (c) => PLAIN[c]!)
+  .replace(/\p{M}/gu, "").replace(/[ØÆŒĐÐĦŁÞẞ]/g, (c) => PLAIN[c]!)
   .split(/[^\p{Script=Latin}]+/u).filter(Boolean);
 const isPlain = (word: string) => /^[A-Z]+$/.test(word);
 const cardWords = (name: string) => wordsOf(name).filter(isPlain);
 
-/** Parts this short could cut a name up into something else. */
-const SPLIT_FROM = 4;
+/** Not a name by themselves. */
+const BETWEEN = new Set(["AL", "EL", "BIN", "BINT", "BINTI", "IBN", "ABU", "UM", "UMM"]);
+/** Names often written as one word with the next or the one before. Anything else cut in two could read as another name. */
+const JOINS = new Set([...BETWEEN, "ABD", "ABDUL", "ABDU", "NUR", "NOOR", "ALI", "AHMED", "MOHAMED", "MOHAMMED", "MUHAMMAD"]);
 
 /**
  * Whether each part of the name on a profile is on the card, each part of the card counting once. A
@@ -235,9 +241,9 @@ const SPLIT_FROM = 4;
  * one word or the other way round.
  */
 export function nameFits(profile: string, card: string): boolean {
-  if (!NAME.test(profile.normalize("NFC"))) return false;
+  if (!NAME.test(profile.normalize("NFC").replace(/[ \u00A0]+/g, " ").trim())) return false;
   const words = wordsOf(profile);
-  if (!words.every(isPlain) || !words.some((w) => w.length > 1)) return false;
+  if (!words.every(isPlain) || !words.some((w) => w.length > 1 && !BETWEEN.has(w))) return false;
   const left: (string | null)[] = cardWords(card);
   /** Takes words next to each other on the card that read `text` together. */
   const take = (text: string) => {
@@ -252,21 +258,22 @@ export function nameFits(profile: string, card: string): boolean {
     }
     return false;
   };
-  const full = words.filter((w) => w.length > 1);
-  for (let i = 0; i < full.length; i++) {
-    if (take(full[i]!)) continue;
-    let joined = full[i]!;
-    let next = i + 1;
-    for (; next < full.length; next++) {
-      if (Math.min(full[next - 1]!.length, full[next]!.length) < SPLIT_FROM) return false;
-      joined += full[next];
-      const at = left.indexOf(joined);
-      if (at < 0) continue;
+  /** The other way round: how many words from `i` on are one word on the card. */
+  const joined = (i: number) => {
+    for (let n = 2; i + n <= words.length && words[i + n - 1]!.length > 1; n++) {
+      const parts = words.slice(i, i + n);
+      const at = left.indexOf(parts.join(""));
+      if (at < 0 || !parts.some((w) => JOINS.has(w))) continue;
       left[at] = null;
-      break;
+      return n;
     }
-    if (next >= full.length) return false;
-    i = next;
+    return 0;
+  };
+  for (let i = 0; i < words.length; i++) {
+    if (words[i]!.length === 1 || take(words[i]!)) continue;
+    const n = joined(i);
+    if (n === 0) return false;
+    i += n - 1;
   }
   return words.filter((w) => w.length === 1).every((w) => {
     const at = left.findIndex((c) => c?.startsWith(w));

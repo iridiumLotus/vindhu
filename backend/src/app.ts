@@ -919,18 +919,18 @@ export async function buildApp(deps: AppDeps) {
              INSERT INTO users (email, email_key, card_hash)
              SELECT $1, $2, max(left_card) FROM (
                SELECT left_card FROM left_blocks WHERE left_hash = $3 UNION ALL SELECT left_card FROM reports WHERE left_hash = $3
-             ) AS known WHERE NOT EXISTS (SELECT 1 FROM users WHERE card_hash = left_card)
+             ) AS known WHERE NOT EXISTS (SELECT 1 FROM users h WHERE h.card_hash = known.left_card)
              ON CONFLICT (email) DO UPDATE SET email = EXCLUDED.email RETURNING id, banned
            ), back AS (
              SELECT blocker, listed, created_at FROM left_blocks WHERE left_hash = $3
            ), gone AS (
-             DELETE FROM left_blocks WHERE left_hash = $3 AND NOT EXISTS (SELECT 1 FROM users WHERE card_hash = left_card)
+             DELETE FROM left_blocks l WHERE l.left_hash = $3 AND NOT EXISTS (SELECT 1 FROM users h WHERE h.card_hash = l.left_card)
            ), blocked AS (
              INSERT INTO blocks (blocker, blocked, listed, created_at)
              SELECT back.blocker, u.id, back.listed, back.created_at FROM back CROSS JOIN u ON CONFLICT DO NOTHING
            ), reported AS (
              UPDATE reports SET reported = u.id, left_hash = NULL, left_card = NULL, returned_at = now() FROM u
-             WHERE left_hash = $3 AND NOT EXISTS (SELECT 1 FROM users WHERE card_hash = left_card)
+             WHERE left_hash = $3 AND NOT EXISTS (SELECT 1 FROM users h WHERE h.card_hash = reports.left_card)
            )
            SELECT id, banned FROM u`,
           [email, inbox, leftHash(email)],
@@ -1652,15 +1652,15 @@ export async function buildApp(deps: AppDeps) {
        FROM users u WHERE r.reported IS NULL AND r.left_card = u.card_hash`,
     );
     const back = await db.query<{ blocker: string; blocked: string; card: string }>(
-      "SELECT l.blocker, u.id AS blocked, l.left_card AS card FROM left_blocks l JOIN users u ON u.card_hash = l.left_card",
+      "SELECT l.blocker, u.id AS blocked, l.left_card AS card FROM left_blocks l JOIN users u ON u.card_hash = l.left_card WHERE l.given_to IS DISTINCT FROM u.id",
     );
     for (const { blocker, blocked, card } of back) {
       const ended = await pairTurn(blocker, blocked, async () => {
-        const [still] = await db.query("SELECT 1 FROM left_blocks WHERE blocker = $1 AND left_card = $2", [blocker, card]);
+        const [still] = await db.query("SELECT 1 FROM left_blocks WHERE blocker = $1 AND left_card = $2 AND given_to IS DISTINCT FROM $3::uuid", [blocker, card, blocked]);
         if (!still) return null;
         const matches = blocker === blocked ? [] : await part(blocker, blocked);
         await db.query(
-          `WITH back AS (DELETE FROM left_blocks WHERE blocker = $1 AND left_card = $3 RETURNING listed, created_at)
+          `WITH back AS (UPDATE left_blocks SET given_to = $2 WHERE blocker = $1 AND left_card = $3 AND given_to IS DISTINCT FROM $2::uuid RETURNING listed, created_at)
            INSERT INTO blocks (blocker, blocked, listed, created_at)
            SELECT $1, $2, bool_and(listed), min(created_at) FROM back WHERE $1::uuid <> $2::uuid HAVING count(*) > 0 ON CONFLICT DO NOTHING`,
           [blocker, blocked, card],
@@ -1668,7 +1668,10 @@ export async function buildApp(deps: AppDeps) {
         return matches;
         // One of them may be deleting their account right now. The others still get theirs.
       }).catch((e: unknown) => void app.log.warn({ err: e }, "bringing back a block failed; will retry"));
-      if (ended && blocker !== blocked) await endSharedRooms(blocker, blocked, ended[0]?.room_id ?? null);
+      // Not waited for: with many of them, or a slow chat server, whoever just got the badge would wait for all.
+      if (ended && blocker !== blocked) {
+        void endSharedRooms(blocker, blocked, ended[0]?.room_id ?? null).catch((e: unknown) => app.log.warn({ err: e }, "ending a chat failed"));
+      }
     }
   }
 
@@ -1719,7 +1722,10 @@ export async function buildApp(deps: AppDeps) {
   /** Takes back my own block. The match and its chat don't come back. */
   app.delete("/v1/blocks/:id", { preHandler: authenticate }, async (req) => {
     const target = uuid.parse((req.params as { id: string }).id);
-    await pairTurn(req.uid, target, () => db.query("DELETE FROM blocks WHERE blocker = $1 AND blocked = $2", [req.uid, target]));
+    // Along with what was kept of it from an account they had before.
+    await pairTurn(req.uid, target, () => db.query(
+      `WITH kept AS (DELETE FROM left_blocks WHERE blocker = $1 AND (given_to = $2 OR left_card = (SELECT card_hash FROM users WHERE id = $2)))
+       DELETE FROM blocks WHERE blocker = $1 AND blocked = $2`, [req.uid, target]));
     return { blocked: false };
   });
 
