@@ -240,9 +240,15 @@ fun ProfileEditScreen(
             Spacer(Modifier.height(20.dp))
 
             Field("Name", Dv.NAME) {
-                TextInput(name, { name = englishLetters(it).take(40) }, "Your first name",
-                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words))
                 // With the badge, the name others see can be any part of the one that was on their ID card.
+                // A server that doesn't send that one yet doesn't let them change it either.
+                if (existing?.idChecked == true && existing.fullName == null) {
+                    Text(name, color = palette.text, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp))
+                    Text("It matches your ID card, so it can't be changed.", style = MaterialTheme.typography.labelSmall, color = palette.textMuted, modifier = Modifier.padding(start = 6.dp))
+                } else {
+                    TextInput(name, { name = englishLetters(it).take(40) }, "Your first name",
+                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words))
+                }
                 existing?.fullName?.let {
                     Text("The name others see. It can be any part of your full name, $it. Only you see your full name, and it can't be changed because it matches your ID card.",
                         style = MaterialTheme.typography.labelSmall, color = palette.textMuted, modifier = Modifier.padding(start = 6.dp, top = 6.dp))

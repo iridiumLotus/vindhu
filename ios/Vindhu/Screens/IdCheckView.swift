@@ -17,6 +17,7 @@ struct IdCheckView: View {
     @State private var going: Task<Void, Never>?
     @State private var error: String?
     @State private var fullName = ""
+    @State private var filledIn = false
     /// The company's page, while it's on top of this one.
     @State private var page: CheckPage?
 
@@ -97,6 +98,7 @@ struct IdCheckView: View {
                 .textInputAutocapitalization(.words)
                 .autocorrectionDisabled()
                 .englishLetters($fullName, saved: nil)
+                .onChange(of: fullName) { _, new in if new.count > 100 { fullName = String(new.prefix(100)) } }
                 .fieldStyle()
                 .accessibilityLabel("Your full name, as it is on your card")
             Text("Only you see it. Your name for others, \"\(me.displayName)\", has to be part of it. You can change that one under Edit profile.")
@@ -138,7 +140,9 @@ struct IdCheckView: View {
                 // Closed halfway, or it ran out. Without a word it would look as if nothing had happened.
                 let before = check?.state
                 check = now.state == "none" && (before == "open" || before == "unfinished") ? IdCheck(state: "unfinished") : now
-                if fullName.trimmed.isEmpty { fullName = now.fullName ?? "" }
+                // Once, or it would come back while they're clearing it to write another.
+                if !filledIn, fullName.trimmed.isEmpty { fullName = now.fullName ?? "" }
+                filledIn = true
                 loadError = nil
                 // Done: the page has nothing more to say, and the result is under it.
                 if now.state != "open" { page = nil; return }

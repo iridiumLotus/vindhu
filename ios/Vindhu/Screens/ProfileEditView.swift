@@ -165,8 +165,14 @@ struct ProfileEditView: View {
                 }
 
                 field("Name", Dv.name) {
-                    TextField("Your first name", text: $name).textInputAutocapitalization(.words).fieldStyle().accessibilityLabel("Name")
                     // With the badge, the name others see can be any part of the one that was on their ID card.
+                    // A server that doesn't send that one yet doesn't let them change it either.
+                    if existing?.idChecked == true, existing?.fullName == nil {
+                        Text(name).padding(.horizontal, 6).padding(.top, 8)
+                        Text("It matches your ID card, so it can't be changed.").font(.caption2).foregroundStyle(Palette.muted)
+                    } else {
+                        TextField("Your first name", text: $name).textInputAutocapitalization(.words).fieldStyle().accessibilityLabel("Name")
+                    }
                     if let fullName = existing?.fullName {
                         Text("The name others see. It can be any part of your full name, \(fullName). Only you see your full name, and it can't be changed because it matches your ID card.")
                             .font(.caption2).foregroundStyle(Palette.muted)

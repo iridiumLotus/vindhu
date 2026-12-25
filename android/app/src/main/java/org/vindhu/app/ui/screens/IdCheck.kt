@@ -82,6 +82,7 @@ fun IdCheckScreen(offer: IdCheckOffer?, name: String, checked: Boolean, onChecke
     var starting by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var fullName by rememberSaveable { mutableStateOf("") }
+    var filledIn by rememberSaveable { mutableStateOf(false) }
     val open = check?.state == "open"
 
     // How the check went is said at the top, and the button that started it is at the bottom.
@@ -97,7 +98,9 @@ fun IdCheckScreen(offer: IdCheckOffer?, name: String, checked: Boolean, onChecke
                     if (now.state == "checked" && !checked) onChecked()
                     // Closed halfway, or it ran out. Without a word it would look as if nothing had happened.
                     check = if (now.state == "none" && (check?.state == "open" || check?.state == "unfinished")) IdCheck("unfinished") else now
-                    if (fullName.isBlank()) fullName = now.fullName.orEmpty()
+                    // Once, or it would come back while they're clearing it to write another.
+                    if (!filledIn && fullName.isBlank()) fullName = now.fullName.orEmpty()
+                    filledIn = true
                     loadError = null
                     if (now.state != "open") break
                 } catch (e: CancellationException) {

@@ -182,6 +182,19 @@ describe("the badge", () => {
     }
   });
 
+  it("forgets the full name of a check that never started, or that they never came back to", async () => {
+    const p = await person("male");
+    company.down = true;
+    expect((await start(p, "Test Person")).status).toBe(503);
+    expect(await fullNames()).toEqual([null]);
+    company.down = false;
+    expect((await start(p, "Test Person")).status).toBe(200);
+    await db.query("UPDATE id_checks SET started_at = started_at - interval '1 day', expires_at = now() - interval '1 minute'");
+    expect(await fullNames()).toEqual(["Test Person"]);
+    await sweep();
+    expect(await fullNames()).toEqual([null]);
+  });
+
   it("doesn't let the name change to something else while the check is open", async () => {
     const p = await person("male");
     await start(p, "Test Person");
