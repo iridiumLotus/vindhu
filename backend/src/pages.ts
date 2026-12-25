@@ -6,7 +6,7 @@ export function escapeHtml(s: string): string {
 
 /** Our public pages: the same header, type and colours as the website. */
 /** `siteUrl` is the website the header links to and the icon comes from (each server its own). */
-export function page(title: string, body: string, siteUrl = "https://vindhu.date"): string {
+export function page(title: string, description: string, body: string, siteUrl = "https://vindhu.date"): string {
   const site = escapeHtml(siteUrl.replace(/\/+$/, ""));
   return `<!doctype html>
 <html lang="en">
@@ -15,6 +15,15 @@ export function page(title: string, body: string, siteUrl = "https://vindhu.date
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
 <title>${escapeHtml(title)} · Vindhu</title>
+<meta name="description" content="${escapeHtml(description)}">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Vindhu">
+<meta property="og:title" content="${escapeHtml(title)} · Vindhu">
+<meta property="og:description" content="${escapeHtml(description)}">
+<meta property="og:image" content="${site}/img/share.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
 <link rel="icon" type="image/png" href="${site}/img/favicon.png">
 <link rel="apple-touch-icon" href="${site}/img/apple-touch-icon.png">
 <style>
@@ -69,6 +78,7 @@ export function privacyPage(contactEmail: string, siteUrl?: string): string {
   const email = escapeHtml(contactEmail);
   return page(
     "Privacy policy",
+    "What Vindhu collects, why, and what we can't see. Your chats are end-to-end encrypted.",
     `<h1>Privacy policy</h1>
 <p class="meta">Last updated 25 December 2026</p>
 
@@ -142,6 +152,7 @@ export function termsPage(contactEmail: string, siteUrl?: string): string {
   const site = escapeHtml((siteUrl ?? "https://vindhu.date").replace(/\/+$/, ""));
   return page(
     "Terms of use",
+    "The rules for using Vindhu, a free, private marriage app for adults.",
     `<h1>Terms of use</h1>
 <p class="meta">Last updated 22 December 2026</p>
 
@@ -204,6 +215,7 @@ export function deleteAccountPage(contactEmail: string, siteUrl?: string): strin
   const email = escapeHtml(contactEmail);
   return page(
     "Delete your account",
+    "How to delete your Vindhu account, and what gets deleted.",
     `<h1>Delete your Vindhu account</h1>
 
 <h2>In the app</h2>
