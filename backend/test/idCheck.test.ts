@@ -11,7 +11,7 @@ import { Relay } from "../src/relay.js";
 import worker from "../../deploy/relay/worker.js";
 
 const config: Config = {
-  port: 0, databaseUrl: "", jwtSecret: "test-secret", devOtp: true, otpPepper: "pepper",
+  port: 0, databaseUrl: "", jwtSecret: "test-secret", devOtp: true, otpPepper: "pepper", hashKey: Buffer.alloc(32, 7),
   matrix: { internalUrl: "http://synapse", publicUrl: "https://api.vindhu.test", serverName: "vindhu.test", registrationSharedSecret: "s", passwordPepper: "p" },
   internalToken: "internal", contactEmail: "privacy@vindhu.test", siteUrl: "https://vindhu.test", smtpUrl: null,
   mailFrom: "Vindhu <privacy@vindhu.test>", reviewEmail: null, reviewCode: null, testEmails: [], adminEmails: [],

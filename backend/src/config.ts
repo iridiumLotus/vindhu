@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { parseEmailProviders } from "./emailProviders.js";
+import { readHashKey } from "./hashKey.js";
 import { parseIdCheck, type IdCheckConfig } from "./idCheck.js";
 import type { PushConfig } from "./push.js";
 import { parseRelay, type Relay } from "./relay.js";
@@ -12,6 +13,8 @@ export interface Config {
   devOtp: boolean;
   /** Pepper for hashing OTP codes at rest. */
   otpPepper: string;
+  /** For hashes of what could be guessed, like ID card numbers. From a file that isn't backed up with the database (see hashKey.ts). */
+  hashKey?: Buffer | null;
   matrix: {
     /** URL the API uses to reach Synapse (inside the compose network). */
     internalUrl: string;
@@ -129,6 +132,7 @@ export function loadConfig(): Config {
     jwtSecret: required("JWT_SECRET", dev("dev-jwt-secret-change-me")),
     devOtp,
     otpPepper: required("OTP_PEPPER", dev("dev-otp-pepper")),
+    hashKey: readHashKey(process.env.HASH_KEY_FILE),
     matrix: {
       internalUrl: required("MATRIX_INTERNAL_URL", dev("http://localhost:8008")),
       publicUrl: required("MATRIX_PUBLIC_URL", dev("http://localhost:8008")),

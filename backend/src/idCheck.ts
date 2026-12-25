@@ -1,8 +1,9 @@
-import { createHmac, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { changeBan, notifyModerators } from "./admin.js";
 import { ageOn } from "./app.js";
 import type { Config } from "./config.js";
 import type { Db } from "./db.js";
+import { cardHash } from "./hashKey.js";
 import type { Mailer } from "./mail.js";
 import type { MatrixAdmin } from "./matrix.js";
 import { RELAY_MARK, type Relay } from "./relay.js";
@@ -333,7 +334,8 @@ export function createIdChecks(deps: {
   const { db, config, checker, inTurn, warn, alarm } = deps;
   const monthly = config.idCheck?.monthly ?? 30;
   const returnTo = `${config.matrix.publicUrl.replace(/\/+$/, "")}/id-check-done`;
-  const cardHash = (number: string) => createHmac("sha256", config.otpPepper).update(`id-card:${config.idCheck?.country ?? ""}:${number}`).digest("hex");
+  const { hashKey } = config;
+  if (checker && !hashKey) throw new Error("ID checks need HASH_KEY_FILE");
 
   const latest = async (uid: string) => (await db.query<Row>(
     `SELECT c.token, c.session_id, c.url, c.result, c.wrong, c.expires_at <= now() OR COALESCE(c.signed_in_at < u.tokens_valid_after, false) AS over
@@ -366,7 +368,7 @@ export function createIdChecks(deps: {
       "SELECT display_name AS name, COALESCE(full_name, display_name) AS full_name, birth_date::text AS born, gender FROM profiles WHERE user_id = $1", [uid]);
     // The full name has to be on the card, and the name others see in the full name: it may have been changed since the start.
     const name = me && nameFits(me.full_name, card.name) && nameFits(me.name, me.full_name) ? me.name : null;
-    const hash = cardHash(card.number);
+    const hash = cardHash(hashKey!, config.otpPepper, config.idCheck?.country ?? "", card.number);
     // Told to the person, whose card it is: they passed the selfie. Only which ones, never what the card says.
     const wrong: Detail[] = [];
     if (me && !name) wrong.push("name");

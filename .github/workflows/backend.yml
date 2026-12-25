@@ -42,6 +42,31 @@ jobs:
         run: docker compose up -d --build
       - name: Smoke test
         run: node backend/scripts/smoke.mjs
+      # Hashes of ID cards from before HASH_KEY_FILE, on a real PostgreSQL: brought along at the start,
+      # gone from the tables' files, and no start with another key or without one.
+      - name: Hash key
+        run: |
+          set -euo pipefail
+          sql() { docker compose exec -T db psql -v ON_ERROR_STOP=1 -U vindhu -d vindhu -qtAc "$1"; }
+          files() { sql CHECKPOINT; docker compose exec -T db sh -c 'grep -rlaF deadbeefcafe /var/lib/postgresql/data/base | wc -l'; }
+          mkdir /tmp/keys; openssl rand -hex 32 > /tmp/keys/a; openssl rand -hex 32 > /tmp/keys/b; chmod 644 /tmp/keys/*
+          sql "INSERT INTO users (email, card_hash) SELECT n || '@card.test', 'deadbeefcafe' || encode(sha256(n::text::bytea), 'hex') FROM generate_series(1, 300) n"
+          sql "ANALYZE users"
+          test "$(files)" -gt 1
+          docker compose stop api
+          run() { docker compose run --rm --no-deps -T -v /tmp/keys:/keys:ro "$@"; }
+          run -d --name keyed -e HASH_KEY_FILE=/keys/a api
+          for i in $(seq 1 30); do docker logs keyed 2>&1 | grep -q 'Server listening' && break; sleep 1; done
+          docker logs keyed 2>&1 | tee /tmp/keyed.log; grep -q '300 older ID card hash' /tmp/keyed.log; grep -q 'Server listening' /tmp/keyed.log
+          if grep -q 'VACUUM' /tmp/keyed.log; then exit 1; fi
+          docker stop keyed
+          test "$(sql "SELECT count(*) FROM users WHERE card_hash ~ '^k1:[0-9a-f]{64}$'")" = 300
+          test "$(files)" = 0
+          for key in "" /keys/b /keys/none; do
+            if out=$(timeout 60 docker compose run --rm --no-deps -T -v /tmp/keys:/keys:ro -e HASH_KEY_FILE="$key" api 2>&1); then echo "started with '$key'"; exit 1; else test $? != 124; fi
+            echo "$out" | grep HASH_KEY_FILE
+          done
+          test "$(sql "SELECT count(*) FROM users WHERE card_hash ~ '^k1:[0-9a-f]{64}$'")" = 300
       - name: Logs
         if: always()
         run: docker compose logs --no-color --tail=200

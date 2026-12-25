@@ -330,6 +330,12 @@ ALTER TABLE id_checks ADD COLUMN IF NOT EXISTS wrong text;
 CREATE UNIQUE INDEX IF NOT EXISTS id_checks_one_open ON id_checks (user_id) WHERE result IS NULL;
 CREATE INDEX IF NOT EXISTS id_checks_user ON id_checks (user_id);
 CREATE INDEX IF NOT EXISTS id_checks_inbox ON id_checks (inbox);
+
+-- Which HASH_KEY_FILE this database was used with (see hashKey.ts): something made with the key, never the key. One row.
+CREATE TABLE IF NOT EXISTS hash_key_check (
+  one    boolean PRIMARY KEY DEFAULT true CHECK (one),
+  value  text NOT NULL
+);
 `;
 
 /**

@@ -1,6 +1,7 @@
 import { buildApp } from "./app.js";
 import { loadConfig } from "./config.js";
 import { migrate, pgDb } from "./db.js";
+import { HashKeyError, useHashKey } from "./hashKey.js";
 import { openIdChecker } from "./idCheck.js";
 import { SynapseAdmin } from "./matrix.js";
 import { LogMailer, SmtpMailer } from "./mail.js";
@@ -18,6 +19,15 @@ for (let attempt = 1; ; attempt++) {
     console.log(`database not ready (${(e as Error).message}), retrying...`);
     await new Promise((r) => setTimeout(r, 1000));
   }
+}
+
+// Not among the tries above: without the right key it mustn't start at all.
+try {
+  await useHashKey(db, config.hashKey ?? null);
+} catch (e) {
+  if (!(e instanceof HashKeyError)) throw e;
+  console.error(`${e.message} Refusing to start.`);
+  process.exit(1);
 }
 
 if (config.devOtp) console.warn("DEV_OTP is on: OTP codes are returned by the API. Never use this in production.");
@@ -56,7 +66,8 @@ if (config.devOtp) {
 }
 console.log(`Notifications: ${Object.keys(push).join(", ") || "off (no APNS_* or FCM_* settings)"}.`);
 
-const idChecker = openIdChecker(config.idCheck ?? null, config.relay ?? null);
+if (config.idCheck && !config.hashKey) console.warn("ID checks need HASH_KEY_FILE (see docs/SELF_HOSTING.md). They are off.");
+const idChecker = config.hashKey ? openIdChecker(config.idCheck ?? null, config.relay ?? null) : undefined;
 console.log(`ID checks: ${idChecker ? `through ${idChecker.by}, at most ${config.idCheck!.monthly} a month` : "off"}.`);
 
 const app = await buildApp({ db, config, matrix: new SynapseAdmin(config.matrix), mailer, push, idChecker, logger: true });

@@ -37,6 +37,7 @@ services:
       DATABASE_URL: postgres://vindhu_api:${API_DB_PASSWORD}@db:5432/vindhu
       JWT_SECRET: ${JWT_SECRET}
       OTP_PEPPER: ${OTP_PEPPER}
+      HASH_KEY_FILE: ${HASH_KEY_FILE:-}
       MATRIX_INTERNAL_URL: http://synapse:8008
       MATRIX_PUBLIC_URL: https://api.${DOMAIN}
       MATRIX_SERVER_NAME: ${DOMAIN}
@@ -67,7 +68,7 @@ services:
       RELAY_URL: ${RELAY_URL:-}
       RELAY_SECRET: ${RELAY_SECRET:-}
     volumes:
-      # The key files for notifications, if you use them (see docs/SELF_HOSTING.md).
+      # The key files for notifications and ID checks, if you use them (see docs/SELF_HOSTING.md).
       - ./keys:/keys:ro
 
   synapse:
