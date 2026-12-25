@@ -160,6 +160,104 @@ describe("matches, favorites and reports", () => {
     const kept = await db.query<{ matched: boolean }>("SELECT matched FROM reports WHERE reporter = $1 AND evidence IS NOT NULL", [a.id]);
     expect(kept).toEqual([{ matched: true }]);
   });
+
+  it("keeps attached messages when the other person ended the match or blocked first", async () => {
+    const evidence = [{ sender: "them", body: "send me money", timestamp: 1 }];
+    const kept = (from: string) => db.query<{ evidence: unknown; matched: boolean }>("SELECT evidence, matched FROM reports WHERE reporter = $1", [from]);
+    const a = await person("Zahira", "female");
+    const b = await person("Latheef", "male");
+    const id = await match(a, b);
+    expect((await call("DELETE", `/v1/matches/${id}`, b.token)).status).toBe(200);
+    expect((await call("POST", "/v1/reports", a.token, { userId: b.id, reason: "scam", evidence })).status).toBe(200);
+    expect(await kept(a.id)).toEqual([{ evidence, matched: true }]);
+
+    const c = await person("Shaheema", "female");
+    await match(c, b);
+    expect((await call("POST", `/v1/blocks/${c.id}`, b.token)).status).toBe(200);
+    expect((await call("POST", "/v1/reports", c.token, { userId: b.id, reason: "scam", evidence })).status).toBe(200);
+    expect(await kept(c.id)).toEqual([{ evidence, matched: true }]);
+  });
+
+  it("remembers an ended match for 7 days, only for reports, and forgets it with either account", async () => {
+    const sweep = (app as unknown as { sweepRoomDeletions: () => Promise<void> }).sweepRoomDeletions;
+    const evidence = [{ sender: "them", body: "send me money", timestamp: 1 }];
+    const pair = (a: { id: string }, b: { id: string }) => db.query<{ user_a: string; user_b: string }>(
+      "SELECT * FROM ended_matches WHERE user_a = LEAST($1::uuid, $2::uuid) AND user_b = GREATEST($1::uuid, $2::uuid)", [a.id, b.id]);
+    const age = (a: { id: string }, hours: number) =>
+      db.query("UPDATE ended_matches SET ended_at = now() - make_interval(hours => $2) WHERE user_a = $1 OR user_b = $1", [a.id, hours]);
+    const report = async (from: { token: string; id: string }, about: { id: string }) => {
+      await call("POST", "/v1/reports", from.token, { userId: about.id, reason: "scam", evidence });
+      const [row] = await db.query<{ evidence: unknown; matched: boolean }>("DELETE FROM reports WHERE reporter = $1 RETURNING evidence, matched", [from.id]);
+      return row;
+    };
+    const a = await person("Naseema", "female");
+    const b = await person("Waheed", "male");
+    const id = await match(a, b);
+    // A match that goes on leaves nothing here, and a stranger can't end one.
+    const c = await person("Rasheed", "male");
+    expect((await call("DELETE", `/v1/matches/${id}`, c.token)).status).toBe(404);
+    expect(await pair(a, b)).toHaveLength(0);
+    await call("DELETE", `/v1/matches/${id}`, b.token);
+    // Just the pair and when: nothing about who ended it.
+    expect(Object.keys((await pair(a, b))[0]).sort()).toEqual(["ended_at", "user_a", "user_b"]);
+
+    // The match itself is over for everything else.
+    expect((await call("GET", "/v1/matches", a.token)).body.matches).toHaveLength(0);
+    const mx = (p: { id: string }) => encodeURIComponent(matrixUserId(p.id, config.matrix.serverName));
+    const gate = await call("GET", `/internal/may-invite?inviter=${mx(a)}&invitee=${mx(b)}`, "internal");
+    expect(gate.body).toEqual({ allowed: false });
+
+    // Only for this pair, and only for 7 days, whether or not it was cleaned up yet.
+    expect(await report(a, c)).toEqual({ evidence: null, matched: false });
+    await age(a, 7 * 24 - 1);
+    await sweep();
+    expect(await report(a, b)).toEqual({ evidence, matched: true });
+    await age(a, 7 * 24 + 1);
+    expect(await report(a, b)).toEqual({ evidence: null, matched: false });
+    await sweep();
+    expect(await pair(a, b)).toHaveLength(0);
+
+    // Matched again and ended again: the days count from the last time.
+    await call("DELETE", `/v1/matches/${await match(a, b)}`, a.token);
+    await age(a, 6 * 24);
+    await match(a, b);
+    await call("POST", `/v1/blocks/${b.id}`, a.token);
+    await db.query("UPDATE ended_matches SET ended_at = ended_at - interval '2 days' WHERE user_a = $1 OR user_b = $1", [a.id]);
+    expect(await report(a, b)).toEqual({ evidence, matched: true });
+
+    expect((await call("DELETE", "/v1/me", b.token)).status).toBe(200);
+    expect(await db.query("SELECT 1 FROM ended_matches WHERE user_a = $1 OR user_b = $1", [a.id])).toHaveLength(0);
+  });
+
+  it("locks both accounts before it ends their match, as deleting an account does", async () => {
+    // Otherwise an account deletion and an unmatch at the same moment could wait for each other.
+    await db.exec(`
+      CREATE TABLE locked_first (n int);
+      CREATE FUNCTION note_locked() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+        INSERT INTO locked_first SELECT count(*) FROM users WHERE id IN (OLD.user_a, OLD.user_b) AND xmax::text = pg_current_xact_id()::xid::text;
+        RETURN OLD;
+      END $$;
+      CREATE TRIGGER note_locked BEFORE DELETE ON matches FOR EACH ROW EXECUTE FUNCTION note_locked();`);
+    try {
+      const a = await person("Lubna", "female");
+      const b = await person("Hassan", "male");
+      expect((await call("DELETE", `/v1/matches/${await match(a, b)}`, a.token)).status).toBe(200);
+      await match(a, b);
+      expect((await call("POST", `/v1/blocks/${a.id}`, b.token)).status).toBe(200);
+      expect(await db.query("SELECT n FROM locked_first")).toEqual([{ n: 2 }, { n: 2 }]);
+    } finally {
+      await db.exec("DROP TRIGGER note_locked ON matches; DROP FUNCTION note_locked; DROP TABLE locked_first");
+    }
+  });
+
+  it("doesn't note a pair that was blocked without ever matching", async () => {
+    const a = await person("Hafsa", "female");
+    const b = await person("Moosa", "male");
+    await call("POST", `/v1/blocks/${b.id}`, a.token);
+    await call("POST", "/v1/reports", a.token, { userId: b.id, reason: "scam", evidence: [{ sender: "them", body: "made up", timestamp: 1 }] });
+    expect(await db.query("SELECT evidence, matched FROM reports WHERE reporter = $1", [a.id])).toEqual([{ evidence: null, matched: false }]);
+    expect(await db.query("SELECT 1 FROM ended_matches WHERE user_a = $1 OR user_b = $1", [a.id])).toHaveLength(0);
+  });
 });
 
 describe("chat rooms", () => {

@@ -15,6 +15,7 @@ Every room is created encrypted, and Synapse also enforces `encryption_enabled_b
 | Email address | Sign-in. Also kept in a simple form (without the dots or +tags its provider ignores), so one inbox has one account. New accounts need an address from a big mail provider, which keeps throwaway addresses out but not someone with several real ones. Never shown to other users. |
 | Profile (name, age, atoll, island, job, education, height, marital status, about, optional lifestyle answers and interests) | The server shows it to possible matches and filters on it. |
 | Interests, favourites, matches, blocks and people someone chose not to see, with timestamps | It has to, to run matching. |
+| That two people were matched, and when it ended, for 7 days after | So that ending the match first doesn't keep messages out of a report. This record doesn't say who ended it. |
 | That two people have a chat room, and when messages are sent and how big they are | Matrix metadata. |
 | Where to reach a phone, if its owner turned on notifications | To send them. Deleted when they're turned off, at sign-out, with the account, and when the sign-in runs out after 30 days. A phone without a connection at that moment tells the server the next time the app is opened. |
 | Report evidence | Only the messages a reporter chooses to share. Their own app decrypts them. |

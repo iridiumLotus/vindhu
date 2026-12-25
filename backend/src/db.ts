@@ -210,7 +210,8 @@ CREATE TABLE IF NOT EXISTS room_deletions (
   added_at  timestamptz NOT NULL DEFAULT now()
 );
 
--- Whether reporter and reported were matched when the report was sent (evidence is only kept then).
+-- Whether reporter and reported were matched when the report was sent, or had been until shortly
+-- before (see ended_matches). Evidence is only kept then.
 ALTER TABLE reports ADD COLUMN IF NOT EXISTS matched boolean;
 -- Pairs whose shared chat rooms still have to be ended (unmatch or block), retried until done.
 CREATE TABLE IF NOT EXISTS pair_cleanups (
@@ -268,6 +269,17 @@ CREATE TABLE IF NOT EXISTS push_devices (
   PRIMARY KEY (platform, address)
 );
 CREATE INDEX IF NOT EXISTS push_devices_user ON push_devices (user_id);
+
+-- Pairs whose match ended in the last few days (ENDED_MATCH_DAYS in app.ts), so ending it first doesn't
+-- keep messages out of a report about it. Only read for that. Doesn't say who ended it; goes after
+-- those days, or with either account. user_a < user_b, as in matches.
+CREATE TABLE IF NOT EXISTS ended_matches (
+  user_a    uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  user_b    uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  ended_at  timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (user_a, user_b),
+  CHECK (user_a < user_b)
+);
 `;
 
 /**
