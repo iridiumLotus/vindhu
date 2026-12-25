@@ -70,7 +70,7 @@ fun ReportDialog(profile: Profile, messages: List<ChatMessage>? = null, onDismis
                     onDone(
                         blocked,
                         if (alsoBlock && !blocked) "Your report was sent, but we couldn't block ${profile.displayName}. Try again."
-                        else "Thanks. Our team will review this profile.",
+                        else "Thanks. We'll review your report. You may not hear back from us.",
                     )
                 }
                 .onFailure { error = it.userMessage("Couldn't send your report. Check your connection and try again.") }
@@ -120,7 +120,7 @@ fun ReportDialog(profile: Profile, messages: List<ChatMessage>? = null, onDismis
                     Spacer(Modifier.height(12.dp))
                     Text("Share messages (optional)", style = MaterialTheme.typography.titleSmall)
                     Text(
-                        "Chats are encrypted, so moderators only see the messages you tick here.",
+                        "Chats are encrypted, so we only see the messages you tick here. We can't see photos.",
                         style = MaterialTheme.typography.bodySmall,
                         color = muted,
                     )
@@ -137,7 +137,7 @@ fun ReportDialog(profile: Profile, messages: List<ChatMessage>? = null, onDismis
                             Checkbox(on, onCheckedChange = null, modifier = Modifier.padding(end = 12.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(if (m.isOwn) "You" else profile.displayName, style = MaterialTheme.typography.labelMedium, color = muted)
-                                // A photo itself is never shared with moderators, only the fact that one was sent.
+                                // A photo itself is never shared with us, only the fact that one was sent.
                                 Text(
                                     if (m.photo != null) "📷 Photo" else m.body,
                                     style = MaterialTheme.typography.bodyMedium, maxLines = 3, overflow = TextOverflow.Ellipsis,

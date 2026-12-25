@@ -114,6 +114,7 @@ struct ChatView: View {
         ScrollView {
             LazyVStack(spacing: 8) {
                 VStack(spacing: 6) {
+                    if !ended { safetyNote }
                     EncryptedBadge(text: "Messages are end-to-end encrypted. Vindhu can't read them.")
                     // Encryption only keeps others out if this really is the match's phone.
                     if !verified && !ended && theyHaveChat == true {
@@ -164,6 +165,21 @@ struct ChatView: View {
             sendPhoto(item)
         }
         .fullScreenCover(item: $viewing) { PhotoViewer(photo: $0).environment(model) }
+    }
+
+    /// At the top of every chat: nobody's identity is checked, so say how to stay safe.
+    private var safetyNote: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Stay safe").font(.footnote.weight(.semibold))
+            Text("Vindhu doesn't check who people are. Never send money to a match. Be careful if someone soon asks you to chat on another app. Meet in a public place or with family.")
+                .font(.footnote)
+                .foregroundStyle(Palette.muted)
+        }
+        .multilineTextAlignment(.leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .surface(16)
+        .padding(.bottom, 8)
     }
 
     @ToolbarContentBuilder

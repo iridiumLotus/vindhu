@@ -220,7 +220,7 @@ fun InterestsScreen(
                 },
                 when (tab) {
                     InterestTab.Received -> "When someone sends you an interest, it shows up here."
-                    InterestTab.Sent -> "Interests you send wait here until they're answered."
+                    InterestTab.Sent -> "Interests you send wait here until they're answered. Not everyone says yes."
                     InterestTab.Favourites -> "Tap the star on a profile to keep it here."
                 },
             )

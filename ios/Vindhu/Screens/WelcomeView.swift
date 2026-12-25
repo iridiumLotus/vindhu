@@ -28,7 +28,7 @@ struct WelcomeView: View {
 
             VStack(alignment: .leading, spacing: 20) {
                 promise("lock", "Chats are end-to-end encrypted", "Only you and your match can read them. Not even us.")
-                promise("hand.raised", "Free to talk once you match", "No coins, no paywall on conversations.")
+                promise("hand.raised", "Free, with nothing to buy", "No ads. Made by an independent developer.")
                 promise("chevron.left.forwardslash.chevron.right", "Open source", "Anyone can check how it works.")
             }
             .padding(.top, 40)
@@ -42,13 +42,26 @@ struct WelcomeView: View {
                     .padding(.vertical, 4)
             }
             .buttonStyle(.primary)
+            // Before anyone types an email address: who is asking for it, and what happens to it.
+            HStack(spacing: 24) {
+                Link(destination: URL(string: "https://vindhu.date/#about")!) { linkText("About Vindhu") }
+                Link(destination: URL(string: "https://vindhu.date/privacy")!) { linkText("Privacy policy") }
+            }
+            .font(.footnote.weight(.medium))
+            .frame(maxWidth: .infinity)
+            .padding(.top, 8)
             Text("For adults 18+ looking for marriage")
                 .font(.footnote)
                 .foregroundStyle(Palette.muted)
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 16)
+                .padding(.bottom, 16)
         }
         .appBackground()
+    }
+
+    /// Tall enough to tap easily.
+    private func linkText(_ title: String) -> some View {
+        Text(title).multilineTextAlignment(.center).frame(minHeight: 44).contentShape(.rect)
     }
 
     private func promise(_ icon: String, _ title: String, _ body: String) -> some View {

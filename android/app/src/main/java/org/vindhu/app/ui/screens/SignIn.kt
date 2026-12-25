@@ -128,7 +128,7 @@ fun SignInScreen(onBack: () -> Unit, onSignedIn: (String) -> Unit) {
         Spacer(Modifier.height(6.dp))
         Text(
             if (codeSent) "We sent a 6-digit code to ${email.trim()}. Check your spam folder if you don't see it."
-            else "We'll email you a code. Your email is never shown to anyone. New accounts need a Gmail, iCloud, Outlook, Yahoo or Proton email address.",
+            else "We'll email you a code. Other people on Vindhu never see your email. New accounts need a Gmail, iCloud, Outlook, Yahoo or Proton address. This helps keep out temporary email addresses.",
             style = MaterialTheme.typography.bodyMedium,
             color = palette.textMuted,
         )

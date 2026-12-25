@@ -21,6 +21,8 @@ import androidx.compose.material.icons.outlined.PanTool
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,6 +48,7 @@ import androidx.compose.foundation.verticalScroll
 @Composable
 fun WelcomeScreen(onPhone: () -> Unit) {
     val palette = LocalPalette.current
+    val uri = LocalUriHandler.current
     ScrollingPage {
         Spacer(Modifier.weight(1f))
         // The app icon's half heart with blossoms, in the accent.
@@ -67,17 +70,23 @@ fun WelcomeScreen(onPhone: () -> Unit) {
         Spacer(Modifier.height(40.dp))
         Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
             Promise(Icons.Outlined.Lock, "Chats are end-to-end encrypted", "Only you and your match can read them. Not even us.")
-            Promise(Icons.Outlined.PanTool, "Free to talk once you match", "No coins, no paywall on conversations.")
+            Promise(Icons.Outlined.PanTool, "Free, with nothing to buy", "No ads. Made by an independent developer.")
             Promise(Icons.Outlined.Code, "Open source", "Anyone can check how it works.")
         }
         Spacer(Modifier.weight(1f))
+        Spacer(Modifier.height(24.dp))
         ActionButton("Continue with email", onPhone, Modifier.fillMaxWidth(), prominent = true, icon = Icons.Outlined.Email)
+        // Before anyone types an email address: who is asking for it, and what happens to it.
+        Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.Center) {
+            TextButton({ uri.openUri("https://vindhu.date/#about") }) { Text("About Vindhu", color = palette.accent) }
+            TextButton({ uri.openUri("https://vindhu.date/privacy") }) { Text("Privacy policy", color = palette.accent) }
+        }
         Text(
             "For adults 18+ looking for marriage",
             style = MaterialTheme.typography.bodySmall,
             color = palette.textMuted,
             textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
+            modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp),
         )
     }
 }

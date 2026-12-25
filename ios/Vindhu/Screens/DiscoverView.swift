@@ -64,7 +64,7 @@ struct DiscoverView: View {
                 ContentUnavailableView {
                     Label("That's everyone for now", systemImage: "sparkles")
                 } description: {
-                    Text(filtering ? "Your filters may be leaving people out." : "New people join all the time. Check back later.").foregroundStyle(Palette.muted)
+                    Text(filtering ? "Your filters may be leaving people out." : "Vindhu is new and still small. Check back later.").foregroundStyle(Palette.muted)
                 } actions: {
                     if filtering { Button("Clear filters") { apply(DiscoverFilter()) }.buttonStyle(.bordered) }
                 }

@@ -274,7 +274,7 @@ struct InterestsView: View {
     private var emptyMessage: String {
         switch tab {
         case "received": "When someone sends you an interest, it shows up here."
-        case "sent": "Interests you send wait here until they're answered."
+        case "sent": "Interests you send wait here until they're answered. Not everyone says yes."
         default: "Tap the star on a profile to keep it here."
         }
     }
