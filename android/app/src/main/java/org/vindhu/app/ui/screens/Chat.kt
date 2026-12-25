@@ -240,15 +240,17 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
     /** My message that was held down, to take it back. */
     var unsending by remember { mutableStateOf<ChatMessage?>(null) }
     var removing by remember { mutableStateOf(setOf<String>()) }
-    // A photo that was taken back is forgotten here too, also when it's open.
-    val photos = remember(match.id) { mutableMapOf<String, ChatPhoto>() }
+    // My own photos on screen, by message id: the copy shown while it was sent goes once it's sent or deleted.
+    val myPhotos = remember(match.id) { mutableMapOf<String, ChatPhoto>() }
     LaunchedEffect(messages) {
+        val now = messages.filter { it.isOwn && it.photo != null }.associate { it.id to it.photo!! }
+        myPhotos.values.filter { it !in now.values }.forEach(PhotoMemory::forget)
+        myPhotos.clear()
+        myPhotos.putAll(now)
+        // A photo that was taken back is forgotten here too, also when it's open.
         messages.forEach { m ->
-            if (m.photo != null) photos[m.id] = m.photo
-            else if (m.removed) photos.remove(m.id)?.let {
-                PhotoMemory.forget(it)
-                if (viewing == it) viewing = null
-            }
+            if (m.photo != null) PhotoMemory.seen(match, m)
+            else if (m.removed) PhotoMemory.takenBack(match, m)?.let { if (viewing == it) viewing = null }
         }
     }
     val pickPhoto = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
@@ -602,7 +604,7 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
         AlertDialog(
             onDismissRequest = { confirmUnmatch = false },
             title = { Text("Unmatch ${match.profile.displayName}?") },
-            text = { Text("This chat closes for both of you and can't be reopened. You can still see each other in Discover. To stop that, block them instead.") },
+            text = { Text("This chat closes for both of you and can't be reopened. You may still see each other in Discover. To stop that, block them instead.") },
             confirmButton = {
                 TextButton({
                     confirmUnmatch = false
@@ -861,7 +863,15 @@ internal object PhotoMemory {
     fun isShown(photo: ChatPhoto) = photo.source in shown
     fun show(photo: ChatPhoto) { shown[photo.source] = Unit }
 
-    /** It was taken back. */
+    /** Which photo each message had, also once its chat is closed: a message that was taken back doesn't say. */
+    private val byMessage = HashMap<String, ChatPhoto>()
+    private fun key(match: Match, m: ChatMessage) = "${match.id} ${m.isOwn} ${m.timestamp}"
+
+    fun seen(match: Match, m: ChatMessage) { m.photo?.let { byMessage[key(match, m)] = it } }
+
+    /** The photo [m] had, now forgotten. */
+    fun takenBack(match: Match, m: ChatMessage): ChatPhoto? = byMessage.remove(key(match, m))?.also(::forget)
+
     fun forget(photo: ChatPhoto) {
         shown.remove(photo.source)
         listOfNotNull(photo.source, photo.thumbnail).forEach { cache.remove(it); cache.remove("$it#t") }
@@ -874,6 +884,7 @@ internal object PhotoMemory {
     fun clear() {
         cache.evictAll()
         shown.clear()
+        byMessage.clear()
     }
 }
 

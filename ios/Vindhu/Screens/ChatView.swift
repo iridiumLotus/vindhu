@@ -51,8 +51,8 @@ struct ChatView: View {
     /// My message that was held down, to take it back.
     @State private var unsending: ChatMessage?
     @State private var removing: Set<String> = []
-    /// The photos seen in this chat, by message, to forget one that's taken back.
-    @State private var photos: [String: ChatPhoto] = [:]
+    /// My own photos on screen, by message id: the copy shown while it was sent goes once it's sent or deleted.
+    @State private var myPhotos: [String: ChatPhoto] = [:]
     /// What could be added to the report when it was opened: taking a message back now doesn't take it out.
     @State private var reportable: [ChatMessage] = []
 
@@ -279,14 +279,18 @@ struct ChatView: View {
 
     /// A photo that was taken back is forgotten here too, also when it's open.
     private func forgetRemovedPhotos(_ list: [ChatMessage]) {
+        var mine: [String: ChatPhoto] = [:]
         for m in list {
             if let photo = m.photo {
-                photos[m.id] = photo
-            } else if m.removed, let photo = photos.removeValue(forKey: m.id) {
-                PhotoMemory.forget(photo)
+                PhotoMemory.seen(photo, m, in: match)
+                if m.isOwn { mine[m.id] = photo }
+            } else if m.removed, let photo = PhotoMemory.takenBack(m, in: match) {
                 if viewing == photo { viewing = nil }
             }
         }
+        let current = Set(mine.values)
+        for old in myPhotos.values where !current.contains(old) { PhotoMemory.forget(old) }
+        myPhotos = mine
     }
 
     private var openErrorShown: Binding<Bool> {
@@ -369,7 +373,7 @@ struct ChatView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This chat closes for both of you and can't be reopened. You can still see each other in Discover. To stop that, block them instead.")
+            Text("This chat closes for both of you and can't be reopened. You may still see each other in Discover. To stop that, block them instead.")
         }
         .alert(unsendTitle, isPresented: unsendShown, presenting: unsending) { m in
             Button(isUnsent(m) ? "Delete" : "Unsend", role: .destructive) { unsend(m) }
@@ -822,6 +826,8 @@ private struct ChatPhotoImage: View {
             guard let data = try? await model.chat.photoData(photo, thumbnail: thumbnail),
                   let decoded = await Task.detached(operation: { displayImage(data) }).value
             else { failed = true; return }
+            // Taken back meanwhile: it isn't kept.
+            guard !Task.isCancelled else { return }
             PhotoMemory.set(key, decoded)
             image = decoded
         }

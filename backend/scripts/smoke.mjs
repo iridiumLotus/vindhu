@@ -171,6 +171,16 @@ if (room.status === 200) {
   // The content is opaque to the server: any ciphertext-shaped body goes through.
   const sealed = await send(ahmed, roomId, "m.room.encrypted", { algorithm: "m.megolm.v1.aes-sha2", ciphertext: "smoke", sender_key: "smoke", session_id: "smoke", device_id: "SMOKE" });
   check("encrypted messages go through", sealed.status === 200, `status ${sealed.status} ${JSON.stringify(sealed.body)}`);
+
+  // Taking a message back: only whoever wrote it, only a message, and with nothing readable along with it.
+  const redact = (user, eventId, body = {}) =>
+    json("PUT", `${MX}/_matrix/client/v3/rooms/${encodeURIComponent(roomId)}/redact/${encodeURIComponent(eventId)}/smoke${++txn}`, { token: user.mxToken, body });
+  const events = await json("GET", `${MX}/_matrix/client/v3/rooms/${encodeURIComponent(roomId)}/state`, { token: ahmed.mxToken });
+  const setting = events.body.find((e) => e.type === "m.room.encryption").event_id;
+  check("the other person can't remove it", (await redact(aisha, sealed.body.event_id)).status === 403);
+  check("no readable reason when removing", (await redact(ahmed, sealed.body.event_id, { reason: "readable" })).status === 403);
+  check("room settings can't be removed", (await redact(ahmed, setting)).status === 403);
+  check("the writer can remove it", (await redact(ahmed, sealed.body.event_id)).status === 200);
   const another = await createRoom(ahmed, aisha);
   check("no new room once the match has its chat", another.status === 403, `status ${another.status}`);
   const r = encodeURIComponent(roomId);

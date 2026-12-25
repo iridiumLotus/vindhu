@@ -79,7 +79,19 @@ enum PhotoMemory {
         cache.setObject(image, forKey: key as NSString, cost: cost)
     }
 
-    /// It was taken back.
+    /// Which photo each message had, also once its chat is closed: a message that was taken back doesn't say.
+    @MainActor private static var byMessage: [String: ChatPhoto] = [:]
+    private static func key(_ match: Match, _ m: ChatMessage) -> String { "\(match.id) \(m.isOwn) \(m.timestamp.timeIntervalSince1970)" }
+
+    @MainActor static func seen(_ photo: ChatPhoto, _ m: ChatMessage, in match: Match) { byMessage[key(match, m)] = photo }
+
+    /// The photo `m` had, now forgotten.
+    @MainActor static func takenBack(_ m: ChatMessage, in match: Match) -> ChatPhoto? {
+        guard let photo = byMessage.removeValue(forKey: key(match, m)) else { return nil }
+        forget(photo)
+        return photo
+    }
+
     @MainActor static func forget(_ photo: ChatPhoto) {
         for key in [photo.source, photo.thumbnail].compactMap({ $0 }) {
             cache.removeObject(forKey: key as NSString)
@@ -91,6 +103,7 @@ enum PhotoMemory {
     /// On sign-out, account deletion and account switch: no decrypted photo outlives the session.
     @MainActor static func clear() {
         cache.removeAllObjects()
+        byMessage = [:]
         ShownPhotos.shared.clear()
     }
 }

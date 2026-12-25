@@ -1036,6 +1036,18 @@ describe("audit fixes", () => {
     expect((await call("GET", `/v1/profiles/${man.id}`, fan.token)).body).not.toHaveProperty("paused");
   });
 
+  it("someone on a break doesn't seem gone to who just declined them, while that can be undone", async () => {
+    const man = await signUp("resting2", person("Resting", "male"));
+    const other = await signUp("declined", person("Declined", "female"));
+    await call("POST", `/v1/interests/${other.id}`, man.token);
+    await call("PUT", "/v1/me/break", man.token, { paused: true });
+    await call("POST", `/v1/interests/${man.id}/decline`, other.token);
+    expect((await call("GET", `/v1/profiles/${man.id}`, other.token)).status).toBe(200);
+    await ownDb.query("UPDATE interests SET declined_at = now() - interval '6 minutes' WHERE to_user = $1", [other.id]);
+    expect((await call("GET", `/v1/profiles/${man.id}`, other.token)).status).toBe(404);
+    expect((await call("DELETE", `/v1/interests/${man.id}/decline`, other.token)).status).toBe(404);
+  });
+
   it("filters Discover by status and what people are looking for", async () => {
     const man = await signUp("filterer", person("Filterer", "male"));
     const her = await signUp("herself", person("Herself", "female"));

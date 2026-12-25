@@ -488,12 +488,14 @@ export async function buildApp(deps: AppDeps) {
   /**
    * Whether `target` is taking a break and there's nothing between the two yet: to `viewer` they
    * aren't there. Someone they're matched with, or who has or gets their interest, still sees them.
+   * So does someone who just declined them, for as long as that can be undone.
    */
   async function onBreak(viewer: string, target: string): Promise<boolean> {
     if (viewer === target) return false;
     const rows = await db.query(
       `SELECT 1 FROM profiles t WHERE t.user_id = $2 AND t.paused
-         AND NOT EXISTS (SELECT 1 FROM interests i WHERE i.status = 'pending' AND ((i.from_user = $1 AND i.to_user = $2) OR (i.from_user = $2 AND i.to_user = $1)))
+         AND NOT EXISTS (SELECT 1 FROM interests i WHERE (i.status = 'pending' AND i.from_user = $1 AND i.to_user = $2)
+           OR (i.from_user = $2 AND i.to_user = $1 AND (i.status = 'pending' OR (i.status = 'declined' AND i.declined_at > now() - interval '5 minutes'))))
          AND NOT EXISTS (SELECT 1 FROM matches m WHERE (m.user_a = $1 AND m.user_b = $2) OR (m.user_a = $2 AND m.user_b = $1))`,
       [viewer, target],
     );
