@@ -62,6 +62,7 @@ import org.matrix.rustcomponents.sdk.IdentityStatusChangeListener
 import uniffi.matrix_sdk_crypto.IdentityState
 import org.vindhu.app.data.FriendlyException
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.atomic.AtomicInteger
 import org.vindhu.app.data.ApiClient
 import org.vindhu.app.data.ChatMessage
@@ -1484,18 +1485,33 @@ class MatrixChatService(
     override suspend fun unsend(match: Match, messageId: String) {
         val timeline = timelines[match.id] ?: throw NoChatYetException()
         val room = watched[match.id]?.room ?: throw NoChatYetException()
+        // Not there under this id any more, so it may still be there under another: that's never "done".
+        val found = ownSends[match.id]?.get(messageId) ?: throw NoChatYetException()
         withContext(NonCancellable) {
             withTimeoutOrNull(20_000) {
-                while (true) {
-                    // Already gone: nothing to do.
-                    val id = ownSends[match.id]?.get(messageId) ?: break
-                    if (id is EventOrTransactionId.EventId) {
-                        room.redact(id.eventId, null)
-                        break
+                val now = AtomicReference(found)
+                // Followed here, since the chat's own list stops when the chat is left.
+                val items = mutableListOf<TimelineItem>()
+                val handle = timeline.addListener(object : TimelineListener {
+                    override fun onUpdate(diff: List<TimelineDiff>) = synchronized(items) {
+                        diff.forEach { items.apply(it) }
+                        items.firstOrNull { it.uniqueId().id == messageId }?.asEvent()?.let { now.set(it.eventOrTransactionId) }
+                        Unit
                     }
-                    if (timeline.abortSend(id, SendTarget.Event)) break
-                    // Just being sent: it can be removed as soon as it has arrived.
-                    delay(300)
+                })
+                try {
+                    while (true) {
+                        val id = now.get()
+                        if (id is EventOrTransactionId.EventId) {
+                            room.redact(id.eventId, null)
+                            break
+                        }
+                        if (timeline.abortSend(id, SendTarget.Event)) break
+                        // Just being sent: it can be removed as soon as it has arrived.
+                        delay(300)
+                    }
+                } finally {
+                    handle.cancel()
                 }
                 true
             }

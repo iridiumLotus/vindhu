@@ -160,7 +160,7 @@ fun IdCheckScreen(offer: IdCheckOffer?, name: String, checked: Boolean, onChecke
                 ))
                 TextButton({ uri.openUri("https://vindhu.date/privacy") }) { Text("Privacy policy") }
                 Text(
-                    "Your name on Vindhu is \"$name\". Every part of it has to be on your card. A first name alone is fine, a nickname isn't. You can change it first under Edit profile.",
+                    "Your name on Vindhu is \"$name\". Every part of it has to be on your card. A first name alone is fine. A nickname, a number or an emoji isn't. You can change it first under Edit profile.",
                     style = MaterialTheme.typography.bodyMedium, color = palette.text, modifier = Modifier.padding(horizontal = 6.dp),
                 )
                 error?.let { Text(it, color = palette.danger, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(horizontal = 6.dp).semantics { liveRegion = LiveRegionMode.Polite }) }

@@ -1571,12 +1571,17 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
     // has done it, or it fails.
     func unsend(_ messageId: String, in match: Match) async throws {
         let (collector, timeline, room) = clientLock.withLockUnchecked { (collectors[match.id], timelines[match.id], watched[match.id]?.room) }
-        guard let collector, let timeline, let room else { throw ChatRoomError.notReady }
+        // Not there under this id any more, so it may still be there under another: that's never "done".
+        guard let collector, let timeline, let room, let found = collector.ownItem(messageId) else { throw ChatRoomError.notReady }
         let giveUp = Date.now.addingTimeInterval(20)
         try await answer(within: 20) {
+            // Followed here, since the chat's own list stops when the chat is left.
+            let mine = TimelineCollector(allowedSenders: [room.ownUserId()], onStartedOver: {}) { _ in }
+            let handle = await timeline.addListener(listener: mine)
+            defer { handle.cancel() }
+            var itemId = found
             while Date.now < giveUp {
-                // Already gone: nothing to do.
-                guard let itemId = collector.ownItem(messageId) else { return }
+                itemId = mine.ownItem(messageId) ?? itemId
                 if case .eventId(let eventId) = itemId {
                     try await room.redact(eventId: eventId, reason: nil)
                     return

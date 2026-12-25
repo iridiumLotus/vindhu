@@ -108,7 +108,7 @@ export function privacyPage(contactEmail: string, siteUrl?: string, idChecksBy?:
 <tr><td>Chat metadata: that a chat exists between two matches, when encrypted messages are sent, and the size of encrypted photo files</td><td>Needed to deliver messages and photos. We can't see what they say or show.</td></tr>
 <tr><td>Reports you send, including any messages you choose to attach</td><td>To keep people safe. Messages are only included if you pick them. Photos are never attached: we only see that a photo was sent.</td></tr>
 <tr><td>Only if you turn on notifications: an address that lets Apple or Google reach the app on your phone</td><td>To tell you when there's a new interest, match or message. The notification only says there's something new, never who or what. Notifications are off until you turn them on, and we delete the address when you turn them off, sign out or delete your account. If your phone has no connection when you turn them off or sign out, we delete it the next time you open the app. In any case we delete it 30 days after you signed in.</td></tr>
-${by ? `<tr><td>Only if you ask for the "Verified" badge: that your ID was checked and when, and a scrambled code made from your ID number</td><td>To show the badge, and so that one ID can't be used for several accounts. We don't keep the number itself, or your ID or selfie. We also remember each try and how it ended for about 40 days, to limit how many checks one person can start.</td></tr>
+${by ? `<tr><td>Only if you ask for the "Verified" badge: that your ID was checked and when, and a scrambled code made from your ID number</td><td>To show the badge, and so that one ID can't be used for several accounts. We don't keep the number itself, or your ID or selfie. We also remember each try and how it ended for about 40 days, to limit how many checks one person can start. That includes a scrambled code made from your email address, so it still counts if you delete your account and sign up again.</td></tr>
 ` : ""}<tr><td>Technical data: your IP address and the requests your app makes (in server logs), and the IP address, device type and app version of each phone signed in to chat</td><td>To keep the service working and secure and to stop abuse such as spam and repeated sign-in attempts. Server logs are rotated automatically and are not used for anything else.</td></tr>
 </table>
 
@@ -255,7 +255,8 @@ ${idChecksBy ? `<li>If you have the "Verified" badge: that you were checked, and
 ` : ""}</ul>
 <h2>What stays</h2>
 <ul>
-<li>Reports you sent about others may be kept to protect other users, without your name attached.</li>
+${idChecksBy ? `<li>If you had your ID checked: when, and how it ended, for about 40 days. It's kept with a scrambled code made from your email address, to limit how many checks one person can start.</li>
+` : ""}<li>Reports you sent about others may be kept to protect other users, without your name attached.</li>
 <li>If someone has blocked or reported you, that block or report stays, with a scrambled code made from your email address in place of your account. The code can't be turned back into your address, and we use it for one thing: if you sign up again with the same address, the block and the report still count.${idChecksBy ? " If your ID was checked, the scrambled code made from your ID number stays with them too, and they also count again if you have the same ID checked on a new account." : ""} The block is deleted when the person who made it deletes their own account.</li>
 </ul>
 <p>Server backups are overwritten within 30 days.</p>`,

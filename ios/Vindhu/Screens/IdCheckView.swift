@@ -14,6 +14,7 @@ struct IdCheckView: View {
     @State private var loadError: String?
     @State private var retries = 0
     @State private var starting = false
+    @State private var going: Task<Void, Never>?
     @State private var error: String?
 
     private var open: Bool { check?.state == "open" }
@@ -44,6 +45,8 @@ struct IdCheckView: View {
         .appBackground()
         .navigationTitle("ID check")
         .task(id: "\(scenePhase == .active)-\(open)-\(retries)") { await watch() }
+        // Left, or signed out: the page doesn't open any more.
+        .onDisappear { going?.cancel() }
     }
 
     @ViewBuilder
@@ -72,11 +75,11 @@ struct IdCheckView: View {
         Link("Privacy policy", destination: URL(string: "https://vindhu.date/privacy")!)
             .font(.subheadline)
             .padding(.horizontal, 6)
-        Text("Your name on Vindhu is \"\(me.displayName)\". Every part of it has to be on your card. A first name alone is fine, a nickname isn't. You can change it first under Edit profile.")
+        Text("Your name on Vindhu is \"\(me.displayName)\". Every part of it has to be on your card. A first name alone is fine. A nickname, a number or an emoji isn't. You can change it first under Edit profile.")
             .font(.subheadline)
             .padding(.horizontal, 6)
         if let error { Text(error).font(.subheadline).foregroundStyle(.red).padding(.horizontal, 6) }
-        Button { Task { await start() } } label: {
+        Button { going = Task { await start() } } label: {
             Text(starting ? "Opening…" : open ? "Continue the check" : "I agree, start the check")
                 .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 8)
         }
@@ -134,11 +137,12 @@ struct IdCheckView: View {
         defer { starting = false }
         do {
             let now = try await model.repository.startIdCheck()
+            try Task.checkCancellation()
             if now.state == "checked" { try await reload() }
             check = now
             if let page = now.url.flatMap(URL.init(string:)), page.scheme == "https" { openURL(page) }
         } catch {
-            self.error = idCheckMessage(error)
+            if !Task.isCancelled { self.error = idCheckMessage(error) }
         }
     }
 }

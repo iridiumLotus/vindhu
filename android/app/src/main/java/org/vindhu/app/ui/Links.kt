@@ -4,7 +4,10 @@ import android.content.Context
 import android.widget.Toast
 import androidx.compose.ui.platform.UriHandler
 
-/** Opens links. A phone can have no browser or no email app: then it says the address, rather than closing the app. */
+/**
+ * Opens links. A phone can have no browser or no email app: then it says the address, rather than
+ * closing the app. Only our own: the page of an ID check is for this person alone.
+ */
 class SafeUriHandler(private val context: Context, private val real: UriHandler) : UriHandler {
     override fun openUri(uri: String) {
         try {
@@ -21,4 +24,5 @@ class SafeUriHandler(private val context: Context, private val real: UriHandler)
 
 internal fun cannotOpen(uri: String): String =
     if (uri.startsWith("mailto:")) "No email app found. Our address is ${uri.removePrefix("mailto:")}"
-    else "No browser found. The page is ${uri.removePrefix("https://")}"
+    else if (uri.startsWith("https://vindhu.date")) "No browser found. The page is ${uri.removePrefix("https://")}"
+    else "No browser found."

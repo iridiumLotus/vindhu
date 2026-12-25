@@ -282,10 +282,11 @@ CREATE TABLE IF NOT EXISTS ended_matches (
 );
 
 -- The "Verified" badge (see idCheck.ts): when, and a keyed hash of the card's number, so one card is
--- one account. The number itself, and anything else on the card, is never written down.
+-- one account. The number itself, and anything else on the card, is never written down. An account
+-- can have the hash without the badge: when it's recognised by its address as the one that had it.
 ALTER TABLE profiles ADD COLUMN IF NOT EXISTS id_checked_at timestamptz;
-ALTER TABLE profiles ADD COLUMN IF NOT EXISTS id_hash text;
-CREATE UNIQUE INDEX IF NOT EXISTS profiles_id_hash ON profiles (id_hash) WHERE id_hash IS NOT NULL;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS card_hash text;
+CREATE UNIQUE INDEX IF NOT EXISTS users_card_hash ON users (card_hash) WHERE card_hash IS NOT NULL;
 -- "Verified people only": sees and can be reached by nobody without the badge. Needs the badge.
 ALTER TABLE profiles ADD COLUMN IF NOT EXISTS checked_only boolean NOT NULL DEFAULT false;
 ALTER TABLE profiles DROP CONSTRAINT IF EXISTS profiles_checked_only_check;
@@ -297,14 +298,17 @@ ALTER TABLE left_blocks ADD COLUMN IF NOT EXISTS left_card text;
 ALTER TABLE reports ADD COLUMN IF NOT EXISTS left_card text;
 CREATE INDEX IF NOT EXISTS left_blocks_card ON left_blocks (left_card) WHERE left_card IS NOT NULL;
 CREATE INDEX IF NOT EXISTS reports_left_card ON reports (left_card) WHERE left_card IS NOT NULL;
--- From an account they deleted, when they were recognised by their address: or deleting this one too would lose it.
-ALTER TABLE users ADD COLUMN IF NOT EXISTS left_card text;
+-- The automatic report about someone under 18. Only the ID check sets this: anyone can write the same words.
+ALTER TABLE reports ADD COLUMN IF NOT EXISTS from_id_check boolean NOT NULL DEFAULT false;
 
 -- ID checks under way, and ones the company still has to delete (delete_at, null once it has). The
--- token is a random name, all the company knows someone by. Without its owner when they delete their account.
+-- token is a random name, all the company knows someone by. Without its owner when they delete their
+-- account, but with a keyed hash of the address, so that signing up again doesn't give new tries.
 CREATE TABLE IF NOT EXISTS id_checks (
   token         text PRIMARY KEY,
   user_id       uuid REFERENCES users(id) ON DELETE SET NULL,
+  inbox         text,
+  signed_in_at  timestamptz,
   session_id    text,
   url           text,
   result        text CHECK (result IN ('checked', 'failed', 'mismatch', 'dropped', 'not_started')),
@@ -317,6 +321,7 @@ CREATE TABLE IF NOT EXISTS id_checks (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS id_checks_one_open ON id_checks (user_id) WHERE result IS NULL;
 CREATE INDEX IF NOT EXISTS id_checks_user ON id_checks (user_id);
+CREATE INDEX IF NOT EXISTS id_checks_inbox ON id_checks (inbox);
 `;
 
 /**

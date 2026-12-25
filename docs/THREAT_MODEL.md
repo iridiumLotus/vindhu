@@ -38,10 +38,12 @@ Optional, and only on servers that set it up. Someone sends their ID card and a 
 
 - **What it means:** a real person showed a real card that fits the name, birth date and gender on their profile, which can't be changed afterwards. Not that they're single, honest, or the one typing today.
 - **What Didit learns:** the card and the selfie, and that they were for Vindhu. It gets a random code instead of an account, and nothing from the profile. The server asks it to delete everything as soon as there's a result, asks again after the check has run out, and keeps asking until Didit confirms. Whether Didit does is a matter of trust.
-- **What this server learns:** the card's number, name, birth date and gender, for a moment. It keeps when the check was, and a hash of the number made with the server's secret. There are few enough card numbers that someone with both the database and that secret could try them all. The hash goes with the account, unless someone blocked or reported them: then it stays with that.
+- **What this server learns:** the card's number, name, birth date and gender, for a moment. It keeps when the check was, and a hash of the number made with the server's secret. There are few enough card numbers that someone with both the database and that secret could try them all. The hash goes with the account, unless someone blocked or reported them: then it stays with that, and an account made with the same address gets it back.
+- **One card, one account, both ways:** an account that has had a card can't take another one. Someone whose card already has an account hears "no" instead of "it doesn't match", but only when everything on the card fits the profile: so whoever holds the card can tell that it has one.
+- **Tries:** when each check was and how it ended is kept for about 40 days with a keyed hash of the address, also after the account is deleted. Otherwise signing up again would give new tries, and one person could use up everyone's.
 - **What the relay sees:** requests to Didit go through the relay too, so Cloudflare could see what the server can, and Didit's API key. The relay keeps neither.
 - **What the page says afterwards is ignored.** Only the server's own question to Didit counts, and no answer is never taken for a no.
-- **Under 18 on the card** closes the account until a moderator has looked at it.
+- **Under 18 on the card** closes the account until a moderator has looked at it. Whoever has the link of an open check can finish it with their own card, for up to an hour. It ends when the account moves to another phone.
 - **Verified people only:** someone with the badge can choose to see, and be seen by, only others with it. People who already have an interest or a match with them stay.
 
 ## Keys on the device

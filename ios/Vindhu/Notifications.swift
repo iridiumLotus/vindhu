@@ -49,16 +49,17 @@ final class Notifications {
     private func wants(_ id: String) -> Bool { kept.bool(forKey: "notifications.wanted.\(id)") }
     private func setWants(_ id: String, _ value: Bool) { kept.set(value, forKey: "notifications.wanted.\(id)") }
 
-    /// The address the server may still have for this phone.
+    /// The address the server may still have for this phone. In the Keychain, so that a backup put on
+    /// another phone doesn't bring it along.
     private var told: String? {
-        get { kept.string(forKey: "notifications.told") }
-        set { kept.set(newValue, forKey: "notifications.told") }
+        get { Keychain.get("push_told") }
+        set { Keychain.set("push_told", newValue) }
     }
 
     /// Whose notifications the server has said come here.
     private var toldFor: String? {
-        get { kept.string(forKey: "notifications.toldFor") }
-        set { kept.set(newValue, forKey: "notifications.toldFor") }
+        get { Keychain.get("push_told_for") }
+        set { Keychain.set("push_told_for", newValue) }
     }
 
     // MARK: Signing in and out
@@ -83,6 +84,7 @@ final class Notifications {
         clearShown()
         // At once, and without needing a connection: Apple stops passing them on to this phone.
         UIApplication.shared.unregisterForRemoteNotifications()
+        answer(.failure(NotAvailable())) // Nothing waits for an address any more.
         inTurn { await self.update() }
     }
 
@@ -132,6 +134,7 @@ final class Notifications {
         clearShown()
         // At once, and without needing a connection, as when signing out.
         UIApplication.shared.unregisterForRemoteNotifications()
+        answer(.failure(NotAvailable())) // Nothing waits for an address any more.
         inTurn { await self.update() }
     }
 

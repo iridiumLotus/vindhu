@@ -620,6 +620,10 @@ export async function buildApp(deps: AppDeps) {
   }
   const idChecks = createIdChecks({
     db, config, mailer, matrix, inTurn, checker: deps.idChecker, recognised: meetAgain,
+    inbox: async (uid) => {
+      const [u] = await db.query<{ email: string | null }>("SELECT email FROM users WHERE id = $1", [uid]);
+      return u?.email ? createHmac("sha256", config.otpPepper).update(`id-checks:${codeKey(u.email)}`).digest("hex") : null;
+    },
     warn: (e, message) => app.log.warn(e === undefined ? {} : { err: e }, message),
     alarm: (message) => app.log.error(message),
   });
@@ -907,25 +911,35 @@ export async function buildApp(deps: AppDeps) {
         if (!isTest && email !== config.reviewEmail && !acceptsProvider(email, config.emailProviders)) {
           return reply.code(403).send({ error: "email_provider_not_accepted" });
         }
-        // Someone who deleted their account and comes back meets the blocks and reports they left behind.
-        users = await db.query<{ id: string; banned: boolean }>(
+        // Someone who deleted their account and comes back meets the blocks and reports they left behind,
+        // and has the card that came with them. If another account has that card by now, it's the same
+        // person's: then it meets them as well (see meetAgain).
+        const signUp = () => db.query<{ id: string; banned: boolean }>(
           `WITH u AS (
-             INSERT INTO users (email, email_key, left_card)
+             INSERT INTO users (email, email_key, card_hash)
              SELECT $1, $2, max(left_card) FROM (
                SELECT left_card FROM left_blocks WHERE left_hash = $3 UNION ALL SELECT left_card FROM reports WHERE left_hash = $3
-             ) AS known
+             ) AS known WHERE NOT EXISTS (SELECT 1 FROM users WHERE card_hash = left_card)
              ON CONFLICT (email) DO UPDATE SET email = EXCLUDED.email RETURNING id, banned
            ), back AS (
-             DELETE FROM left_blocks WHERE left_hash = $3 RETURNING blocker, listed, created_at
+             SELECT blocker, listed, created_at FROM left_blocks WHERE left_hash = $3
+           ), gone AS (
+             DELETE FROM left_blocks WHERE left_hash = $3 AND NOT EXISTS (SELECT 1 FROM users WHERE card_hash = left_card)
            ), blocked AS (
              INSERT INTO blocks (blocker, blocked, listed, created_at)
              SELECT back.blocker, u.id, back.listed, back.created_at FROM back CROSS JOIN u ON CONFLICT DO NOTHING
            ), reported AS (
-             UPDATE reports SET reported = u.id, left_hash = NULL, left_card = NULL, returned_at = now() FROM u WHERE left_hash = $3
+             UPDATE reports SET reported = u.id, left_hash = NULL, left_card = NULL, returned_at = now() FROM u
+             WHERE left_hash = $3 AND NOT EXISTS (SELECT 1 FROM users WHERE card_hash = left_card)
            )
            SELECT id, banned FROM u`,
           [email, inbox, leftHash(email)],
         );
+        // The card can go to another account at this very moment. The error isn't logged: it has the hash.
+        users = await signUp().catch((e: { code?: string }) => {
+          if (e.code !== "23505") throw e;
+          return signUp();
+        });
       }
       const user = users[0];
       if (user.banned) return reply.code(403).send({ error: "banned" });
@@ -970,11 +984,13 @@ export async function buildApp(deps: AppDeps) {
     z.object({ platform: z.literal("ios"), address: z.string().regex(/^[0-9a-fA-F]{64,200}$/).toLowerCase() }),
     z.object({ platform: z.literal("android"), address: z.string().regex(/^[\w-]{16,200}$/) }),
   ]);
+  const MAX_PHONES = 5;
   app.put(
     "/v1/me/notifications",
     { preHandler: authenticate, config: { rateLimit: { max: 60, timeWindow: "1 hour", keyGenerator: perAccount } } },
-    async (req) => {
+    (req, reply) => inTurn(req.uid, async () => {
       const { platform, address } = phoneAddress.parse(req.body);
+      if (!(await tokenWorks(req.user))) return reply.code(401).send({ error: "unauthorized" });
       const signedInAt = req.user.iat ?? 0;
       await db.query("DELETE FROM push_devices WHERE user_id = $1 AND signed_in_at = to_timestamp($2::float8)", [req.uid, signedInAt]);
       await db.query(
@@ -983,8 +999,14 @@ export async function buildApp(deps: AppDeps) {
            SET user_id = EXCLUDED.user_id, signed_in_at = EXCLUDED.signed_in_at, told_at = now()`,
         [req.uid, platform, address, signedInAt],
       );
+      // Every one of them costs a request each time something happens, so not without an end.
+      await db.query(
+        `DELETE FROM push_devices WHERE user_id = $1 AND (platform, address) NOT IN (
+           SELECT platform, address FROM push_devices WHERE user_id = $1 ORDER BY told_at DESC, signed_in_at DESC LIMIT $2)`,
+        [req.uid, MAX_PHONES],
+      );
       return { on: true };
-    },
+    }),
   );
 
   /**
@@ -1089,9 +1111,9 @@ export async function buildApp(deps: AppDeps) {
       z.object({ agreed: z.literal(true) }).parse(req.body);
       if (!idChecks.offer) return reply.code(404).send({ error: "not_offered" });
       if (!(await myProfile(req.uid))) return reply.code(409).send({ error: "profile_required" });
-      const started = await idChecks.start(req.uid);
+      const started = await idChecks.start(req.uid, { at: req.user.iat ?? 0, works: () => tokenWorks(req.user) });
       if (!("error" in started)) return started;
-      return reply.code({ already_checked: 409, too_many_tries: 429, none_left: 503, try_later: 503 }[started.error]).send(started);
+      return reply.code({ unauthorized: 401, already_checked: 409, too_many_tries: 429, none_left: 503, try_later: 503 }[started.error]).send(started);
     },
   );
 
@@ -1135,7 +1157,7 @@ export async function buildApp(deps: AppDeps) {
     // Their chats go too, as they do after an unmatch: queued in the same step, so none is forgotten.
     // Along with the hash of their ID card, if one was checked.
     const [me] = await db.query<{ email: string | null; card: string | null }>(
-      "SELECT u.email, COALESCE(p.id_hash, u.left_card) AS card FROM users u LEFT JOIN profiles p ON p.user_id = u.id WHERE u.id = $1", [req.uid]);
+      "SELECT email, card_hash AS card FROM users WHERE id = $1", [req.uid]);
     await db.query(
       `WITH kept AS (
          INSERT INTO left_blocks (blocker, left_hash, left_card, listed, created_at)
@@ -1626,14 +1648,16 @@ export async function buildApp(deps: AppDeps) {
    */
   async function meetAgain() {
     await db.query(
-      `UPDATE reports r SET reported = p.user_id, left_hash = NULL, left_card = NULL, returned_at = now()
-       FROM profiles p WHERE r.reported IS NULL AND r.left_card = p.id_hash`,
+      `UPDATE reports r SET reported = u.id, left_hash = NULL, left_card = NULL, returned_at = now()
+       FROM users u WHERE r.reported IS NULL AND r.left_card = u.card_hash`,
     );
     const back = await db.query<{ blocker: string; blocked: string; card: string }>(
-      "SELECT l.blocker, p.user_id AS blocked, l.left_card AS card FROM left_blocks l JOIN profiles p ON p.id_hash = l.left_card LIMIT 200",
+      "SELECT l.blocker, u.id AS blocked, l.left_card AS card FROM left_blocks l JOIN users u ON u.card_hash = l.left_card",
     );
     for (const { blocker, blocked, card } of back) {
       const ended = await pairTurn(blocker, blocked, async () => {
+        const [still] = await db.query("SELECT 1 FROM left_blocks WHERE blocker = $1 AND left_card = $2", [blocker, card]);
+        if (!still) return null;
         const matches = blocker === blocked ? [] : await part(blocker, blocked);
         await db.query(
           `WITH back AS (DELETE FROM left_blocks WHERE blocker = $1 AND left_card = $3 RETURNING listed, created_at)
@@ -1642,8 +1666,9 @@ export async function buildApp(deps: AppDeps) {
           [blocker, blocked, card],
         );
         return matches;
-      });
-      if (blocker !== blocked) await endSharedRooms(blocker, blocked, ended[0]?.room_id ?? null);
+        // One of them may be deleting their account right now. The others still get theirs.
+      }).catch((e: unknown) => void app.log.warn({ err: e }, "bringing back a block failed; will retry"));
+      if (ended && blocker !== blocked) await endSharedRooms(blocker, blocked, ended[0]?.room_id ?? null);
     }
   }
 
@@ -1694,7 +1719,7 @@ export async function buildApp(deps: AppDeps) {
   /** Takes back my own block. The match and its chat don't come back. */
   app.delete("/v1/blocks/:id", { preHandler: authenticate }, async (req) => {
     const target = uuid.parse((req.params as { id: string }).id);
-    await db.query("DELETE FROM blocks WHERE blocker = $1 AND blocked = $2", [req.uid, target]);
+    await pairTurn(req.uid, target, () => db.query("DELETE FROM blocks WHERE blocker = $1 AND blocked = $2", [req.uid, target]));
     return { blocked: false };
   });
 

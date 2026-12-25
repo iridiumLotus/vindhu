@@ -274,7 +274,7 @@ struct SecurityView: View {
                     "That a chat exists and when messages are sent, but not what they say.",
                     "Messages you choose to include when you report someone.",
                     "If you turn on notifications: where Apple can reach the app on your phone. Apple passes on that there's something new, and isn't told who or what.",
-                ] + (idChecks ? ["If you get the \"Verified\" badge: that you were checked and when, and a scrambled code made from your ID number. Never your ID or your selfie."] : []))
+                ] + (idChecks ? ["If you get the \"Verified\" badge: that you were checked and when, and a scrambled code made from your ID number. It compares your card with your profile and forgets it, and never gets your selfie."] : []))
                 BackupSection()
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Check it yourself").font(.headline)

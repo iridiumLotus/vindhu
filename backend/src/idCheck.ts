@@ -104,9 +104,10 @@ export class DiditChecker implements IdChecker {
       session_expiration_time: DIDIT_SECONDS,
     });
     if (code !== 201 && code !== 200) throw new Error(`Didit didn't start a check: ${code}`);
-    const { session_id: sessionId, url } = json;
+    const sessionId = json.session_id;
     // The apps open this address, so it has to be one of Didit's.
-    if (typeof sessionId !== "string" || !/^[0-9a-f-]{36}$/.test(sessionId) || typeof url !== "string" || !isDidits(url)) {
+    const url = diditsOwn(json.url);
+    if (typeof sessionId !== "string" || !/^[0-9a-f-]{36}$/.test(sessionId) || !url) {
       throw new Error("Didit's answer to a new check isn't what it should be");
     }
     return { sessionId, url };
@@ -149,9 +150,9 @@ export class DiditChecker implements IdChecker {
       if (c.document_type !== DIDIT_CARD) return "document_type";
       if (c.issuing_state !== this.settings.country) return "issuing_state";
       if (number.length < 4) return "document_number";
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(birthDate) || Number.isNaN(Date.parse(birthDate))) return "date_of_birth";
+      if (!isDate(birthDate)) return "date_of_birth";
       if (!gender) return "gender";
-      if (nameWords(name).length === 0) return "name";
+      if (cardWords(name).length === 0) return "name";
       return { number, name, birthDate, gender };
     });
     const [first] = cards;
@@ -169,10 +170,17 @@ export class DiditChecker implements IdChecker {
   }
 }
 
-function isDidits(link: string): boolean {
-  if (!URL.canParse(link)) return false;
-  const { protocol, hostname, username, port } = new URL(link);
-  return protocol === "https:" && (hostname === "didit.me" || hostname.endsWith(".didit.me")) && !username && !port;
+/** The link as we read it, so that nothing else can read another address into it. Null if it isn't one of Didit's. */
+function diditsOwn(link: unknown): string | null {
+  if (typeof link !== "string" || !URL.canParse(link)) return null;
+  const { protocol, hostname, username, password, port, href } = new URL(link);
+  const theirs = hostname === "didit.me" || hostname.endsWith(".didit.me");
+  return protocol === "https:" && theirs && !username && !password && !port ? href : null;
+}
+
+/** A day that exists: the 30th of February doesn't. */
+function isDate(text: string): boolean {
+  return /^\d{4}-\d{2}-\d{2}$/.test(text) && !Number.isNaN(Date.parse(text)) && new Date(text).toISOString().startsWith(text);
 }
 
 export interface IdCheckConfig {
@@ -207,23 +215,64 @@ export function openIdChecker(config: IdCheckConfig | null, relay: Relay | "unus
 
 // ---- Names ----------------------------------------------------------------------
 
-/** In plain capitals. Null for letters that aren't English ones, not even without their accents. */
-function plainWords(name: string): string[] | null {
-  const plain = name.normalize("NFKD").replace(/[\p{M}'’‘`´ʼ]/gu, "").toUpperCase();
-  return /(?![A-Z])\p{L}/u.test(plain) ? null : plain.split(/[^A-Z]+/).filter(Boolean);
-}
-const nameWords = (name: string) => plainWords(name) ?? [];
+/** English letters, with or without accents, and what goes between names: nothing invisible, and nothing that only looks like a letter. */
+const NAME = /^[A-Za-z\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u024F\u1E00-\u1EFF .'’-]+$/;
+const PLAIN: Record<string, string> = { Ø: "O", Æ: "AE", Œ: "OE", Đ: "D", Ð: "D", Ł: "L", Þ: "TH" };
+
+/** The words of a name in plain capitals. Other scripts count as gaps: a card can have the name in two. */
+const wordsOf = (name: string) => name.replace(/['’‘`´ʼ]/g, "").toUpperCase().normalize("NFKD")
+  .replace(/\p{M}/gu, "").replace(/[ØÆŒĐÐŁÞ]/g, (c) => PLAIN[c]!)
+  .split(/[^\p{Script=Latin}]+/u).filter(Boolean);
+const isPlain = (word: string) => /^[A-Z]+$/.test(word);
+const cardWords = (name: string) => wordsOf(name).filter(isPlain);
+
+/** Parts this short could cut a name up into something else. */
+const SPLIT_FROM = 4;
 
 /**
- * Whether each part of the name on a profile is on the card. A part of the card's name is enough, an
- * initial is fine next to it, and so is writing ABDUL RAHMAN as one word or the other way round.
+ * Whether each part of the name on a profile is on the card, each part of the card counting once. A
+ * part of the card's name is enough, an initial is fine next to it, and so is writing ABDUL RAHMAN as
+ * one word or the other way round.
  */
 export function nameFits(profile: string, card: string): boolean {
-  const words = nameWords(profile);
-  const onCard = nameWords(card);
-  const runs = new Set(onCard.flatMap((_, from) => onCard.slice(from).map((_, n) => onCard.slice(from, from + n + 1).join(""))));
-  if (!words.some((w) => w.length > 1)) return false;
-  return runs.has(words.join("")) || words.every((w) => (w.length === 1 ? onCard.some((c) => c.startsWith(w)) : runs.has(w)));
+  if (!NAME.test(profile.normalize("NFC"))) return false;
+  const words = wordsOf(profile);
+  if (!words.every(isPlain) || !words.some((w) => w.length > 1)) return false;
+  const left: (string | null)[] = cardWords(card);
+  /** Takes words next to each other on the card that read `text` together. */
+  const take = (text: string) => {
+    for (let from = 0; from < left.length; from++) {
+      let read = "";
+      for (let to = from; to < left.length && left[to] !== null && read.length < text.length; to++) {
+        read += left[to];
+        if (read !== text) continue;
+        left.fill(null, from, to + 1);
+        return true;
+      }
+    }
+    return false;
+  };
+  const full = words.filter((w) => w.length > 1);
+  for (let i = 0; i < full.length; i++) {
+    if (take(full[i]!)) continue;
+    let joined = full[i]!;
+    let next = i + 1;
+    for (; next < full.length; next++) {
+      if (Math.min(full[next - 1]!.length, full[next]!.length) < SPLIT_FROM) return false;
+      joined += full[next];
+      const at = left.indexOf(joined);
+      if (at < 0) continue;
+      left[at] = null;
+      break;
+    }
+    if (next >= full.length) return false;
+    i = next;
+  }
+  return words.filter((w) => w.length === 1).every((w) => {
+    const at = left.findIndex((c) => c?.startsWith(w));
+    if (at >= 0) left[at] = null;
+    return at >= 0;
+  });
 }
 
 // ---- Someone's check ------------------------------------------------------------
@@ -233,11 +282,9 @@ const STARTS = 5;
 const NOES = 3;
 /** After this many failures in a row to have one deleted, no new ones are started until it works. */
 const STUCK_AFTER = 3;
-/** Starts the automatic report about someone under 18, which has no person as its sender. */
-export const FROM_ID_CHECK = "Sent by the ID check, not by a person:";
 /** When a check has surely run out at the company too, so nothing can be added to it any more. */
 const OVER_AFTER = "2 hours";
-/** Rows only count towards the limits after that, and say nothing about who once they left. */
+/** Rows only count towards the limits after that. */
 const KEEP_DAYS = 40;
 
 export type IdCheckState =
@@ -246,11 +293,14 @@ export type IdCheckState =
 
 interface Row { token: string; session_id: string | null; url: string | null; result: string | null; over: boolean }
 
+/** Who starts a check: once the account has moved to another phone, one from before it ends. */
+export interface SignIn { at: number; works: () => Promise<boolean> }
+
 export interface IdChecks {
   offer: { by: string; about: string } | null;
   status(uid: string): Promise<IdCheckState>;
   /** Starts one, or goes on with the one that's open. */
-  start(uid: string): Promise<IdCheckState | { error: "already_checked" | "too_many_tries" | "none_left" | "try_later" }>;
+  start(uid: string, by: SignIn): Promise<IdCheckState | { error: "already_checked" | "too_many_tries" | "none_left" | "try_later" | "unauthorized" }>;
   /** Every minute: results of people who didn't come back to the app, and what still has to be deleted. */
   sweep(): Promise<void>;
 }
@@ -259,6 +309,8 @@ export function createIdChecks(deps: {
   db: Db; config: Config; mailer: Mailer; matrix: MatrixAdmin; checker?: IdChecker;
   inTurn: <T>(uid: string, work: () => Promise<T>) => Promise<T>;
   warn: (e: unknown, message: string) => void;
+  /** A keyed hash of their address, the same when they delete the account and come back. */
+  inbox: (uid: string) => Promise<string | null>;
   /** Someone's card is known now: blocks and reports from an account they deleted come back. */
   recognised: () => Promise<void>;
   /** Something a person has to look at. */
@@ -270,7 +322,8 @@ export function createIdChecks(deps: {
   const cardHash = (number: string) => createHmac("sha256", config.otpPepper).update(`id-card:${config.idCheck?.country ?? ""}:${number}`).digest("hex");
 
   const latest = async (uid: string) => (await db.query<Row>(
-    "SELECT token, session_id, url, result, expires_at <= now() AS over FROM id_checks WHERE user_id = $1 ORDER BY started_at DESC LIMIT 1", [uid]))[0];
+    `SELECT c.token, c.session_id, c.url, c.result, c.expires_at <= now() OR COALESCE(c.signed_in_at < u.tokens_valid_after, false) AS over
+     FROM id_checks c JOIN users u ON u.id = c.user_id WHERE c.user_id = $1 ORDER BY c.started_at DESC LIMIT 1`, [uid]))[0];
 
   /** Ends a check and queues its deletion in one step, so there's no result without one. */
   const end = (token: string, result: string) => db.query(
@@ -295,22 +348,28 @@ export function createIdChecks(deps: {
     const [me] = await db.query<{ name: string }>("SELECT display_name AS name FROM profiles WHERE user_id = $1", [uid]);
     const name = me && nameFits(me.name, card.name) ? me.name : null;
     const hash = cardHash(card.number);
-    // Their own account from before, recognised by its address, counts as this card's too.
-    const [taken] = await db.query("SELECT 1 FROM users WHERE left_card = $2 AND id <> $1", [uid, hash]);
-    if (taken && name) return void (await end(token, "failed"));
+    // One card for each account, and one account for each card. An account that is back under its old
+    // address has its card from the start: another card would leave the first one free to begin again.
     try {
       await db.query(
-        `WITH same AS (
-           UPDATE profiles SET id_checked_at = now(), id_hash = $5 WHERE user_id = $1 AND birth_date = $3 AND gender = $4 AND display_name = $6 RETURNING 1
+        `WITH fits AS (
+           SELECT 1 FROM profiles WHERE user_id = $1 AND birth_date = $3 AND gender = $4 AND display_name = $6
+         ), same AS (
+           UPDATE profiles SET id_checked_at = now() WHERE user_id = $1 AND birth_date = $3 AND gender = $4 AND display_name = $6
+             AND EXISTS (SELECT 1 FROM users WHERE id = $1 AND (card_hash IS NULL OR card_hash = $5))
+             AND EXISTS (SELECT 1 FROM id_checks WHERE token = $2 AND result IS NULL)
+           RETURNING 1
+         ), held AS (
+           UPDATE users SET card_hash = $5 WHERE id = $1 AND EXISTS (SELECT 1 FROM same)
          )
-         UPDATE id_checks SET result = CASE WHEN EXISTS (SELECT 1 FROM same) THEN 'checked' ELSE 'mismatch' END,
+         UPDATE id_checks SET result = CASE WHEN EXISTS (SELECT 1 FROM same) THEN 'checked' WHEN EXISTS (SELECT 1 FROM fits) THEN 'failed' ELSE 'mismatch' END,
            session_id = NULL, url = NULL, delete_at = now()
          WHERE token = $2 AND result IS NULL`,
         [uid, token, card.birthDate, card.gender, hash, name],
       );
     } catch (e) {
-      // This card already has an account. Not said to whoever holds it now: it would tell them there is one.
-      // The error itself isn't logged, since it holds the hash.
+      // Another account has this card. That's only noticed when everything on it fits the profile, and
+      // not said. The error itself isn't logged, since it holds the hash.
       if ((e as { code?: string }).code !== "23505") throw e;
       await end(token, "failed");
       return;
@@ -324,11 +383,18 @@ export function createIdChecks(deps: {
     await db.query(
       `WITH ended AS (
          UPDATE id_checks SET result = 'failed', session_id = NULL, url = NULL, delete_at = now() WHERE token = $2 AND result IS NULL RETURNING 1
+       ), banned AS (
+         UPDATE users SET banned = true, banned_at = now() WHERE id = $1 AND EXISTS (SELECT 1 FROM ended)
        )
-       INSERT INTO reports (reported, reason, details) SELECT $1, 'underage', $3 FROM ended`,
-      [uid, token, `${FROM_ID_CHECK} the ID card says they are under 18. The account was banned. Unban it if this is wrong.`],
+       INSERT INTO reports (reported, reason, details, from_id_check) SELECT $1, 'underage', $3, true FROM ended`,
+      [uid, token, "The ID card says they are under 18. The account was banned. Unban it if this is wrong."],
     );
-    await changeBan({ ...deps, log: (e) => warn(e, "matrix lock change failed") }, uid, true);
+    // The rest of a ban: their chat account and phones.
+    const problem = await changeBan({ ...deps, log: (e) => warn(e, "matrix lock change failed") }, uid, true);
+    if (problem) {
+      await db.query("UPDATE reports SET details = details || $2 WHERE reported = $1 AND from_id_check AND status = 'open'",
+        [uid, " Their chat account couldn't be locked, though: unban them and ban them again."]);
+    }
     const log = (e: unknown) => warn(e, "report notice failed");
     void notifyModerators({ ...deps, log }).catch(log);
   }
@@ -376,30 +442,39 @@ export function createIdChecks(deps: {
       return state(uid);
     }),
 
-    start: (uid) => inTurn(uid, async () => {
+    start: (uid, by) => inTurn(uid, async () => {
       if (!checker) return { error: "try_later" as const };
+      if (!(await by.works())) return { error: "unauthorized" as const };
       await lookAgain(uid);
       const now = await state(uid);
       if (now.state === "open") return now;
       if (now.state === "checked") return { error: "already_checked" as const };
-      const [used] = await db.query<{ noes: number; mine: number; month: number; stuck: boolean }>(
-        `SELECT count(*) FILTER (WHERE user_id = $1 AND result IN ('failed', 'mismatch') AND started_at > now() - interval '30 days')::int AS noes,
-           count(*) FILTER (WHERE user_id = $1 AND result <> 'not_started' AND started_at > now() - interval '30 days')::int AS mine,
-           count(*) FILTER (WHERE result IS DISTINCT FROM 'not_started' AND started_at >= date_trunc('month', now()))::int AS month,
-           COALESCE(bool_or(delete_at IS NOT NULL AND delete_tries >= $2), false) AS stuck
-         FROM id_checks`,
-        [uid, STUCK_AFTER],
-      );
-      if (used!.stuck) return { error: "try_later" as const };
-      if (used!.noes >= NOES || used!.mine >= STARTS) return { error: "too_many_tries" as const };
-      if (used!.month >= monthly) return { error: "none_left" as const };
-      // A new one every time, so having one deleted never takes a later one with it. Written down
-      // first: if the answer gets lost, whatever was started is still deleted.
       const token = randomBytes(16).toString("hex");
-      await db.query(
-        `INSERT INTO id_checks (token, user_id, expires_at, delete_at) VALUES ($1, $2, now() + interval '${OVER_AFTER}', now() + interval '${OVER_AFTER}')`,
-        [token, uid],
-      );
+      const inbox = await deps.inbox(uid);
+      // Counted and written down one at a time, or many at once would all still fit under the limit.
+      const no = await inTurn("id checks", async () => {
+        const [used] = await db.query<{ noes: number; mine: number; month: number; stuck: boolean }>(
+          `WITH c AS (SELECT *, (user_id = $1 OR inbox = $3) AND started_at > now() - interval '30 days' AS mine FROM id_checks)
+           SELECT count(*) FILTER (WHERE mine AND result IN ('failed', 'mismatch'))::int AS noes,
+             count(*) FILTER (WHERE mine AND result IS DISTINCT FROM 'not_started')::int AS mine,
+             count(*) FILTER (WHERE result IS DISTINCT FROM 'not_started' AND started_at >= date_trunc('month', now()))::int AS month,
+             COALESCE(bool_or(delete_at IS NOT NULL AND delete_tries >= $2), false) AS stuck
+           FROM c`,
+          [uid, STUCK_AFTER, inbox],
+        );
+        if (used!.stuck) return "try_later" as const;
+        if (used!.noes >= NOES || used!.mine >= STARTS) return "too_many_tries" as const;
+        if (used!.month >= monthly) return "none_left" as const;
+        // A new one every time, so having one deleted never takes a later one with it. Written down
+        // first: if the answer gets lost, whatever was started is still deleted.
+        await db.query(
+          `INSERT INTO id_checks (token, user_id, inbox, signed_in_at, expires_at, delete_at)
+           VALUES ($1, $2, $3, to_timestamp($4::float8), now() + interval '${OVER_AFTER}', now() + interval '${OVER_AFTER}')`,
+          [token, uid, inbox, by.at],
+        );
+        return null;
+      });
+      if (no) return { error: no };
       try {
         const { sessionId, url } = await checker.start(token, returnTo);
         await db.query("UPDATE id_checks SET session_id = $2, url = $3 WHERE token = $1", [token, sessionId, url]);

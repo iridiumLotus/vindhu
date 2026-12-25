@@ -63,7 +63,7 @@ describe("the badge", () => {
     const email = `p${++people}@test.vindhu`;
     const { body: { devCode: code } } = await call("POST", "/v1/auth/email/request", undefined, { email });
     const { body } = await call("POST", "/v1/auth/email/verify", undefined, { email, code });
-    const me = { token: body.token as string, id: body.userId as string, email, profile: { displayName: `Test ${people}`, gender, birthDate, maritalStatus: "never_married" } };
+    const me = { token: body.token as string, id: body.userId as string, email, profile: { displayName: "Test", gender, birthDate, maritalStatus: "never_married" } };
     expect((await call("PUT", "/v1/me/profile", me.token, me.profile)).status).toBe(200);
     return me;
   }
@@ -111,7 +111,7 @@ describe("the badge", () => {
     await vi.waitFor(() => expect(company.forgotten).toEqual(company.started));
     const profile = (await call("GET", "/v1/me", p.token)).body.profile;
     expect(profile).toMatchObject({ idChecked: true, birthDate: born });
-    const kept = JSON.stringify([await db.query("SELECT * FROM id_checks"), await db.query("SELECT id_hash, id_checked_at FROM profiles")]);
+    const kept = JSON.stringify([await db.query("SELECT * FROM id_checks"), await db.query("SELECT card_hash FROM users")]);
     expect(kept).not.toContain("A123456");
     expect(kept).not.toContain("check.test");
     expect((await start(p)).body).toEqual({ error: "already_checked" });
@@ -199,7 +199,7 @@ describe("the badge", () => {
     await start(q);
     says(card("A777", "female"));
     expect(await state(q)).toEqual({ state: "failed" });
-    expect(logs.join()).not.toMatch(/id_hash|A777/);
+    expect(logs.join()).not.toMatch(/card_hash|A777/);
     // Gone with the account it belonged to.
     expect((await call("DELETE", "/v1/me", p.token)).status).toBe(200);
     await start(q);
@@ -216,7 +216,7 @@ describe("the badge", () => {
     expect((await call("GET", "/v1/me", p.token)).status).toBe(401);
     expect(locked).toHaveLength(1);
     const [report] = await db.query<{ reported: string; reporter: null; reason: string; details: string; status: string }>("SELECT * FROM reports");
-    expect(report).toMatchObject({ reported: p.id, reporter: null, reason: "underage", status: "open" });
+    expect(report).toMatchObject({ reported: p.id, reporter: null, reason: "underage", status: "open", from_id_check: true });
     expect(report!.details).not.toContain(young);
     expect(await db.query("SELECT 1 FROM users WHERE id = $1", [p.id])).toHaveLength(1);
   });
@@ -341,6 +341,116 @@ describe("the badge", () => {
     expect(await sees(three)).toBe(true);
   });
 
+  const back = async (p: Person) => {
+    const { body: { devCode: code } } = await call("POST", "/v1/auth/email/request", undefined, { email: p.email });
+    const { body } = await call("POST", "/v1/auth/email/verify", undefined, { email: p.email, code });
+    expect((await call("PUT", "/v1/me/profile", body.token, p.profile)).status).toBe(200);
+    return { ...p, token: body.token as string, id: body.userId as string };
+  };
+  const leave = async (p: Person) => expect((await call("DELETE", "/v1/me", p.token)).status).toBe(200);
+  const blockedBy = async (p: Person) => (await db.query<{ blocked: string }>("SELECT blocked FROM blocks WHERE blocker = $1", [p.id])).map((b) => b.blocked);
+
+  it("holds an account that came back to the card it had", async () => {
+    const her = await person("female");
+    const one = await checked(await person("male"), "C1");
+    await call("POST", `/v1/blocks/${one.id}`, her.token);
+    await leave(one);
+    const two = await back(one);
+    // Someone else's card would leave the first one free, with nothing against it.
+    await start(two);
+    says(card("C2", "male"));
+    expect(await state(two)).toEqual({ state: "failed" });
+    await leave(two);
+    const three = await checked(await person("male"), "C1");
+    expect(await blockedBy(her)).toEqual([three.id]);
+    // The old address comes back while the card is with the new one: blocked as well, without the card.
+    const four = await back(one);
+    expect(await db.query("SELECT card_hash FROM users WHERE id = $1", [four.id])).toEqual([{ card_hash: null }]);
+  });
+
+  it("blocks both when the old address and the card come back at once", async () => {
+    const her = await person("female");
+    const one = await checked(await person("male"), "D1");
+    await call("POST", `/v1/blocks/${one.id}`, her.token);
+    await call("POST", "/v1/reports", her.token, { userId: one.id, reason: "scam" });
+    await leave(one);
+    const other = await person("male");
+    // As if the card had been taken just before the blocks were looked for.
+    await db.query("UPDATE users SET card_hash = (SELECT left_card FROM left_blocks) WHERE id = $1", [other.id]);
+    const two = await back(one);
+    expect(await blockedBy(her)).toEqual([two.id]);
+    await sweep();
+    expect((await blockedBy(her)).sort()).toEqual([two.id, other.id].sort());
+    expect(await db.query("SELECT reported FROM reports")).toEqual([{ reported: other.id }]);
+  });
+
+  it("doesn't tell a wrong guess that the card has an account", async () => {
+    await checked(await person("female"), "E1");
+    const p = await person("female");
+    await start(p);
+    says(card("E1", "female", "1991-01-01"));
+    expect(await state(p)).toEqual({ state: "mismatch" });
+  });
+
+  it("goes on with the other blocks when one fails", async () => {
+    const [her, other] = [await person("female"), await person("female")];
+    const one = await checked(await person("male"), "F1");
+    for (const p of [her, other]) await call("POST", `/v1/blocks/${one.id}`, p.token);
+    await leave(one);
+    const real = db.query;
+    db.query = (async (sql: string, params: unknown[] = []) => {
+      if (sql.includes("INSERT INTO blocks") && params[0] === her.id) throw new Error("gone");
+      return real(sql, params);
+    }) as never;
+    const two = await checked(await person("male"), "F1");
+    expect([await blockedBy(her), await blockedBy(other)]).toEqual([[], [two.id]]);
+    db.query = real;
+    await sweep();
+    expect(await blockedBy(her)).toEqual([two.id]);
+  });
+
+  it("gives no new tries for deleting the account, and forgets that after 40 days", async () => {
+    let p = await person("male");
+    for (let i = 0; i < 5; i++) {
+      await start(p);
+      says({ state: "over" });
+      await state(p);
+      if (i === 2) { await leave(p); p = await back(p); }
+    }
+    expect((await start(p)).body).toEqual({ error: "too_many_tries" });
+    expect(JSON.stringify(await db.query("SELECT * FROM id_checks"))).not.toContain(p.email);
+    await db.query("UPDATE id_checks SET started_at = now() - interval '41 days', delete_at = NULL");
+    await sweep();
+    expect(await db.query("SELECT 1 FROM id_checks")).toEqual([]);
+  });
+
+  it("keeps to the month's limit when many start at once", async () => {
+    const many = [];
+    for (let i = 0; i < 9; i++) many.push(await person("male"));
+    const got = (await Promise.all(many.map(start))).map((r) => r.status).sort();
+    expect(got).toEqual([200, 200, 200, 200, 200, 200, 503, 503, 503]);
+  });
+
+  it("ends an open check when the account moves to another phone", async () => {
+    const p = await person("male");
+    await start(p);
+    says(card("G1", "male"));
+    await db.query("UPDATE users SET tokens_valid_after = now() + interval '1 second' WHERE id = $1", [p.id]);
+    await db.query("UPDATE id_checks SET started_at = now() - interval '3 minutes'");
+    await sweep();
+    expect(await db.query("SELECT result FROM id_checks")).toEqual([{ result: "dropped" }]);
+    expect(await db.query("SELECT 1 FROM profiles WHERE id_checked_at IS NOT NULL")).toEqual([]);
+  });
+
+  it("keeps at most five phones for each account", async () => {
+    const p = await person("male");
+    const jwt = (app as unknown as { jwt: { sign(x: object): string } }).jwt;
+    const now = Math.floor(Date.now() / 1000);
+    await Promise.all(Array.from({ length: 9 }, (_, i) =>
+      call("PUT", "/v1/me/notifications", jwt.sign({ sub: p.id, iat: now - i }), { platform: "android", address: `address-of-phone-${i}` })));
+    expect(await db.query("SELECT 1 FROM push_devices")).toHaveLength(5);
+  });
+
   it("is on the public pages only where it's offered", async () => {
     const without = await buildApp({ db, config, matrix });
     for (const url of ["/privacy", "/terms", "/delete-account"]) {
@@ -400,11 +510,20 @@ describe("the badge", () => {
 
 describe("a name on a profile and on a card", () => {
   it("fits when each part of it is on the card", () => {
-    const fits = ["Test", "test person", "Person", "Test M. Person", "Mid-Name Person", "Midname", "Tést", "Test P", "Te'st", "Test 🌸"];
-    const doesnt = ["Tess", "Test Other", "T", "T P", "Tes", "Person (single)", "🌸", "Test Øm", ""];
+    const fits = ["Test", "test person", "Person", "Test M. Person", "Mid-Name Person", "Midname", "Tést", "Test P", "Te'st", "Person Test"];
+    const doesnt = ["Tess", "Test Other", "T", "T P", "Tes", "Person (single)", "🌸", "Test 🌸", "Test Øm", "", "Test 7771234", "Test Test", "Test T", "Test M M", "Test\nPerson",
+      // Letters nobody sees apart, or that only look like some.
+      "T\u200be\u200bs\u200bt Name", "P\u2060E\u2060T Name", "\u202etseT", "🅹🅾 Test", "🄿 Test", "Ｔｅｓｔ", "ᵀest", "Теst"];
     for (const name of fits) expect([name, nameFits(name, "TEST MID NAME PERSON")]).toEqual([name, true]);
     for (const name of doesnt) expect([name, nameFits(name, "TEST MID NAME PERSON")]).toEqual([name, false]);
-    expect(nameFits("Mid Name", "TEST MIDNAME")).toBe(true);
+    for (const [name, card, fit] of [
+      ["Abdul Rahman Hassan", "ABDULRAHMAN MOHAMED HASSAN", true], ["Abdulrahman", "ABDUL RAHMAN MOHAMED", true], ["Hassan Abdul Rahman", "ABDULRAHMAN MOHAMED HASSAN", true],
+      // An initial counts once, and a name can't be cut up into something else.
+      ["A\u200bm\u200bi\u200bn Ali", "MOHAMED ALI NASIR IBRAHIM", false], ["A.M.I.N Ali", "MOHAMED ALI NASIR IBRAHIM", false], ["M. N. Ali", "MOHAMED ALI NASIR IBRAHIM", true],
+      ["Fat Him Ath", "FATHIMATH ALI", false], ["Mid Name", "TEST MIDNAME", false],
+      // The name in two scripts, and letters without a plain form of their own.
+      ["Mohamed Ali", "MOHAMED ALI މުހައްމަދު ޢަލީ", true], ["Soren", "SØREN", true], ["Søren", "SOREN", true],
+    ] as const) expect([name, card, nameFits(name, card)]).toEqual([name, card, fit]);
     expect(nameFits("Test", "")).toBe(false);
   });
 });
@@ -447,7 +566,7 @@ describe("Didit, through the relay", () => {
     expect(JSON.parse(new TextDecoder().decode(out[0]!.init.body as ArrayBuffer))).toEqual({
       workflow_id: "w-1", vendor_data: token, callback: "https://api.vindhu.test/id-check-done", session_expiration_time: 3600,
     });
-    for (const url of ["http://verify.didit.me/x", "https://didit.me.evil.test/x", "https://evildidit.me/x", "https://a@verify.didit.me/x", "javascript:alert(1)", 5]) {
+    for (const url of ["http://verify.didit.me/x", "https://didit.me.evil.test/x", "https://evildidit.me/x", "https://a@verify.didit.me/x", "https://:b@verify.didit.me/x", "https://evil.test\\@verify.didit.me/x", "javascript:alert(1)", 5]) {
       answer = () => Response.json({ session_id: id, url }, { status: 201 });
       await expect(didit().start(token, "x")).rejects.toThrow("isn't what it should be");
     }
@@ -464,7 +583,7 @@ describe("Didit, through the relay", () => {
       ["declined", { status: "Declined" }], ["in review", { status: "In Review" }], ["id", { id_verifications: null }], ["id", { id_verifications: [] }],
       ["liveness", { liveness_checks: null }], ["face", { face_matches: [{ status: "Declined" }] }], ["id", cards({ status: "In Review" })],
       ["document_type", cards({ document_type: "Passport" })], ["issuing_state", cards({ issuing_state: "ESP" })], ["document_number", cards({ document_number: null })],
-      ["date_of_birth", cards({ date_of_birth: null })], ["date_of_birth", cards({ date_of_birth: "12/05/1990" })], ["date_of_birth", cards({ date_of_birth: "1990-13-40" })],
+      ["date_of_birth", cards({ date_of_birth: null })], ["date_of_birth", cards({ date_of_birth: "12/05/1990" })], ["date_of_birth", cards({ date_of_birth: "1990-13-40" })], ["date_of_birth", cards({ date_of_birth: "1990-02-30" })],
       ["gender", cards({ gender: "U" })], ["name", cards({ full_name: null })], ["cards differ", { id_verifications: [card, { ...card, document_number: "B999999" }] }],
     ] as const) expect([no, await look(decision(no))]).toEqual([no, { state: "no", why }]);
     // Without the full name the two halves do, and the same card may be read a letter apart.
