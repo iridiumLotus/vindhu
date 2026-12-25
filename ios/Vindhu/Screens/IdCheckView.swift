@@ -1,12 +1,12 @@
+import SafariServices
 import SwiftUI
 
 /// The optional "Verified" badge: what it means, what happens with someone's ID, and starting a check.
-/// The check itself is a page of the company that does it, opened in the browser. The result only ever
+/// The check itself is a page of the company that does it, opened on top of the app. The result only ever
 /// comes from Vindhu's server.
 struct IdCheckView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.openURL) private var openURL
     @Environment(\.dismiss) private var dismiss
     @Binding var me: Profile
 
@@ -16,10 +16,28 @@ struct IdCheckView: View {
     @State private var starting = false
     @State private var going: Task<Void, Never>?
     @State private var error: String?
+    /// The company's page, while it's on top of this one.
+    @State private var page: CheckPage?
 
     private var open: Bool { check?.state == "open" }
 
     var body: some View {
+        ScrollViewReader { scroll in
+            content
+                // How the check went is said at the top, and the button that started it is at the bottom.
+                .onChange(of: check?.state) {
+                    if check.flatMap(idCheckNews) != nil || check?.state == "checked" { withAnimation { scroll.scrollTo("top", anchor: .top) } }
+                }
+        }
+        .appBackground()
+        .navigationTitle("ID check")
+        .task(id: "\(scenePhase == .active)-\(open)-\(retries)-\(page == nil)") { await watch() }
+        .fullScreenCover(item: $page) { SafariPage(url: $0.url) { page = nil }.ignoresSafeArea() }
+        // Left, or signed out: the page doesn't open any more.
+        .onDisappear { if page == nil { going?.cancel() } }
+    }
+
+    private var content: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 if me.idChecked == true || check?.state == "checked" {
@@ -41,17 +59,13 @@ struct IdCheckView: View {
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 24)
+            .id("top")
         }
-        .appBackground()
-        .navigationTitle("ID check")
-        .task(id: "\(scenePhase == .active)-\(open)-\(retries)") { await watch() }
-        // Left, or signed out: the page doesn't open any more.
-        .onDisappear { going?.cancel() }
     }
 
     @ViewBuilder
     private func offered(_ offer: IdCheckOffer, _ check: IdCheck) -> some View {
-        if let news = idCheckNews(check.state) {
+        if let news = idCheckNews(check) {
             VStack(alignment: .leading, spacing: 6) {
                 Text(news.title).font(.headline)
                 Text(news.text).font(.subheadline).foregroundStyle(Palette.muted)
@@ -85,7 +99,7 @@ struct IdCheckView: View {
         }
         .buttonStyle(.primary)
         .disabled(starting)
-        Text("Opens a page of \(offer.by) in your browser. Have your card ready.")
+        Text("Opens a page of \(offer.by) here in the app. Have your card ready.")
             .font(.footnote)
             .foregroundStyle(Palette.muted)
             .padding(.horizontal, 6)
@@ -108,10 +122,15 @@ struct IdCheckView: View {
         while !Task.isCancelled {
             do {
                 let now = try await model.repository.idCheck()
+                // Asked before the check was started: too old to say anything about it.
+                if Task.isCancelled { return }
                 if now.state == "checked" { try await reload() }
-                check = now
+                // Closed halfway, or it ran out. Without a word it would look as if nothing had happened.
+                let before = check?.state
+                check = now.state == "none" && (before == "open" || before == "unfinished") ? IdCheck(state: "unfinished") : now
                 loadError = nil
-                if now.state != "open" { return }
+                // Done: the page has nothing more to say, and the result is under it.
+                if now.state != "open" { page = nil; return }
             } catch {
                 if Task.isCancelled { return }
                 // With something on screen already, it's just asked again.
@@ -121,7 +140,7 @@ struct IdCheckView: View {
                 }
             }
             asked += 1
-            try? await Task.sleep(for: .seconds(asked <= 12 ? 5 : 60))
+            try? await Task.sleep(for: .seconds(asked <= 12 ? 5 : asked <= 40 ? 10 : 60))
         }
     }
 
@@ -140,24 +159,73 @@ struct IdCheckView: View {
             try Task.checkCancellation()
             if now.state == "checked" { try await reload() }
             check = now
-            if let page = now.url.flatMap(URL.init(string:)), page.scheme == "https" { openURL(page) }
+            if let url = now.url.flatMap(URL.init(string:)), url.scheme == "https" { page = CheckPage(url: url) }
         } catch {
             if !Task.isCancelled { self.error = idCheckMessage(error) }
         }
     }
 }
 
+private struct CheckPage: Identifiable {
+    let url: URL
+    var id: URL { url }
+}
+
+/// A page on top of the app, run by Safari: it gets the camera without the app asking for it, and
+/// the app sees nothing of what's in it.
+private struct SafariPage: UIViewControllerRepresentable {
+    let url: URL
+    let onClose: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onClose: onClose) }
+
+    func makeUIViewController(context: Context) -> SFSafariViewController {
+        let page = SFSafariViewController(url: url)
+        page.dismissButtonStyle = .close
+        page.delegate = context.coordinator
+        return page
+    }
+
+    func updateUIViewController(_ page: SFSafariViewController, context: Context) {}
+
+    final class Coordinator: NSObject, SFSafariViewControllerDelegate {
+        private let onClose: () -> Void
+
+        init(onClose: @escaping () -> Void) { self.onClose = onClose }
+
+        func safariViewControllerDidFinish(_ controller: SFSafariViewController) { onClose() }
+    }
+}
+
 /// What to say about how the last check stands; nil when there's nothing to say.
-private func idCheckNews(_ state: String) -> (title: String, text: String)? {
-    switch state {
+private func idCheckNews(_ check: IdCheck) -> (title: String, text: String)? {
+    switch check.state {
     case "open":
-        ("Your check is open", "Finish it on the page in your browser, then come back here. The result can take a few minutes.")
+        ("Your check is open", "Finish it on the page that opens, then close it. The result shows here and can take a few minutes.")
     case "failed":
         ("The check didn't work", "Try again in good light, with the whole card in the picture and nothing covering your face. It has to be your own card, and one card can only be used for one account.")
     case "mismatch":
-        ("Your card and your profile don't match", "The name, birth date or sex on the card isn't the one on your profile. Correct your name or birth date under Edit profile and try again. If the sex is wrong, write to feedback@vindhu.date.")
+        ("Your card and your profile don't match", idCheckMismatch(check.wrong ?? []))
+    case "unfinished":
+        ("The check wasn't finished", "There's no result, and nothing on your profile has changed. You can start again.")
     default: nil
     }
+}
+
+/// Which details differ and what to do about each. A server that doesn't say which gets the general text.
+private func idCheckMismatch(_ wrong: [String]) -> String {
+    let named = wrong.compactMap { ["name": "name", "birth_date": "birth date", "sex": "sex"][$0] }
+    let which = switch named.count {
+    case 0: "The name, birth date or sex on your card isn't the one on your profile."
+    case 1: "The \(named[0]) on your card isn't the one on your profile."
+    default: "The \(named.dropLast().joined(separator: ", ")) and \(named[named.count - 1]) on your card aren't the ones on your profile."
+    }
+    let own = named.isEmpty ? ["name", "birth date"] : named.filter { $0 != "sex" }
+    var text = [which]
+    if !own.isEmpty { text.append("Correct your \(own.joined(separator: " and ")) under Edit profile and try again.") }
+    if own.contains("name") { text.append("Every part of your name has to be on the card.") }
+    if named.isEmpty || named.contains("sex") { text.append("If the sex on your profile is wrong, write to feedback@vindhu.date.") }
+    return text.joined(separator: " ")
 }
 
 /// The server says why a check can't start; the general texts for these codes are about sign-in codes.

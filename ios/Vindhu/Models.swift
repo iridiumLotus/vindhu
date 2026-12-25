@@ -115,6 +115,8 @@ struct IdCheckOffer: Codable {
 struct IdCheck: Codable {
     var state: String
     var url: String?
+    /// With "mismatch": which of name, birth_date and sex.
+    var wrong: [String]?
 }
 
 struct Interest: Codable, Identifiable {

@@ -77,7 +77,12 @@ data class IdCheckOffer(val by: String, val about: String)
 
 /** "none", "failed", "mismatch" (with the profile), "checked", or "open" with the [url] of its page. */
 @Serializable
-data class IdCheck(val state: String, val url: String? = null)
+data class IdCheck(
+    val state: String,
+    val url: String? = null,
+    /** With "mismatch": which of name, birth_date and sex. */
+    val wrong: List<String> = emptyList(),
+)
 
 @Serializable
 data class Interest(val profile: Profile, val status: String, val sentAt: String)

@@ -1,6 +1,10 @@
 package org.vindhu.app.ui
 
+import android.content.ActivityNotFoundException
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
 import android.widget.Toast
 import androidx.compose.ui.platform.UriHandler
 
@@ -20,6 +24,22 @@ class SafeUriHandler(private val context: Context, private val real: UriHandler)
     }
 
     private fun say(uri: String) = Toast.makeText(context, cannotOpen(uri), Toast.LENGTH_LONG).show()
+}
+
+/**
+ * Opens a page on top of the app, in the browser's own tab for apps: closing it leads back here. The
+ * browser still runs it, so the page gets the camera without the app asking for it. A browser
+ * without such tabs opens it as usual.
+ */
+internal fun Context.openOnTop(uri: String) {
+    val tab = Bundle().apply { putBinder("android.support.customtabs.extra.SESSION", null) }
+    try {
+        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(uri)).putExtras(tab))
+    } catch (_: ActivityNotFoundException) {
+        Toast.makeText(this, cannotOpen(uri), Toast.LENGTH_LONG).show()
+    } catch (_: SecurityException) {
+        Toast.makeText(this, cannotOpen(uri), Toast.LENGTH_LONG).show()
+    }
 }
 
 internal fun cannotOpen(uri: String): String =

@@ -295,10 +295,11 @@ const OVER_AFTER = "2 hours";
 const KEEP_DAYS = 40;
 
 export type IdCheckState =
-  /** "failed": no clear yes. "mismatch": the card is fine, but the profile has another name, birth date or gender. */
-  { state: "none" | "failed" | "mismatch" | "checked" } | { state: "open"; url: string };
+  /** "failed": no clear yes. "mismatch": the card is fine, but the profile has another name, birth date or sex: `wrong` says which. */
+  { state: "none" | "failed" | "checked" } | { state: "mismatch"; wrong: Detail[] } | { state: "open"; url: string };
+type Detail = "name" | "birth_date" | "sex";
 
-interface Row { token: string; session_id: string | null; url: string | null; result: string | null; over: boolean }
+interface Row { token: string; session_id: string | null; url: string | null; result: string | null; wrong: string | null; over: boolean }
 
 /** Who starts a check: once the account has moved to another phone, one from before it ends. */
 export interface SignIn { at: number; works: () => Promise<boolean> }
@@ -329,7 +330,7 @@ export function createIdChecks(deps: {
   const cardHash = (number: string) => createHmac("sha256", config.otpPepper).update(`id-card:${config.idCheck?.country ?? ""}:${number}`).digest("hex");
 
   const latest = async (uid: string) => (await db.query<Row>(
-    `SELECT c.token, c.session_id, c.url, c.result, c.expires_at <= now() OR COALESCE(c.signed_in_at < u.tokens_valid_after, false) AS over
+    `SELECT c.token, c.session_id, c.url, c.result, c.wrong, c.expires_at <= now() OR COALESCE(c.signed_in_at < u.tokens_valid_after, false) AS over
      FROM id_checks c JOIN users u ON u.id = c.user_id WHERE c.user_id = $1 ORDER BY c.started_at DESC LIMIT 1`, [uid]))[0];
 
   /** Ends a check and queues its deletion in one step, so there's no result without one. */
@@ -352,9 +353,15 @@ export function createIdChecks(deps: {
 
   /** Compared here rather than by the company, which this way isn't told anything about the profile. */
   async function match(uid: string, token: string, card: IdCard) {
-    const [me] = await db.query<{ name: string }>("SELECT display_name AS name FROM profiles WHERE user_id = $1", [uid]);
+    const [me] = await db.query<{ name: string; born: string; gender: string }>(
+      "SELECT display_name AS name, birth_date::text AS born, gender FROM profiles WHERE user_id = $1", [uid]);
     const name = me && nameFits(me.name, card.name) ? me.name : null;
     const hash = cardHash(card.number);
+    // Told to the person, whose card it is: they passed the selfie. Only which ones, never what the card says.
+    const wrong: Detail[] = [];
+    if (me && !name) wrong.push("name");
+    if (me && me.born !== card.birthDate) wrong.push("birth_date");
+    if (me && me.gender !== card.gender) wrong.push("sex");
     // One card for each account, and one account for each card. An account that is back under its old
     // address has its card from the start: another card would leave the first one free to begin again.
     try {
@@ -370,9 +377,9 @@ export function createIdChecks(deps: {
            UPDATE users SET card_hash = $5 WHERE id = $1 AND EXISTS (SELECT 1 FROM same)
          )
          UPDATE id_checks SET result = CASE WHEN EXISTS (SELECT 1 FROM same) THEN 'checked' WHEN EXISTS (SELECT 1 FROM fits) THEN 'failed' ELSE 'mismatch' END,
-           session_id = NULL, url = NULL, delete_at = now()
+           wrong = CASE WHEN NOT EXISTS (SELECT 1 FROM fits) THEN $7 END, session_id = NULL, url = NULL, delete_at = now()
          WHERE token = $2 AND result IS NULL`,
-        [uid, token, card.birthDate, card.gender, hash, name],
+        [uid, token, card.birthDate, card.gender, hash, name, wrong.join(",") || null],
       );
     } catch (e) {
       // Another account has this card. That's only noticed when everything on it fits the profile, and
@@ -432,7 +439,8 @@ export function createIdChecks(deps: {
     if (p) return { state: "checked" };
     const row = await latest(uid);
     if (row?.url && row.result === null && !row.over) return { state: "open", url: row.url };
-    return { state: row?.result === "failed" || row?.result === "mismatch" ? row.result : "none" };
+    if (row?.result === "mismatch") return { state: "mismatch", wrong: (row.wrong?.split(",") ?? []) as Detail[] };
+    return { state: row?.result === "failed" ? "failed" : "none" };
   }
 
   /** A look that fails changes nothing: the check is still open, and the sweep looks again. */

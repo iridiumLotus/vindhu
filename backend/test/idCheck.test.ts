@@ -152,14 +152,16 @@ describe("the badge", () => {
     expect(await state(p)).toEqual({ state: "failed" });
     await start(p);
     says(card("A1", "female", "1990-05-13"));
-    expect(await state(p)).toEqual({ state: "mismatch" });
+    expect(await state(p)).toEqual({ state: "mismatch", wrong: ["birth_date"] });
     // Left halfway: not a no.
     await start(p);
     says({ state: "over" });
     expect(await state(p)).toEqual({ state: "none" });
     await start(p);
-    says(card("A1", "male"));
-    expect(await state(p)).toEqual({ state: "mismatch" });
+    says(card("A1", "male", "1990-05-13", "SOMEONE ELSE"));
+    expect(await state(p)).toEqual({ state: "mismatch", wrong: ["name", "birth_date", "sex"] });
+    // Which ones, but not what the card says.
+    expect(JSON.stringify(await db.query("SELECT * FROM id_checks"))).not.toMatch(/SOMEONE|1990-05-13/);
     expect(await start(p)).toMatchObject({ status: 429, body: { error: "too_many_tries" } });
     expect((await call("GET", "/v1/me", p.token)).body.profile.idChecked).toBe(false);
     await vi.waitFor(() => expect(company.forgotten).toEqual(company.started));
@@ -284,7 +286,7 @@ describe("the badge", () => {
     const p = await person("female");
     await start(p);
     says(card("A555", "female", born, "SOMEONE ELSE"));
-    expect(await state(p)).toEqual({ state: "mismatch" });
+    expect(await state(p)).toMatchObject({ state: "mismatch" });
     await call("PUT", "/v1/me/profile", p.token, { ...p.profile, displayName: "Else" });
     await start(p);
     says(card("A555", "female", born, "SOMEONE ELSE"));
@@ -395,7 +397,7 @@ describe("the badge", () => {
     const p = await person("female");
     await start(p);
     says(card("E1", "female", "1991-01-01"));
-    expect(await state(p)).toEqual({ state: "mismatch" });
+    expect(await state(p)).toMatchObject({ state: "mismatch" });
   });
 
   it("goes on with the other blocks when one fails", async () => {

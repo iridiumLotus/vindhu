@@ -321,6 +321,8 @@ CREATE TABLE IF NOT EXISTS id_checks (
   delete_tries  int NOT NULL DEFAULT 0,
   CHECK (result IS NOT NULL OR delete_at IS NOT NULL)
 );
+-- With a mismatch: which of name, birth_date and sex weren't the same, with commas. Never what they were.
+ALTER TABLE id_checks ADD COLUMN IF NOT EXISTS wrong text;
 CREATE UNIQUE INDEX IF NOT EXISTS id_checks_one_open ON id_checks (user_id) WHERE result IS NULL;
 CREATE INDEX IF NOT EXISTS id_checks_user ON id_checks (user_id);
 CREATE INDEX IF NOT EXISTS id_checks_inbox ON id_checks (inbox);

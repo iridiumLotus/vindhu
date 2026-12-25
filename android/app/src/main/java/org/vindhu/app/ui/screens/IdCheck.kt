@@ -31,6 +31,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -47,6 +48,7 @@ import org.vindhu.app.data.IdCheck
 import org.vindhu.app.data.IdCheckOffer
 import org.vindhu.app.data.userMessage
 import org.vindhu.app.ui.LocalContainer
+import org.vindhu.app.ui.openOnTop
 import org.vindhu.app.ui.components.CenteredMessage
 import org.vindhu.app.ui.components.ErrorRetry
 import org.vindhu.app.ui.components.Loading
@@ -57,7 +59,7 @@ import org.vindhu.app.ui.theme.LocalPalette
 
 /**
  * The optional "Verified" badge: what it means, what happens with someone's ID, and starting a check.
- * The check itself is a page of the company that does it, opened in the browser. The result only ever
+ * The check itself is a page of the company that does it, opened on top of the app. The result only ever
  * comes from Vindhu's server.
  */
 @Composable
@@ -65,6 +67,8 @@ fun IdCheckScreen(offer: IdCheckOffer?, name: String, checked: Boolean, onChecke
     val palette = LocalPalette.current
     val repo = LocalContainer.current.repository
     val uri = LocalUriHandler.current
+    val context = LocalContext.current
+    val scroll = rememberScrollState()
     val scope = rememberCoroutineScope()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var check by remember { mutableStateOf<IdCheck?>(null) }
@@ -74,6 +78,9 @@ fun IdCheckScreen(offer: IdCheckOffer?, name: String, checked: Boolean, onChecke
     var error by remember { mutableStateOf<String?>(null) }
     val open = check?.state == "open"
 
+    // How the check went is said at the top, and the button that started it is at the bottom.
+    LaunchedEffect(check?.state) { if (idCheckNews(check) != null) scroll.animateScrollTo(0) }
+
     // Asked each time the app is back in front, and while a check is open: often at first, when the result is about to come.
     LaunchedEffect(open, retries) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -82,7 +89,8 @@ fun IdCheckScreen(offer: IdCheckOffer?, name: String, checked: Boolean, onChecke
                 try {
                     val now = repo.idCheck()
                     if (now.state == "checked" && !checked) onChecked()
-                    check = now
+                    // Closed halfway, or it ran out. Without a word it would look as if nothing had happened.
+                    check = if (now.state == "none" && (check?.state == "open" || check?.state == "unfinished")) IdCheck("unfinished") else now
                     loadError = null
                     if (now.state != "open") break
                 } catch (e: CancellationException) {
@@ -108,7 +116,7 @@ fun IdCheckScreen(offer: IdCheckOffer?, name: String, checked: Boolean, onChecke
                 val now = repo.startIdCheck()
                 if (now.state == "checked") onChecked()
                 check = now
-                now.url?.takeIf { it.startsWith("https://") }?.let(uri::openUri)
+                now.url?.takeIf { it.startsWith("https://") }?.let(context::openOnTop)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -138,8 +146,8 @@ fun IdCheckScreen(offer: IdCheckOffer?, name: String, checked: Boolean, onChecke
             failed != null -> ErrorRetry(failed, onRetry = { loadError = null; retries++ })
             offer == null -> CenteredMessage("Not offered right now", "ID checks aren't offered right now.")
             check == null -> Loading()
-            else -> Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                idCheckNews(check?.state)?.let { (title, text) ->
+            else -> Column(Modifier.verticalScroll(scroll).padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                idCheckNews(check)?.let { (title, text) ->
                     Panel(Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }, shape = RoundedCornerShape(20.dp)) {
                         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(title, style = MaterialTheme.typography.titleMedium, color = palette.text)
@@ -169,7 +177,7 @@ fun IdCheckScreen(offer: IdCheckOffer?, name: String, checked: Boolean, onChecke
                     ::start, Modifier.fillMaxWidth(), prominent = true, enabled = !starting,
                 )
                 Text(
-                    "Opens a page of ${offer.by} in your browser. Have your card ready.",
+                    "Opens a page of ${offer.by} here in the app. Have your card ready.",
                     style = MaterialTheme.typography.bodySmall, color = palette.textMuted, modifier = Modifier.padding(horizontal = 6.dp),
                 )
                 Spacer(Modifier.height(20.dp))
@@ -194,11 +202,29 @@ private fun Points(title: String, points: List<String>) {
 }
 
 /** What to say about how the last check stands, as a title and a line; null when there's nothing to say. */
-internal fun idCheckNews(state: String?): Pair<String, String>? = when (state) {
-    "open" -> "Your check is open" to "Finish it on the page in your browser, then come back here. The result can take a few minutes."
+internal fun idCheckNews(check: IdCheck?): Pair<String, String>? = when (check?.state) {
+    "open" -> "Your check is open" to "Finish it on the page that opens, then close it. The result shows here and can take a few minutes."
     "failed" -> "The check didn't work" to "Try again in good light, with the whole card in the picture and nothing covering your face. It has to be your own card, and one card can only be used for one account."
-    "mismatch" -> "Your card and your profile don't match" to "The name, birth date or sex on the card isn't the one on your profile. Correct your name or birth date under Edit profile and try again. If the sex is wrong, write to feedback@vindhu.date."
+    "mismatch" -> "Your card and your profile don't match" to idCheckMismatch(check.wrong)
+    "unfinished" -> "The check wasn't finished" to "There's no result, and nothing on your profile has changed. You can start again."
     else -> null
+}
+
+/** Which details differ and what to do about each. A server that doesn't say which gets the general text. */
+private fun idCheckMismatch(wrong: List<String>): String {
+    val named = wrong.mapNotNull { mapOf("name" to "name", "birth_date" to "birth date", "sex" to "sex")[it] }
+    val which = when (named.size) {
+        0 -> "The name, birth date or sex on your card isn't the one on your profile."
+        1 -> "The ${named[0]} on your card isn't the one on your profile."
+        else -> "The ${named.dropLast(1).joinToString()} and ${named.last()} on your card aren't the ones on your profile."
+    }
+    val own = named.filter { it != "sex" }.ifEmpty { if (named.isEmpty()) listOf("name", "birth date") else emptyList() }
+    return listOfNotNull(
+        which,
+        if (own.isNotEmpty()) "Correct your ${own.joinToString(" and ")} under Edit profile and try again." else null,
+        if ("name" in own) "Every part of your name has to be on the card." else null,
+        if (named.isEmpty() || "sex" in named) "If the sex on your profile is wrong, write to feedback@vindhu.date." else null,
+    ).joinToString(" ")
 }
 
 /** The server says why a check can't start; the general texts for these codes are about sign-in codes. */
