@@ -521,7 +521,7 @@ ${evidenceHtml(r)}${closed}${actions}
         rows.length === 0
           ? `<p class="card muted">${closed ? "Nothing closed yet." : "No open reports. All clear."}</p>`
           : rows.map((r) => reportCard(r, !closed)).join("\n");
-      return send(reply, 200, adminPage(title, `<h1>${title} <span class="muted">(${total > rows.length ? `${rows.length} of ${total}` : total})</span></h1>${body}`, who));
+      return send(reply, 200, adminPage(title, `<h1>${title} <span class="muted">(${total > rows.length ? `${rows.length} of ${total}` : total})</span></h1>${closed ? "" : search()}${body}`, who));
     }),
   );
 
@@ -539,6 +539,23 @@ ${evidenceHtml(r)}${closed}${actions}
   );
 
   // ---- People ---------------------------------------------------------------
+
+  const search = (email = "") => `<form method="post" action="/admin/find" class="card row">
+<input type="email" name="email" required autocomplete="off" maxlength="320" placeholder="Email address" aria-label="Email address" value="${esc(email)}">
+<button type="submit">Find account</button></form>`;
+
+  // Posted, so that the address never ends up in the log or the browser's history.
+  app.post(
+    "/admin/find",
+    guarded(async (req, reply, who) => {
+      const raw = z.object({ email: z.string().max(320) }).parse(req.body).email;
+      const email = normalizeEmail(raw);
+      const [u] = email ? await db.query<{ id: string }>("SELECT id FROM users WHERE email = $1", [email]) : [];
+      if (u) return reply.redirect(`/admin/users/${u.id}`, 303);
+      const notice = email ? `No account with the address ${esc(email)}.` : "That doesn't look like an email address.";
+      return send(reply, 200, adminPage("Find account", `<h1>Find account</h1><p class="notice">${notice}</p>${search(raw)}`, who));
+    }),
+  );
 
   // In turn with chat setup: one under way would otherwise make an unlocked chat account after this.
   const setBanned = (id: string, banned: boolean) =>

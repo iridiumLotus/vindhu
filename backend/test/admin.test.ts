@@ -367,6 +367,24 @@ describe("moderating reports", () => {
     expect((await app.inject({ method: "GET", url: "/v1/me", headers: { authorization: `Bearer ${mal.token}` } })).statusCode).toBe(200);
   });
 
+  it("finds an account by its email address, for moderators only", async () => {
+    const f = await person("Findme", "female");
+    const cookie = await signIn();
+    const find = (email: string, headers: Record<string, string> = { cookie }) =>
+      inject("POST", "/admin/find", { ...headers, payload: `email=${encodeURIComponent(email)}` });
+
+    expect((await inject("GET", "/admin", { cookie })).body).toContain('action="/admin/find"');
+    const found = await find("  FindMe@Example.com ");
+    expect([found.statusCode, found.headers.location]).toEqual([303, `/admin/users/${f.id}`]);
+    const none = await find("nobody+x@example.com");
+    expect(none.statusCode).toBe(200);
+    expect(none.body).toContain("No account with the address nobody+x@example.com.");
+    const odd = await find('"><script>x</script>');
+    expect(odd.body).toContain("doesn't look like an email address");
+    expect(odd.body).not.toContain("<script>");
+    expect((await find("findme@example.com", {})).statusCode).toBe(401);
+  });
+
   it("shows the messages of a report sent just after the other person ended the match", async () => {
     const a = await person("Endeda", "female");
     const b = await person("Endedb", "male");
