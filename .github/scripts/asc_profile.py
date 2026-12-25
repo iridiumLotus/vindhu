@@ -50,6 +50,12 @@ def call(method: str, path: str, body=None, **query):
         sys.exit(f"{method} {path} failed: {e.code} {e.read().decode()[:500]}")
 
 
+def contents(profile) -> dict:
+    """The property list inside a (signed) provisioning profile."""
+    raw = base64.b64decode(profile["attributes"]["profileContent"])
+    return plistlib.loads(raw[raw.index(b"<?xml"):raw.index(b"</plist>") + len(b"</plist>")])
+
+
 def main() -> None:
     bundle_id, name, pem = sys.argv[1:4]
     profile_type = sys.argv[4] if len(sys.argv) > 4 else "IOS_APP_STORE"
@@ -60,6 +66,11 @@ def main() -> None:
 
     bundles = call("GET", "/bundleIds", **{"filter[identifier]": bundle_id, "limit": "200"})["data"]
     bundle = next(b for b in bundles if b["attributes"]["identifier"] == bundle_id)
+
+    # Without it no profile can allow notifications. Checked before anything in the account changes.
+    capabilities = call("GET", f"/bundleIds/{bundle['id']}/bundleIdCapabilities")["data"]
+    if not any(c["attributes"]["capabilityType"] == "PUSH_NOTIFICATIONS" for c in capabilities):
+        sys.exit("The app ID doesn't have the Push Notifications capability yet (developer.apple.com, Identifiers)")
 
     certs = call("GET", "/certificates", **{"filter[certificateType]": "DISTRIBUTION", "limit": "200"})["data"]
     cert = next((c for c in certs if c["attributes"]["serialNumber"].upper().lstrip("0") == serial), None)
@@ -81,10 +92,12 @@ def main() -> None:
     profile = None
     for p in call("GET", "/profiles", **{"filter[name]": name, "include": "certificates", "limit": "50"})["data"]:
         cert_ids = {c["id"] for c in p["relationships"]["certificates"].get("data", [])}
-        if not ad_hoc and p["attributes"]["profileState"] == "ACTIVE" and cert["id"] in cert_ids:
+        # A profile made before the app ID could do notifications doesn't allow them.
+        allows = contents(p).get("Entitlements", {})
+        if not ad_hoc and p["attributes"]["profileState"] == "ACTIVE" and cert["id"] in cert_ids and "aps-environment" in allows:
             profile = p
         else:
-            call("DELETE", f"/profiles/{p['id']}")  # stale, wrong certificate, or an ad-hoc profile being refreshed
+            call("DELETE", f"/profiles/{p['id']}")  # stale, wrong certificate, no notifications, or an ad-hoc profile being refreshed
     if not profile:
         profile = call("POST", "/profiles", {
             "data": {
@@ -95,8 +108,7 @@ def main() -> None:
         })["data"]
 
     content = base64.b64decode(profile["attributes"]["profileContent"])
-    start, end = content.index(b"<?xml"), content.index(b"</plist>") + len(b"</plist>")
-    uuid = plistlib.loads(content[start:end])["UUID"]
+    uuid = contents(profile)["UUID"]
     folder = os.path.expanduser("~/Library/MobileDevice/Provisioning Profiles")
     os.makedirs(folder, exist_ok=True)
     with open(os.path.join(folder, f"{uuid}.mobileprovision"), "wb") as f:

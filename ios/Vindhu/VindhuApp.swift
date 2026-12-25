@@ -2,6 +2,8 @@ import SwiftUI
 
 @main
 struct VindhuApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @Environment(\.scenePhase) private var scenePhase
     @State private var model = AppModel()
     /// The Me → Appearance choice.
     @AppStorage(ThemeMode.storageKey) private var themeMode = ThemeMode.system.rawValue
@@ -11,6 +13,7 @@ struct VindhuApp: App {
             RootView()
                 .environment(model)
                 .task { await model.start() }
+                .onChange(of: scenePhase, initial: true) { if scenePhase == .active { model.notifications.shown() } }
                 // A `-theme` launch argument wins over the saved choice; System is nil (follow the phone).
                 .preferredColorScheme(model.forcedScheme ?? ThemeMode(rawValue: themeMode)?.scheme)
         }
@@ -49,6 +52,7 @@ final class AppModel {
     private(set) var isDemo = false
 
     let api: APIClient
+    let notifications: Notifications
     private let remote: RemoteRepository
     private let matrixChat: MatrixChatService
     private var demoRepo = DemoRepository()
@@ -69,6 +73,7 @@ final class AppModel {
         let urlString = Bundle.main.object(forInfoDictionaryKey: "VindhuAPIURL") as? String ?? "http://localhost:8080"
         api = APIClient(baseURL: URL(string: urlString)!) { Keychain.get("api_token") }
         remote = RemoteRepository(api: api)
+        notifications = Notifications(api: api) { Keychain.get("api_token") }
         matrixChat = MatrixChatService(api: api)
         // Any request whose token is rejected (expired or revoked) leads back to sign-in.
         api.onUnauthorized = { [weak self] in
@@ -106,7 +111,10 @@ final class AppModel {
             let me = try await repository.me()
             // Chats kept on this phone from a different account must not show up for this one.
             PhotoMemory.clear()
-            if !isDemo { await matrixChat.forgetOtherAccount(matrixUserId: me.matrixUserId) }
+            if !isDemo {
+                await matrixChat.forgetOtherAccount(matrixUserId: me.matrixUserId)
+                notifications.signedIn(userId: me.userId, platforms: me.notifications ?? [])
+            }
             return me.termsAccepted == false ? .needsTerms(me.profile) : signedInState(me.profile)
         } catch let e as APIError where e.status == 401 {
             await sessionExpired()
@@ -155,8 +163,10 @@ final class AppModel {
     private func sessionExpired() async {
         PhotoMemory.clear()
         if !isDemo {
+            let ended = Keychain.get("api_token")
             // The token first: without one nothing can start chat again (see `getClient`).
             Keychain.set("api_token", nil)
+            notifications.signedOut(token: ended)
             await matrixChat.pause()
         }
         isDemo = false
@@ -183,6 +193,7 @@ final class AppModel {
             await matrixChat.signOut()
             Keychain.clearAll()
             DiscoverFilter.forget()
+            notifications.wipe()
         }
         isDemo = false
         demoStart = nil

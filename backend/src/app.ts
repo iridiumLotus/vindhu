@@ -12,6 +12,7 @@ import { deleteAccountPage, privacyPage, TERMS_VERSION, termsPage } from "./page
 import { signInEmail } from "./emails.js";
 import { acceptsProvider, inboxKey } from "./emailProviders.js";
 import { isPrivateAddress, notifyModerators, registerAdmin } from "./admin.js";
+import { createNotifier, SIGN_IN_DAYS, type PushSenders } from "./push.js";
 import { cleanAbout, createWordFilter, englishLetters, STAND_INS } from "./wordFilter.js";
 
 declare module "@fastify/jwt" {
@@ -33,6 +34,10 @@ export interface AppDeps {
   matrix: MatrixAdmin;
   /** Emails sign-in codes. Defaults to logging them. */
   mailer?: Mailer;
+  /** Sends phone notifications. Without one for a platform, its app doesn't offer them. */
+  push?: PushSenders;
+  /** Shorter waits between notifications, for tests. */
+  pushTiming?: { gapMs?: number; retryMs?: number };
   logger?: boolean;
 }
 
@@ -291,8 +296,17 @@ export async function buildApp(deps: AppDeps) {
     trustProxy: (ip: string) => isPrivateAddress(ip) && ip.replace(/^::ffff:/, "") !== config.dockerGateway,
   });
 
+  const notifier = createNotifier({
+    db,
+    senders: deps.push ?? {},
+    log: (e) => app.log.warn({ err: e }, "notification failed"),
+    ...deps.pushTiming,
+  });
+  app.addHook("onClose", async () => notifier.close());
+  app.decorate("notificationsSettled", () => notifier.settled());
+
   await app.register(cors, { origin: false });
-  await app.register(jwt, { secret: config.jwtSecret, sign: { expiresIn: "30d" } });
+  await app.register(jwt, { secret: config.jwtSecret, sign: { expiresIn: `${SIGN_IN_DAYS}d` } });
   await app.register(rateLimit, {
     global: false,
     keyGenerator: (req) => rateLimitKey(req.ip),
@@ -364,6 +378,7 @@ export async function buildApp(deps: AppDeps) {
     }
     if (!(await tokenWorks(req.user))) return reply.code(401).send({ error: "unauthorized" });
     req.uid = req.user.sub;
+    notifier.active(req.uid);
   }
 
   /**
@@ -861,7 +876,46 @@ export async function buildApp(deps: AppDeps) {
       // False sends the apps to their "agree to the terms" screen. Not enforced here: apps from
       // before that screen can't agree, and must keep working.
       termsAccepted: user?.terms_version === TERMS_VERSION,
+      // The platforms this server can send notifications to. The apps only offer them if theirs is here.
+      notifications: Object.keys(deps.push ?? {}),
     };
+  });
+
+  /**
+   * This phone wants notifications, at this address (Apple's device token, or Google's installation
+   * ID). The apps ask first, and say it again at every start: addresses change. One per sign-in, and
+   * whoever signed in last on a phone is the only one it's for.
+   */
+  app.put(
+    "/v1/me/notifications",
+    { preHandler: authenticate, config: { rateLimit: { max: 60, timeWindow: "1 hour", keyGenerator: perAccount } } },
+    async (req) => {
+      const { platform, address } = z
+        .discriminatedUnion("platform", [
+          z.object({ platform: z.literal("ios"), address: z.string().regex(/^[0-9a-fA-F]{64,200}$/).toLowerCase() }),
+          z.object({ platform: z.literal("android"), address: z.string().regex(/^[\w-]{16,200}$/) }),
+        ])
+        .parse(req.body);
+      const signedInAt = req.user.iat ?? 0;
+      await db.query(
+        `DELETE FROM push_devices WHERE (user_id = $1 AND signed_in_at = to_timestamp($2::float8))
+           OR signed_in_at < now() - make_interval(days => $3)`,
+        [req.uid, signedInAt, SIGN_IN_DAYS],
+      );
+      await db.query(
+        `INSERT INTO push_devices (user_id, platform, address, signed_in_at) VALUES ($1, $2, $3, to_timestamp($4::float8))
+         ON CONFLICT (platform, address) DO UPDATE
+           SET user_id = EXCLUDED.user_id, signed_in_at = EXCLUDED.signed_in_at, told_at = now()`,
+        [req.uid, platform, address, signedInAt],
+      );
+      return { on: true };
+    },
+  );
+
+  /** Turned off on this phone, or signing out of it. */
+  app.delete("/v1/me/notifications", { preHandler: authenticate }, async (req) => {
+    await db.query("DELETE FROM push_devices WHERE user_id = $1 AND signed_in_at = to_timestamp($2::float8)", [req.uid, req.user.iat ?? 0]);
+    return { on: false };
   });
 
   /** "I agree" to the current terms of use. */
@@ -1008,6 +1062,8 @@ export async function buildApp(deps: AppDeps) {
          WHERE id = $1`,
         [req.uid, issuedAt, !first && !retry],
       );
+      // The phones whose sign-in just stopped working don't hear from us again.
+      await db.query("DELETE FROM push_devices WHERE user_id = $1 AND signed_in_at < to_timestamp($2::float8)", [req.uid, issuedAt]);
       return {
         homeserverUrl: config.matrix.publicUrl,
         userId: matrixUserId(req.uid, config.matrix.serverName),
@@ -1097,6 +1153,8 @@ export async function buildApp(deps: AppDeps) {
 
   // ---- Interests ------------------------------------------------------------
 
+  const interestNews = windowLimiter(1, 24 * 60 * 60_000);
+
   // Interests are the only way to reach a stranger, so one account can't spray them at everyone.
   app.post("/v1/interests/:id", { preHandler: authenticate, config: { rateLimit: { max: 30, timeWindow: "1 day", keyGenerator: perAccount } } }, async (req, reply) => {
     const target = uuid.parse((req.params as { id: string }).id);
@@ -1124,12 +1182,16 @@ export async function buildApp(deps: AppDeps) {
            ON CONFLICT (from_user, to_user) DO UPDATE SET status = 'accepted'`,
           [req.uid, target],
         );
-        return { status: "matched", matchId: await createMatch(req.uid, target) };
+        const matchId = await createMatch(req.uid, target);
+        notifier.news(target);
+        return { status: "matched", matchId };
       }
-      await db.query(
-        "INSERT INTO interests (from_user, to_user) VALUES ($1, $2) ON CONFLICT (from_user, to_user) DO NOTHING",
+      const added = await db.query(
+        "INSERT INTO interests (from_user, to_user) VALUES ($1, $2) ON CONFLICT (from_user, to_user) DO NOTHING RETURNING 1",
         [req.uid, target],
       );
+      // Once a day for the same two people: withdrawing and sending again must not buzz their phone again.
+      if (added.length > 0 && interestNews.take(`${req.uid}|${target}`)) notifier.news(target);
       return { status: "sent" };
     });
   });
@@ -1181,7 +1243,9 @@ export async function buildApp(deps: AppDeps) {
         [from, req.uid],
       );
       if (rows.length === 0) return reply.code(404).send({ error: "not_found" });
-      return { status: "matched", matchId: await createMatch(req.uid, from) };
+      const matchId = await createMatch(req.uid, from);
+      notifier.news(from);
+      return { status: "matched", matchId };
     });
   });
 
@@ -1527,6 +1591,22 @@ export async function buildApp(deps: AppDeps) {
       }
     }
     return { allowed: !(await isBlockedEitherWay(a, b)) && !(await isBanned(a)) && !(await isBanned(b)) };
+  });
+
+  /** The homeserver has passed on a chat message. All it says is in which room, and from whom. */
+  app.post("/internal/new-message", async (req, reply) => {
+    const auth = req.headers.authorization ?? "";
+    if (!safeEqual(auth, `Bearer ${config.internalToken}`)) return reply.code(401).send({ error: "unauthorized" });
+    const { room, sender } = z.object({ room: z.string().max(255), sender: z.string().max(255) }).parse(req.body);
+    const from = userIdFromMxid(sender, config.matrix.serverName);
+    if (!from) return { ok: true };
+    const [match] = await db.query<{ other: string }>(
+      `SELECT CASE WHEN user_a = $2 THEN user_b ELSE user_a END AS other
+       FROM matches WHERE room_id = $1 AND (user_a = $2 OR user_b = $2)`,
+      [room, from],
+    );
+    if (match && !(await isBanned(from)) && !(await isBlockedEitherWay(from, match.other))) notifier.news(match.other);
+    return { ok: true };
   });
 
   return app;

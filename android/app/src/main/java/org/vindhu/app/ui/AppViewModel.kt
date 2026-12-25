@@ -74,6 +74,7 @@ class AppViewModel(val container: AppContainer, launchDemo: DemoStart? = null) :
         val me = container.repository.me()
         container.signedInAs(me.matrixUserId)
         userId = me.userId
+        if (!container.demo) container.notifications.signedIn(me.userId, me.notifications)
         if (me.termsAccepted) signedInState(me.profile) else AppState.NeedsTerms(me.profile)
     } catch (e: CancellationException) {
         throw e

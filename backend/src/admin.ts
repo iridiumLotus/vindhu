@@ -545,6 +545,7 @@ ${evidenceHtml(r)}${closed}${actions}
       [id, banned],
     );
     if (rows.length === 0) return "That account no longer exists.";
+    if (banned) await db.query("DELETE FROM push_devices WHERE user_id = $1", [id]);
     try {
       // Locking stops a banned person chatting in rooms they're already in.
       await matrix.setLocked(matrixUserId(id, config.matrix.serverName), banned);

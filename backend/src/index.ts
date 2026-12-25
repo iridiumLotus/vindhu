@@ -3,6 +3,7 @@ import { loadConfig } from "./config.js";
 import { migrate, pgDb } from "./db.js";
 import { SynapseAdmin } from "./matrix.js";
 import { LogMailer, SmtpMailer } from "./mail.js";
+import { LogPushSender, openPushSenders } from "./push.js";
 
 const config = loadConfig();
 const db = pgDb(config.databaseUrl);
@@ -44,5 +45,15 @@ if (!config.smtpUrl && !config.devOtp) {
 }
 const mailer = config.smtpUrl ? new SmtpMailer(config.smtpUrl, config.mailFrom) : new LogMailer();
 
-const app = await buildApp({ db, config, matrix: new SynapseAdmin(config.matrix), mailer, logger: true });
+const push = openPushSenders(config.push!);
+if (process.env.APNS_KEY_FILE?.trim() && !config.push!.apns) {
+  console.warn("APNS_KEY_FILE also needs APNS_KEY_ID and APNS_TEAM_ID, so there are no iOS notifications.");
+}
+if (config.devOtp) {
+  push.ios ??= new LogPushSender("ios");
+  push.android ??= new LogPushSender("android");
+}
+console.log(`Notifications: ${Object.keys(push).join(", ") || "off (no APNS_* or FCM_* settings)"}.`);
+
+const app = await buildApp({ db, config, matrix: new SynapseAdmin(config.matrix), mailer, push, logger: true });
 await app.listen({ host: "0.0.0.0", port: config.port });

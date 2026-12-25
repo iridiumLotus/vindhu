@@ -252,6 +252,19 @@ CREATE INDEX IF NOT EXISTS left_blocks_hash ON left_blocks (left_hash);
 ALTER TABLE reports ADD COLUMN IF NOT EXISTS left_hash text;
 ALTER TABLE reports ADD COLUMN IF NOT EXISTS returned_at timestamptz;
 CREATE INDEX IF NOT EXISTS reports_left_hash ON reports (left_hash) WHERE left_hash IS NOT NULL;
+
+-- Phones that asked for notifications: where Apple or Google can reach the app on them. Tied to the
+-- sign-in on that phone, so it stops with it. Gone when notifications are turned off, on signing
+-- out, and with the account.
+CREATE TABLE IF NOT EXISTS push_devices (
+  platform      text NOT NULL CHECK (platform IN ('ios', 'android')),
+  address       text NOT NULL,
+  user_id       uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  signed_in_at  timestamptz NOT NULL,
+  told_at       timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (platform, address)
+);
+CREATE INDEX IF NOT EXISTS push_devices_user ON push_devices (user_id);
 `;
 
 /**

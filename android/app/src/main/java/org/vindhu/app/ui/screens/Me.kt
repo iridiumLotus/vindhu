@@ -91,6 +91,7 @@ fun MeScreen(me: Profile, scroll: ScrollState, onEdit: () -> Unit, onAddMore: ()
                 ) { picked -> scope.launch { container.themeSettings.set(ThemeMode.valueOf(picked)) } }
             }
         }
+        NotificationSwitch(Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp))
         Spacer(Modifier.height(16.dp))
         Panel(Modifier.padding(horizontal = 16.dp).fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
             Column(Modifier.padding(vertical = 6.dp)) {

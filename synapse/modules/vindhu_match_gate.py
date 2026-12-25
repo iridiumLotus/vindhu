@@ -14,12 +14,14 @@
   state anyone can send is their own join or leave, or an invite (checked above): no names,
   topics, bans or anything else stored in the clear.
 - No 3pid (email) invites: they would make Synapse call a server the inviter chooses.
+- New messages: the API hears that there is one, in which room and from whom, so it can send the
+  other person a notification. It gets nothing of the message itself, not even the encrypted text.
 
 Anything not explicitly allowed is refused. Message content never passes through here.
 """
 
 import logging
-from typing import Any, Dict, Optional, Tuple, Union
+from typing import Any, Dict, Mapping, Optional, Tuple, Union
 
 from synapse.module_api import NOT_SPAM, ModuleApi
 from synapse.module_api.errors import Codes
@@ -38,11 +40,16 @@ _UNENCRYPTED_ALLOWED = {"m.room.encrypted", "m.room.redaction"}
 _SET_ONCE = {"m.room.power_levels", "m.room.join_rules", "m.room.history_visibility", "m.room.guest_access", "m.room.encryption"}
 _MEGOLM = "m.megolm.v1.aes-sha2"
 
+# What an encrypted event says about itself outside the encryption. These change or answer an
+# earlier message (an edit, a reaction, a step of a verification), so they aren't news.
+_NOT_NEWS = {"m.replace", "m.annotation", "m.reference"}
+
 
 class VindhuMatchGate:
     def __init__(self, config: Dict[str, Any], api: ModuleApi):
         self._api = api
         self._url = config["api_url"].rstrip("/") + "/internal/may-invite"
+        self._new_message_url = config["api_url"].rstrip("/") + "/internal/new-message"
         self._token = config["internal_token"]
         self._admins = set(config.get("admin_users", []))
         api.register_spam_checker_callbacks(
@@ -53,7 +60,10 @@ class VindhuMatchGate:
             user_may_publish_room=self.user_may_publish_room,
             user_may_send_3pid_invite=self.user_may_send_3pid_invite,
         )
-        api.register_third_party_rules_callbacks(check_event_allowed=self.check_event_allowed)
+        api.register_third_party_rules_callbacks(
+            check_event_allowed=self.check_event_allowed,
+            on_new_event=self.on_new_event,
+        )
 
     @staticmethod
     def parse_config(config: Dict[str, Any]) -> Dict[str, Any]:
@@ -116,6 +126,30 @@ class VindhuMatchGate:
 
     async def user_may_send_3pid_invite(self, inviter: str, medium: str, address: str, room_id: str) -> Union["NOT_SPAM", Codes]:
         return Codes.FORBIDDEN
+
+    # ---- New messages --------------------------------------------------------
+
+    async def on_new_event(self, event: Any, state_events: Any) -> None:
+        if event.type != "m.room.encrypted" or event.is_state() or event.sender in self._admins:
+            return
+        relation = event.content.get("m.relates_to")
+        if isinstance(relation, Mapping) and relation.get("rel_type") in _NOT_NEWS:
+            return
+        # In the background: the message is on its way already and never waits for this.
+        self._api.run_as_background_process(
+            "vindhu_new_message", self._tell_new_message, room_id=event.room_id, sender=event.sender
+        )
+
+    async def _tell_new_message(self, room_id: str, sender: str) -> None:
+        try:
+            await self._api.http_client.post_json_get_json(
+                self._new_message_url,
+                {"room": room_id, "sender": sender},
+                headers={"Authorization": [f"Bearer {self._token}"]},
+            )
+        except Exception as e:
+            # Only a notification is lost (an older API doesn't know this address at all).
+            logger.warning("vindhu_match_gate: telling the API of a new message failed: %s", type(e).__name__)
 
     # ---- Rooms ---------------------------------------------------------------
 

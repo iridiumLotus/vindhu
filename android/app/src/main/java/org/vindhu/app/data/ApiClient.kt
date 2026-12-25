@@ -86,6 +86,15 @@ class ApiClient(
     suspend fun saveProfile(input: ProfileInput): Profile = send("PUT", "/v1/me/profile", input)
     suspend fun acceptTerms() { raw("POST", "/v1/me/terms") }
     suspend fun deleteAccount() { raw("DELETE", "/v1/me") }
+    @Serializable data class NotificationsOn(val platform: String, val address: String)
+
+    suspend fun notificationsOn(address: String) {
+        raw("PUT", "/v1/me/notifications", json.encodeToString(NotificationsOn("android", address)))
+    }
+
+    /** [token]: the sign-in they're turned off for, which may have just ended here. */
+    suspend fun notificationsOff(token: String) { raw("DELETE", "/v1/me/notifications", asToken = token) }
+
     @Serializable data class CredentialsRequest(val reset: Boolean)
 
     /** One-time chat credentials. `reset` moves chats to this phone and needs a fresh sign-in. */

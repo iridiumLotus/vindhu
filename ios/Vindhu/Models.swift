@@ -93,6 +93,8 @@ struct Me: Codable {
     var matrixUserId: String
     /// Agreed to the current terms of use. Missing from a server without terms.
     var termsAccepted: Bool?
+    /// The platforms this server can send notifications to. An older server doesn't say.
+    var notifications: [String]?
 }
 
 struct Interest: Codable, Identifiable {

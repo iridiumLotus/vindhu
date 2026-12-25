@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { parseEmailProviders } from "./emailProviders.js";
+import type { PushConfig } from "./push.js";
 
 export interface Config {
   port: number;
@@ -75,6 +76,8 @@ export interface Config {
    * Anyone who has this link can post to the channel, so it's a secret: never log it.
    */
   reportDiscordWebhook?: string | null;
+  /** Phone notifications. Without a key for Apple or Google, that app simply doesn't offer them. */
+  push?: PushConfig;
   /**
    * This container's default gateway (Docker's bridge address), read from /proc/net/route. Docker
    * hands some visitors' connections to Caddy from this address (IPv6 visitors to an IPv4-only
@@ -143,6 +146,7 @@ export function loadConfig(): Config {
     adminPublic: process.env.ADMIN_PUBLIC === "true",
     adminUrl: process.env.ADMIN_URL || null,
     reportDiscordWebhook: parseDiscordWebhook(process.env.REPORT_DISCORD_WEBHOOK),
+    push: parsePush(process.env),
     dockerGateway: readDefaultGateway(),
   };
 }
@@ -151,4 +155,14 @@ export function loadConfig(): Config {
 export function parseDiscordWebhook(value: string | undefined): string | null {
   const link = value?.trim() ?? "";
   return /^https:\/\/(?:(?:ptb|canary)\.)?discord(?:app)?\.com\/api\/(?:v\d+\/)?webhooks\/\d+\/[\w-]+$/.test(link) ? link : null;
+}
+
+/** Both keys are files, named here: they never belong in the settings themselves. */
+export function parsePush(env: Record<string, string | undefined>): PushConfig {
+  const [keyFile, keyId, teamId, serviceAccountFile] = [env.APNS_KEY_FILE, env.APNS_KEY_ID, env.APNS_TEAM_ID, env.FCM_SERVICE_ACCOUNT_FILE].map((v) => v?.trim() ?? "");
+  return {
+    apns: keyFile && keyId && teamId ? { keyFile, keyId, teamId } : null,
+    fcm: serviceAccountFile ? { serviceAccountFile } : null,
+    appId: env.APP_ID?.trim() || "org.vindhu.app",
+  };
 }

@@ -1,3 +1,4 @@
+import groovy.json.JsonSlurper
 import java.util.Properties
 
 plugins {
@@ -53,6 +54,32 @@ val releaseProblems: List<String> = buildList {
     }
 }
 
+/**
+ * Firebase settings for notifications, from the google-services.json that Firebase gives for the app.
+ * Kept outside the repo like the upload key: point VINDHU_FIREBASE_JSON at it. A build without one
+ * works, and just doesn't offer notifications.
+ */
+val firebase: Map<String, String> = run {
+    val json = System.getenv("VINDHU_FIREBASE_JSON")?.takeIf { it.isNotBlank() }?.let { file(it) }
+        ?: rootProject.file("../../vindhu-signing/google-services.json")
+    if (!json.exists()) {
+        logger.lifecycle("No Firebase settings (VINDHU_FIREBASE_JSON): this build has no notifications.")
+        return@run emptyMap()
+    }
+    val all = JsonSlurper().parseText(json.readText()) as Map<*, *>
+    val project = all["project_info"] as Map<*, *>
+    val client = (all["client"] as List<*>).map { it as Map<*, *> }.first {
+        val info = (it["client_info"] as Map<*, *>)["android_client_info"] as Map<*, *>
+        info["package_name"] == "org.vindhu.app"
+    }
+    mapOf(
+        "PROJECT" to project["project_id"].toString(),
+        "SENDER" to project["project_number"].toString(),
+        "APP" to (client["client_info"] as Map<*, *>)["mobilesdk_app_id"].toString(),
+        "KEY" to ((client["api_key"] as List<*>).first() as Map<*, *>)["current_key"].toString(),
+    )
+}
+
 android {
     namespace = "org.vindhu.app"
     compileSdk {
@@ -68,6 +95,9 @@ android {
 
         // Emulator default reaches the host machine's docker compose stack.
         buildConfigField("String", "API_URL", "\"${System.getenv("VINDHU_API_URL") ?: "http://10.0.2.2:8080"}\"")
+        for (name in listOf("PROJECT", "SENDER", "APP", "KEY")) {
+            buildConfigField("String", "FIREBASE_$name", "\"${firebase[name].orEmpty()}\"")
+        }
     }
 
     buildFeatures {
@@ -134,6 +164,9 @@ dependencies {
     // Saves the chat backup's recovery key to Google Password Manager.
     implementation(libs.androidx.credentials)
     implementation(libs.androidx.credentials.play)
+
+    // Notifications (see notifications/PhoneAddress.kt).
+    implementation(libs.firebase.messaging)
 
     implementation(libs.haze)
     implementation(libs.haze.glass)

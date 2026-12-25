@@ -342,6 +342,7 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
         // Discover and Interests show them themselves, below or on an open profile.
         if (tab == Tab.Chats || tab == Tab.Me) NoticeHost(notices, Modifier.align(Alignment.TopCenter))
     }
+    org.vindhu.app.ui.screens.AskAboutNotifications()
 
     if (confirmSignOut) {
         AlertDialog(

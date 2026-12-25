@@ -65,9 +65,10 @@ jobs:
       # (IOS_DIST_P12_* secrets) and an App Store profile that .github/scripts/asc_profile.py
       # finds or creates through the App Store Connect API key. (An App Manager key can't use
       # Apple's cloud signing.) Runs once the ASC_* secrets and APPLE_TEAM_ID exist (see docs/RELEASING.md).
-      # Manual runs with "testflight" ticked also upload the build to TestFlight.
+      # Manual runs with "testflight" ticked also upload the build to TestFlight. Another branch than main
+      # is only compiled, unless one of the two builds is asked for.
       - name: Archive and export for the App Store
-        if: env.HAS_ASC_KEY == 'true' && github.event_name == 'workflow_dispatch'
+        if: env.HAS_ASC_KEY == 'true' && github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.event.inputs.testflight == 'true' || github.event.inputs.adhoc == 'true')
         working-directory: ios
         env:
           HAS_ASC_KEY: ${{ secrets.ASC_KEY_P8_B64 != '' }}

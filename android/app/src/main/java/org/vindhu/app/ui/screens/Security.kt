@@ -61,6 +61,7 @@ fun SecurityScreen(onBack: () -> Unit) {
                 "Who sent interests to whom, who matched, and when.",
                 "That a chat exists and when messages are sent, but not what they say.",
                 "Messages you choose to include when you report someone.",
+                "If you turn on notifications: where Google can reach the app on your phone. Google passes on that there's something new, and isn't told who or what.",
             ),
         )
         Spacer(Modifier.height(14.dp))

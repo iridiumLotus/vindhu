@@ -59,6 +59,8 @@ data class Me(
     val matrixUserId: String,
     /** Agreed to the current terms of use. A server without terms doesn't send it. */
     val termsAccepted: Boolean = true,
+    /** The platforms this server can send notifications to. An older server doesn't say. */
+    val notifications: List<String> = emptyList(),
 )
 
 @Serializable

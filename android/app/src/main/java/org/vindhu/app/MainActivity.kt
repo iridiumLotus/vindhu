@@ -65,6 +65,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        (application as VindhuApplication).container.notifications.shown()
+    }
+
+    override fun onStop() {
+        (application as VindhuApplication).container.notifications.hidden()
+        super.onStop()
+    }
+
     private fun applySystemBars(dark: Boolean) {
         if (dark) {
             enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))

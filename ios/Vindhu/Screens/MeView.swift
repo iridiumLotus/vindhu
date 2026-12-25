@@ -24,6 +24,7 @@ struct MeView: View {
                 .padding(16)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .surface(20)
+                NotificationSwitch()
                 VStack(spacing: 0) {
                     // A quiet offer, only while nothing is filled in. No progress bar or reminders.
                     if (me.details ?? [:]).isEmpty && (me.interests ?? []).isEmpty {
@@ -200,6 +201,7 @@ struct SecurityView: View {
                     "Who sent interests to whom, who matched, and when.",
                     "That a chat exists and when messages are sent, but not what they say.",
                     "Messages you choose to include when you report someone.",
+                    "If you turn on notifications: where Apple can reach the app on your phone. Apple passes on that there's something new, and isn't told who or what.",
                 ])
                 BackupSection()
                 VStack(alignment: .leading, spacing: 6) {

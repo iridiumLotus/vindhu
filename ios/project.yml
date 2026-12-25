@@ -47,7 +47,17 @@ targets:
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         # No App Transport Security exceptions, so store builds only talk HTTPS. To point a
         # local build at a plain-HTTP dev stack, add NSAllowsLocalNetworking here locally.
+    entitlements:
+      path: Vindhu/Vindhu.entitlements
+      properties:
+        # Notifications (see Notifications.swift). TestFlight and the App Store use Apple's production service.
+        aps-environment: $(APS_ENVIRONMENT)
     settings:
+      configs:
+        Debug:
+          APS_ENVIRONMENT: development
+        Release:
+          APS_ENVIRONMENT: production
       base:
         PRODUCT_BUNDLE_IDENTIFIER: org.vindhu.app
         TARGETED_DEVICE_FAMILY: "1"

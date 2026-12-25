@@ -12,6 +12,8 @@ import org.vindhu.app.data.VindhuRepository
 import org.vindhu.app.data.RemoteRepository
 import org.vindhu.app.data.SessionStore
 import org.vindhu.app.data.ThemeSettings
+import org.vindhu.app.notifications.Notifications
+import org.vindhu.app.notifications.PhoneAddress
 import org.vindhu.app.ui.screens.PhotoMemory
 import kotlinx.coroutines.flow.MutableSharedFlow
 
@@ -22,6 +24,7 @@ class VindhuApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
+        container.notifications.started()
     }
 }
 
@@ -35,6 +38,7 @@ class AppContainer(context: Context) {
     val connectivity = Connectivity(context)
     private val remote = RemoteRepository(api)
     private val matrixChat = MatrixChatService(context, api, store, connectivity.online)
+    val notifications = Notifications(context, api, store, PhoneAddress.of(context))
 
     private val discoverPrefs = context.applicationContext.getSharedPreferences("discover", Context.MODE_PRIVATE)
 
@@ -73,6 +77,7 @@ class AppContainer(context: Context) {
             matrixChat.signOut()
             store.clear()
             forgetFilters()
+            notifications.wipe()
         }
         demo = false
     }
@@ -84,8 +89,10 @@ class AppContainer(context: Context) {
     suspend fun sessionExpired() {
         PhotoMemory.clear()
         if (!demo) {
+            val ended = store.apiToken()
             // The token first: without one nothing can start chat again (see MatrixChatService.client).
             store.setApiToken(null)
+            notifications.signedOut(ended)
             matrixChat.pause()
         }
         demo = false
