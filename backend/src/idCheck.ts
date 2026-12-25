@@ -334,8 +334,8 @@ export function createIdChecks(deps: {
   const { db, config, checker, inTurn, warn, alarm } = deps;
   const monthly = config.idCheck?.monthly ?? 30;
   const returnTo = `${config.matrix.publicUrl.replace(/\/+$/, "")}/id-check-done`;
+  // Without the key nothing can be kept of a card, so no checks: the company is only still asked to delete the ones there were.
   const { hashKey } = config;
-  if (checker && !hashKey) throw new Error("ID checks need HASH_KEY_FILE");
 
   const latest = async (uid: string) => (await db.query<Row>(
     `SELECT c.token, c.session_id, c.url, c.result, c.wrong, c.expires_at <= now() OR COALESCE(c.signed_in_at < u.tokens_valid_after, false) AS over
@@ -352,7 +352,7 @@ export function createIdChecks(deps: {
   async function settle(uid: string, row: Row): Promise<void> {
     if (row.result !== null) return;
     if (!row.session_id || row.over) return void (await end(row.token, "dropped"));
-    if (!checker) return;
+    if (!checker || !hashKey) return;
     const seen = await checker.look(row.session_id, row.token);
     if (seen.state === "open") return;
     if (seen.state === "no") warn(undefined, `an ID check came to a no: ${seen.why ?? "unknown"}`);
@@ -467,7 +467,7 @@ export function createIdChecks(deps: {
   }
 
   return {
-    offer: checker ? { by: checker.by, about: checker.about } : null,
+    offer: checker && hashKey ? { by: checker.by, about: checker.about } : null,
 
     status: (uid) => inTurn(uid, async () => {
       await lookAgain(uid);
@@ -475,7 +475,7 @@ export function createIdChecks(deps: {
     }),
 
     start: (uid, by, typed) => inTurn(uid, async () => {
-      if (!checker) return { error: "try_later" as const };
+      if (!checker || !hashKey) return { error: "try_later" as const };
       if (!(await by.works())) return { error: "unauthorized" as const };
       await lookAgain(uid);
       const now = await state(uid);

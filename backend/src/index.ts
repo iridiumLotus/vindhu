@@ -66,9 +66,9 @@ if (config.devOtp) {
 }
 console.log(`Notifications: ${Object.keys(push).join(", ") || "off (no APNS_* or FCM_* settings)"}.`);
 
-if (config.idCheck && !config.hashKey) console.warn("ID checks need HASH_KEY_FILE (see docs/SELF_HOSTING.md). They are off.");
-const idChecker = config.hashKey ? openIdChecker(config.idCheck ?? null, config.relay ?? null) : undefined;
-console.log(`ID checks: ${idChecker ? `through ${idChecker.by}, at most ${config.idCheck!.monthly} a month` : "off"}.`);
+const idChecker = openIdChecker(config.idCheck ?? null, config.relay ?? null);
+if (idChecker && !config.hashKey) console.warn("ID checks need HASH_KEY_FILE (see docs/SELF_HOSTING.md). Until then no new ones start, and the ones there were are still deleted.");
+console.log(`ID checks: ${idChecker && config.hashKey ? `through ${idChecker.by}, at most ${config.idCheck!.monthly} a month` : "off"}.`);
 
 const app = await buildApp({ db, config, matrix: new SynapseAdmin(config.matrix), mailer, push, idChecker, logger: true });
 await app.listen({ host: "0.0.0.0", port: config.port });

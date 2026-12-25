@@ -362,6 +362,25 @@ describe("the badge", () => {
     expect((await start(p)).status).toBe(200);
   });
 
+  it("starts none without the key for hashes, and still has the ones there were deleted", async () => {
+    const [p, open] = [await person("female"), await person("female")];
+    await start(p);
+    says(card("K1", "female"));
+    company.keeps = true;
+    expect(await state(p)).toEqual({ state: "checked" });
+    await start(open);
+    company.keeps = false;
+    await app.close();
+    app = await buildApp({ db, config: { ...config, hashKey: null }, matrix, idChecker: checker });
+    expect((await call("GET", "/v1/me", p.token)).body.idCheck).toBeNull();
+    expect((await start(open)).status).toBe(404);
+    await db.query("UPDATE id_checks SET expires_at = now() - interval '1 minute', delete_at = now() - interval '1 minute', started_at = now() - interval '2 hours'");
+    company.forgotten = [];
+    await sweep();
+    await vi.waitFor(() => expect([...company.forgotten].sort()).toEqual([...company.started].sort()));
+    expect(await db.query("SELECT 1 FROM id_checks WHERE delete_at IS NOT NULL")).toEqual([]);
+  });
+
   it("isn't offered without a company", async () => {
     const without = await buildApp({ db, config, matrix });
     const p = await person("male");

@@ -55,6 +55,7 @@ export async function useHashKey(db: Db, key: Buffer | null): Promise<void> {
   }
   if (!kept) await db.query("INSERT INTO hash_key_check (value) VALUES ($1)", [value]);
   await bringAlong(db, key);
+  await cleanUp(db);
 }
 
 async function bringAlong(db: Db, key: Buffer): Promise<void> {
@@ -80,15 +81,36 @@ async function bringAlong(db: Db, key: Buffer): Promise<void> {
        UPDATE left_blocks l SET left_card = h.new FROM hashes h WHERE l.left_card = h.old
      ), reported AS (
        UPDATE reports r SET left_card = h.new FROM hashes h WHERE r.left_card = h.old
+     ), noted AS (
+       UPDATE hash_key_check SET dirty = true
      )
      SELECT count(*)::int AS twice FROM cards WHERE taken`,
     [older, older.map((h) => withKey(key, h))],
   );
   console.log(`HASH_KEY_FILE: ${older.length} older ID card hash(es) now need the key.`);
   if (twice > 0) console.warn(`${twice} account(s) had a card that another account already has, and lost the badge.`);
-  // The old ones stay in the tables' files until those are written anew, and backups may copy the files.
-  // PostgreSQL's notes on what's in each column (pg_statistic) have some of them as well.
-  for (const table of ["users", "left_blocks", "reports", "pg_catalog.pg_statistic"]) {
-    await db.query(`VACUUM (FULL, ANALYZE) ${table}`).catch((e: { code?: string }) => console.warn(`VACUUM (FULL, ANALYZE) ${table} failed (${e.code ?? "unknown"}): run it by hand.`));
+}
+
+/**
+ * The old hashes stay in the tables' files until those are written anew, and backups may copy the
+ * files. PostgreSQL's notes on what's in each column (pg_statistic) have some of them as well: setting
+ * a column's type drops those, even to the type it has. Tried again at every start until it has worked.
+ */
+async function cleanUp(db: Db): Promise<void> {
+  const [{ dirty }] = await db.query<{ dirty: boolean }>("SELECT dirty FROM hash_key_check");
+  if (!dirty) return;
+  try {
+    // Anyone else's VACUUM of pg_statistic is skipped with no more than a notice.
+    const [{ may }] = await db.query<{ may: boolean }>("SELECT pg_has_role(datdba, 'USAGE') AS may FROM pg_database WHERE datname = current_database()");
+    if (!may) throw new Error("the API's login doesn't own the database");
+    for (const [table, column] of [["users", "card_hash"], ["left_blocks", "left_card"], ["reports", "left_card"]]) {
+      await db.query(`ALTER TABLE ${table} ALTER COLUMN ${column} TYPE text`);
+      await db.query(`VACUUM (FULL) ${table}`);
+    }
+    await db.query("VACUUM (FULL) pg_catalog.pg_statistic");
+    await db.query("UPDATE hash_key_check SET dirty = false");
+  } catch (e) {
+    const { code, message } = e as { code?: string; message: string };
+    console.warn(`Older ID card hashes may still be in the database's files: cleaning up failed (${code ?? message}). It's tried again at the next start.`);
   }
 }

@@ -334,7 +334,9 @@ CREATE INDEX IF NOT EXISTS id_checks_inbox ON id_checks (inbox);
 -- Which HASH_KEY_FILE this database was used with (see hashKey.ts): something made with the key, never the key. One row.
 CREATE TABLE IF NOT EXISTS hash_key_check (
   one    boolean PRIMARY KEY DEFAULT true CHECK (one),
-  value  text NOT NULL
+  value  text NOT NULL,
+  -- Hashes from before the key were replaced, and may still be in the tables' files.
+  dirty  boolean NOT NULL DEFAULT false
 );
 `;
 

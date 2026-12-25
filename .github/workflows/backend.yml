@@ -54,16 +54,18 @@ jobs:
           sql "ANALYZE users"
           test "$(files)" -gt 1
           docker compose stop api
-          run() { docker compose run --rm --no-deps -T -v /tmp/keys:/keys:ro "$@"; }
+          # With the API's own login, as in deploy/.
+          docker compose exec -T -e API_DB_PASSWORD=api db psql -v ON_ERROR_STOP=1 -q -U vindhu -d postgres < deploy/initdb/api-role.psql
+          run() { docker compose run --rm --no-deps -T -v /tmp/keys:/keys:ro -e DATABASE_URL=postgres://vindhu_api:api@db:5432/vindhu "$@"; }
           run -d --name keyed -e HASH_KEY_FILE=/keys/a api
           for i in $(seq 1 30); do docker logs keyed 2>&1 | grep -q 'Server listening' && break; sleep 1; done
           docker logs keyed 2>&1 | tee /tmp/keyed.log; grep -q '300 older ID card hash' /tmp/keyed.log; grep -q 'Server listening' /tmp/keyed.log
-          if grep -q 'VACUUM' /tmp/keyed.log; then exit 1; fi
+          test "$(sql 'SELECT dirty FROM hash_key_check')" = f
           docker stop keyed
           test "$(sql "SELECT count(*) FROM users WHERE card_hash ~ '^k1:[0-9a-f]{64}$'")" = 300
           test "$(files)" = 0
           for key in "" /keys/b /keys/none; do
-            if out=$(timeout 60 docker compose run --rm --no-deps -T -v /tmp/keys:/keys:ro -e HASH_KEY_FILE="$key" api 2>&1); then echo "started with '$key'"; exit 1; else test $? != 124; fi
+            if out=$(run -e HASH_KEY_FILE="$key" api timeout 60 node dist/index.js 2>&1); then echo "started with '$key'"; exit 1; else code=$?; test $code != 124 -a $code != 143; fi
             echo "$out" | grep HASH_KEY_FILE
           done
           test "$(sql "SELECT count(*) FROM users WHERE card_hash ~ '^k1:[0-9a-f]{64}$'")" = 300

@@ -85,6 +85,30 @@ describe("hashes with the key", () => {
     expect(await all()).toEqual(after);
   });
 
+  it("clears the older ones out of PostgreSQL's notes, and tries that again until it worked", async () => {
+    for (let n = 0; n < 60; n++) await person(older(`S${n}`));
+    // Notes about rows that are gone by now stay too.
+    const [her] = await db.query<{ id: string }>("SELECT id FROM users LIMIT 1");
+    await db.query("INSERT INTO left_blocks (blocker, left_hash, left_card, listed, created_at) SELECT $1, n, md5(n::text), true, now() FROM generate_series(1, 60) n", [her.id]);
+    await db.exec("ANALYZE users; ANALYZE left_blocks; DELETE FROM left_blocks");
+    const notes = () => db.query("SELECT 1 FROM pg_stats WHERE tablename IN ('users', 'left_blocks') AND attname IN ('card_hash', 'left_card')");
+    const dirty = async () => (await db.query<{ dirty: boolean }>("SELECT dirty FROM hash_key_check"))[0].dirty;
+    expect(await notes()).toHaveLength(2);
+    const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const real = db.query;
+    db.query = (async (sql: string, params?: unknown[]) => {
+      if (sql.startsWith("VACUUM")) throw new Error("stopped");
+      return real(sql, params);
+    }) as Db["query"];
+    await useHashKey(db, key);
+    expect([await dirty(), warned.mock.calls.length]).toEqual([true, 1]);
+    db.query = real;
+    await useHashKey(db, key);
+    expect([await dirty(), warned.mock.calls.length, await notes()]).toEqual([false, 1, []]);
+    // The one card to one account rule came through it.
+    await expect(person(newer("S1"))).rejects.toThrow();
+  });
+
   it("keeps one card to one account when an older server ran in between", async () => {
     const first = await person(older("B1"));
     await useHashKey(db, key);
