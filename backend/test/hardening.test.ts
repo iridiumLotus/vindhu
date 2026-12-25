@@ -707,7 +707,8 @@ describe("a chat setup that was never finished", () => {
     expect(await setUp(thief)).toBe("200 ok");
     // The same sign-in an hour later.
     const later = sign(p.id, 3600);
-    await db.query("UPDATE users SET matrix_setup_iat = matrix_setup_iat - 3595, tokens_valid_after = NULL WHERE id = $1", [p.id]);
+    const { iat } = app.jwt.decode<{ iat: number }>(later)!;
+    await db.query("UPDATE users SET matrix_setup_iat = $2, tokens_valid_after = NULL WHERE id = $1", [p.id, iat]);
     expect(await setUp(later)).toBe("403 fresh_sign_in_required");
     expect(await setUp(later, true)).toBe("403 fresh_sign_in_required");
   });
