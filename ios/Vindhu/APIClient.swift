@@ -73,7 +73,7 @@ final class APIClient: @unchecked Sendable {
     private struct InterestsResponse: Decodable { var interests: [Interest] }
     private struct MatchesResponse: Decodable { var matches: [Match] }
     private struct RoomResponse: Decodable { var roomId: String? }
-    struct Evidence: Encodable { var sender: String; var body: String; var timestamp: Int64 }
+    struct Evidence: Encodable { var sender: String; var body: String; var timestamp: Int64; var edited: Bool? }
     private struct ReportBody: Encodable { var userId: String; var reason: String; var details: String; var evidence: [Evidence]? }
 
     /// Emails a 6-digit sign-in code. Testers get it back as `devCode`.

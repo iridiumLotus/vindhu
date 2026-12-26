@@ -21,6 +21,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -41,6 +42,14 @@ import org.vindhu.app.ui.LocalContainer
 /** Longest report description the API accepts. */
 private const val REPORT_DETAILS_MAX = 2000
 
+/** Messages listed at first, and added each time earlier ones are asked for. */
+private const val MESSAGES_OFFERED = 20
+/** The most messages the API takes with a report. */
+private const val MESSAGES_PICKED_MAX = 50
+
+/** What a ticked message is remembered by. */
+private fun ChatMessage.pick() = "$timestamp $isOwn ${body.hashCode()}"
+
 /**
  * Reports [profile], and blocks them too if ticked. With [messages] (from a chat), some of them can
  * be added. [onDone] gets whether they were blocked, and what to tell the user.
@@ -56,15 +65,17 @@ fun ReportDialog(profile: Profile, messages: List<ChatMessage>? = null, onDismis
     var reason by rememberSaveable { mutableStateOf<ReportReason?>(null) }
     var details by rememberSaveable { mutableStateOf("") }
     var alsoBlock by rememberSaveable { mutableStateOf(false) }
-    // Evidence is opt-in: nothing is ticked until the user picks it.
-    var picked by remember { mutableStateOf(setOf<String>()) }
+    // Evidence is opt-in: nothing is ticked until the user picks it. Not kept by the messages' ids:
+    // those can belong to other messages once the phone was turned.
+    var picked by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    var offered by rememberSaveable { mutableIntStateOf(MESSAGES_OFFERED) }
     val detailsRequired = reason == ReportReason.Other
 
     fun send(why: ReportReason) {
         busy = true
         error = null
         scope.launch {
-            runCatching { repo.report(profile.id, why, details.trim(), messages.orEmpty().filter { it.id in picked }) }
+            runCatching { repo.report(profile.id, why, details.trim(), messages.orEmpty().filter { it.pick() in picked }.takeLast(MESSAGES_PICKED_MAX)) }
                 .onSuccess {
                     val blocked = alsoBlock && runCatching { repo.block(profile.id) }.isSuccess
                     onDone(
@@ -127,23 +138,30 @@ fun ReportDialog(profile: Profile, messages: List<ChatMessage>? = null, onDismis
                     if (messages.isEmpty()) {
                         Text("No messages to share.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
                     }
-                    messages.asReversed().forEach { m ->
-                        val on = m.id in picked
+                    if (picked.size >= MESSAGES_PICKED_MAX) {
+                        Text("You can share up to $MESSAGES_PICKED_MAX messages.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
+                    }
+                    messages.takeLast(offered).asReversed().forEach { m ->
+                        val pick = m.pick()
+                        val on = pick in picked
                         Row(
                             Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                                .toggleable(on, role = Role.Checkbox) { picked = if (it) picked + m.id else picked - m.id },
+                                .toggleable(on, enabled = on || picked.size < MESSAGES_PICKED_MAX, role = Role.Checkbox) { picked = ArrayList(if (it) picked + pick else picked - pick) },
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Checkbox(on, onCheckedChange = null, modifier = Modifier.padding(end = 12.dp))
                             Column(Modifier.weight(1f)) {
-                                Text(if (m.isOwn) "You" else profile.displayName, style = MaterialTheme.typography.labelMedium, color = muted)
+                                Text((if (m.isOwn) "You" else profile.displayName) + if (m.edited) " · Edited" else "", style = MaterialTheme.typography.labelMedium, color = muted)
                                 // A photo itself is never shared with us, only the fact that one was sent.
                                 Text(
-                                    if (m.photo != null) "📷 Photo" else m.body,
+                                    if (m.photo != null) "📷 Photo" else m.body.take(300),
                                     style = MaterialTheme.typography.bodyMedium, maxLines = 3, overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
+                    }
+                    if (messages.size > offered) {
+                        TextButton({ offered += MESSAGES_OFFERED }) { Text("Show earlier messages") }
                     }
                 }
                 error?.let {

@@ -74,7 +74,7 @@ class ApiClient(
     @Serializable data class MatchesResponse(val matches: List<Match>)
     @Serializable data class RoomBody(val roomId: String)
     @Serializable data class RoomResponse(val roomId: String?)
-    @Serializable data class Evidence(val sender: String, val body: String, val timestamp: Long)
+    @Serializable data class Evidence(val sender: String, val body: String, val timestamp: Long, val edited: Boolean? = null)
     @Serializable data class ReportBody(val userId: String, val reason: String, val details: String, val evidence: List<Evidence>?)
     @Serializable data class Ok(val ok: Boolean? = null)
 

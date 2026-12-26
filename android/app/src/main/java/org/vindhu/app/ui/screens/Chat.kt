@@ -659,7 +659,7 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
         // As they were when the report was opened: taking one back now doesn't take it out of the report.
         val shareable = remember(messages.isEmpty()) {
             // Only real, readable messages can be shared, and nothing is shared unless picked.
-            messages.filter { !it.pending && !it.failed && !it.undecryptable && !it.identityChanged && !it.removed }.takeLast(20)
+            messages.filter { !it.pending && !it.failed && !it.undecryptable && !it.identityChanged && !it.removed }
         }
         ReportDialog(
             match.profile,
@@ -724,6 +724,19 @@ private fun IdentityChangedBanner(name: String, onTrust: () -> Unit) {
     }
 }
 
+/** The start of a message too long to show at once, which would make the chat slow; null for one that isn't. */
+internal fun String.start(): String? {
+    var end = minOf(length, LONG_MESSAGE)
+    var lines = 0
+    for (i in 0 until end) if (this[i] == '\n' && ++lines == LONG_MESSAGE_LINES) { end = i; break }
+    if (end == length) return null
+    if (this[end - 1].isHighSurrogate()) end--
+    return substring(0, end).trimEnd() + "…"
+}
+
+private const val LONG_MESSAGE = 1500
+private const val LONG_MESSAGE_LINES = 30
+
 private fun ChatMessage.day(): LocalDate = Instant.ofEpochMilli(timestamp).atZone(ZoneId.systemDefault()).toLocalDate()
 
 /** "Today", "Yesterday", "Monday 21 December", with the year when it isn't this one. */
@@ -752,16 +765,23 @@ private fun Bubble(
     val context = LocalContext.current
     // 12 or 24 hours, as set on the phone.
     val time = remember(m.timestamp) { android.text.format.DateFormat.getTimeFormat(context).format(Date(m.timestamp)) }
+    var whole by rememberSaveable(m.id) { mutableStateOf(false) }
+    val start = remember(m.body) { m.body.start() }
+    val shown = if (whole || start == null) m.body else start
     // Screen readers hear who wrote it, the message and when, in one go.
     val spoken = listOfNotNull(
-        "${if (m.isOwn) "You" else theirName}: ${if (m.undecryptable) "waiting for this message's key" else m.body}",
+        "${if (m.isOwn) "You" else theirName}: ${if (m.undecryptable) "waiting for this message's key" else shown}",
+        "Edited".takeIf { m.edited },
         sendStatus(m),
         time,
     ).joinToString(". ")
     Column(Modifier.fillMaxWidth(), horizontalAlignment = if (m.isOwn) Alignment.End else Alignment.Start) {
-        Box(Modifier.semantics(mergeDescendants = true) { contentDescription = spoken }) { BubbleBody(m, onOpenPhoto, onReport, onUnsend, onRetry) }
+        Box(Modifier.semantics(mergeDescendants = true) { contentDescription = spoken }) { BubbleBody(m, shown, onOpenPhoto, onReport, onUnsend, onRetry) }
+        if (start != null) {
+            TextButton({ whole = !whole }) { Text(if (whole) "Show less" else "Show all") }
+        }
         Text(
-            time,
+            if (m.edited) "Edited · $time" else time,
             style = MaterialTheme.typography.labelSmall,
             color = LocalPalette.current.textMuted,
             modifier = Modifier.padding(start = 6.dp, end = 6.dp, top = 2.dp).clearAndSetSemantics {},
@@ -779,7 +799,7 @@ private fun Bubble(
 }
 
 @Composable
-private fun BubbleBody(m: ChatMessage, onOpenPhoto: (ChatPhoto) -> Unit, onReport: () -> Unit, onUnsend: () -> Unit, onRetry: () -> Unit) {
+private fun BubbleBody(m: ChatMessage, shown: String, onOpenPhoto: (ChatPhoto) -> Unit, onReport: () -> Unit, onUnsend: () -> Unit, onRetry: () -> Unit) {
     val palette = LocalPalette.current
     val shape = RoundedCornerShape(
         topStart = 18.dp, topEnd = 18.dp,
@@ -799,7 +819,7 @@ private fun BubbleBody(m: ChatMessage, onOpenPhoto: (ChatPhoto) -> Unit, onRepor
             else PhotoBubble(m, m.photo, shape, onOpen = { onOpenPhoto(m.photo) }, onUnsend = onUnsend, onRetry = onRetry)
             return@Row
         }
-        val text = if (m.undecryptable) "🔒 Waiting for this message's key…" else m.body
+        val text = if (m.undecryptable) "🔒 Waiting for this message's key…" else shown
         val style = MaterialTheme.typography.bodyLarge.let { if (m.undecryptable) it.copy(fontStyle = FontStyle.Italic) else it }
         if (m.isOwn) {
             // A failed message is tapped to try again.
@@ -879,7 +899,6 @@ internal object PhotoMemory {
 
     /**
      * Photos from the other person that were tapped to be seen. Until then each one is covered; see [CoveredPhoto].
-     * The preview counts as well: it's a file of its own, so a new one could come with a photo that was already seen.
      */
     private val shown = mutableStateMapOf<ChatPhoto, Unit>()
 
@@ -893,21 +912,25 @@ internal object PhotoMemory {
     fun seen(match: Match, m: ChatMessage) { m.photo?.let { byMessage[key(match, m)] = it } }
 
     /** The photo [m] had, now forgotten. */
-    fun takenBack(match: Match, m: ChatMessage): ChatPhoto? = byMessage.remove(key(match, m))?.also(::forget)
+    fun takenBack(match: Match, m: ChatMessage): ChatPhoto? = byMessage.remove(key(match, m))?.also { gone += it.source; forget(it) }
+
+    /** Taken back, maybe while it was still being decrypted: these aren't kept any more. */
+    private val gone = HashSet<String>()
+    fun keep(photo: ChatPhoto, key: String, image: ImageBitmap) { if (photo.source !in gone) cache.put(key, image) }
 
     fun forget(photo: ChatPhoto) {
         shown.remove(photo)
-        listOfNotNull(photo.source, photo.thumbnail).forEach { cache.remove(it); cache.remove("$it#t") }
+        listOfNotNull(photo.source, photo.thumbnail).forEach(cache::remove)
     }
 
     operator fun get(key: String): ImageBitmap? = cache.get(key)
-    operator fun set(key: String, value: ImageBitmap) { cache.put(key, value) }
 
     /** On sign-out, account deletion and account switch: no decrypted photo outlives the session. */
     fun clear() {
         cache.evictAll()
         shown.clear()
         byMessage.clear()
+        gone.clear()
     }
 }
 
@@ -915,7 +938,7 @@ internal object PhotoMemory {
 @Composable
 private fun rememberChatPhoto(photo: ChatPhoto, thumbnail: Boolean): Pair<ImageBitmap?, Boolean> {
     val container = LocalContainer.current
-    val key = (if (thumbnail) photo.thumbnail ?: photo.source else photo.source) + if (thumbnail) "#t" else ""
+    val key = if (thumbnail) photo.thumbnail ?: photo.source else photo.source
     var image by remember(key) { mutableStateOf(PhotoMemory[key]) }
     var failed by remember(key) { mutableStateOf(false) }
     LaunchedEffect(key) {
@@ -925,7 +948,7 @@ private fun rememberChatPhoto(photo: ChatPhoto, thumbnail: Boolean): Pair<ImageB
             withContext(Dispatchers.Default) { decodeScaled(bytes)?.asImageBitmap() }
         }.getOrNull()
         if (decoded != null) {
-            PhotoMemory[key] = decoded
+            PhotoMemory.keep(photo, key, decoded)
             image = decoded
         } else {
             failed = true
@@ -936,10 +959,14 @@ private fun rememberChatPhoto(photo: ChatPhoto, thumbnail: Boolean): Pair<ImageB
 
 /** Longest side a received photo is decoded at: a full-size one from another app could need over 100 MB. */
 private const val PHOTO_DECODE_MAX_PX = 2048
+/** A received photo with more pixels than this isn't opened. */
+private const val PHOTO_MAX_PIXELS = 50_000_000L
 
-private fun decodeScaled(bytes: ByteArray): android.graphics.Bitmap? {
+internal fun decodeScaled(bytes: ByteArray): android.graphics.Bitmap? {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    // A small file can hold a picture so large that opening it stops the app. Vindhu never sends one.
+    if (bounds.outWidth.toLong() * bounds.outHeight > PHOTO_MAX_PIXELS) return null
     var sample = 1
     while (maxOf(bounds.outWidth, bounds.outHeight) / sample > PHOTO_DECODE_MAX_PX) sample *= 2
     return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })

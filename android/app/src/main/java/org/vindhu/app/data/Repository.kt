@@ -70,11 +70,14 @@ class RemoteRepository(private val api: ApiClient) : VindhuRepository {
         api.report(
             userId, reason, details,
             evidence.takeIf { it.isNotEmpty() }?.map {
-                ApiClient.Evidence(if (it.isOwn) "me" else "them", it.body, it.timestamp)
+                ApiClient.Evidence(if (it.isOwn) "me" else "them", it.body.take(EVIDENCE_BODY_MAX), it.timestamp, true.takeIf { _ -> it.edited })
             },
         )
     override suspend fun deleteAccount() = api.deleteAccount()
 }
+
+/** The server keeps this much of a message in a report. */
+private const val EVIDENCE_BODY_MAX = 4000
 
 class DemoRepository : VindhuRepository {
     private var myProfile: Profile? = DemoData.me.copy(paused = false)

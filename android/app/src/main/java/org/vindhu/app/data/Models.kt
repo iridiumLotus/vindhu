@@ -167,6 +167,8 @@ data class ChatMessage(
     val removed: Boolean = false,
     /** I'm taking it back, and the server hasn't confirmed yet. */
     val removing: Boolean = false,
+    /** Its text or photo was replaced after it was sent. Vindhu never does that; a modified app can. */
+    val edited: Boolean = false,
 )
 
 /**

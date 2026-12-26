@@ -51,6 +51,8 @@ struct ChatView: View {
     /// My message that was held down, to take it back.
     @State private var unsending: ChatMessage?
     @State private var removing: Set<String> = []
+    /// Long messages that are shown whole, by id.
+    @State private var whole: Set<String> = []
     /// My own photos on screen, by message id: the copy shown while it was sent goes once it's sent or deleted.
     @State private var myPhotos: [String: ChatPhoto] = [:]
     /// What could be added to the report when it was opened: taking a message back now doesn't take it out.
@@ -353,7 +355,7 @@ struct ChatView: View {
 
     private var reportCandidates: [ChatMessage] {
         if reportOpen && !reportable.isEmpty { return reportable }
-        return Array(messages.filter { !$0.pending && !$0.failed && !$0.undecryptable && !$0.identityChanged && !$0.removed }.suffix(20))
+        return messages.filter { !$0.pending && !$0.failed && !$0.undecryptable && !$0.identityChanged && !$0.removed }
     }
 
     /// Questions before an action: moving chats, signing in again, unmatching, blocking.
@@ -558,17 +560,26 @@ struct ChatView: View {
     /// Who wrote it, the message, and when, for VoiceOver.
     private func spoken(_ m: ChatMessage) -> String {
         let who = m.isOwn ? "You" : current.profile.displayName
-        let text = m.undecryptable ? "waiting for this message's key" : m.body
-        return ["\(who): \(text)", sendStatus(m), time(m)].compactMap { $0 }.joined(separator: ". ")
+        let text = m.undecryptable ? "waiting for this message's key" : shown(m)
+        return ["\(who): \(text)", m.edited ? "Edited" : nil, sendStatus(m), time(m)].compactMap { $0 }.joined(separator: ". ")
     }
 
     /// 12 or 24 hours, as set on the phone.
     private func time(_ m: ChatMessage) -> String { m.timestamp.formatted(date: .omitted, time: .shortened) }
 
+    /// A message too long to show at once would make the chat slow: its start, unless all of it was asked for.
+    private func shown(_ m: ChatMessage) -> String { whole.contains(m.id) ? m.body : m.body.messageStart ?? m.body }
+
     private func bubble(_ m: ChatMessage, backupNote: Bool) -> some View {
         VStack(alignment: m.isOwn ? .trailing : .leading, spacing: 3) {
             bubbleBody(m)
-            Text(time(m))
+            if m.body.messageStart != nil {
+                Button(whole.contains(m.id) ? "Show less" : "Show all") { whole.formSymmetricDifference([m.id]) }
+                    .font(.footnote.weight(.medium))
+                    .frame(minHeight: 44)
+                    .padding(.horizontal, 6)
+            }
+            Text(m.edited ? "Edited · \(time(m))" : time(m))
                 .font(.caption2)
                 .foregroundStyle(Palette.muted)
                 .padding(.horizontal, 6)
@@ -590,7 +601,7 @@ struct ChatView: View {
 
     @ViewBuilder
     private func bubbleBody(_ m: ChatMessage) -> some View {
-        let text = m.undecryptable ? "🔒 Waiting for this message's key…" : m.body
+        let text = m.undecryptable ? "🔒 Waiting for this message's key…" : shown(m)
         HStack {
             if m.isOwn { Spacer(minLength: 60) }
             if m.removed {
@@ -749,6 +760,25 @@ private struct Unsendable: ViewModifier {
     }
 }
 
+private extension String {
+    /// The start of a message that's too long to show at once; nil for one that isn't.
+    var messageStart: String? {
+        // Counted in bytes, which is instant, and stops early whatever comes after.
+        guard utf8.count > 1500 || utf8.lazy.filter({ $0 == 10 }).prefix(30).count == 30 else { return nil }
+        var end = unicodeScalars.startIndex, count = 0, lines = 0
+        while end != unicodeScalars.endIndex, count < 1500 {
+            if unicodeScalars[end] == "\n" {
+                lines += 1
+                if lines == 30 { break }
+            }
+            count += 1
+            end = unicodeScalars.index(after: end)
+        }
+        guard end != unicodeScalars.endIndex else { return nil }
+        return String(unicodeScalars[..<end]).trimmingCharacters(in: .whitespacesAndNewlines) + "…"
+    }
+}
+
 /// The day a message was sent, for the headings between days.
 private func chatDay(_ date: Date) -> Date { Calendar.current.startOfDay(for: date) }
 
@@ -827,7 +857,7 @@ private struct ChatPhotoImage: View {
     @State private var image: UIImage?
     @State private var failed = false
 
-    private var key: String { (thumbnail ? photo.thumbnail ?? photo.source : photo.source) + (thumbnail ? "#t" : "") }
+    private var key: String { thumbnail ? photo.thumbnail ?? photo.source : photo.source }
 
     var body: some View {
         ZStack {

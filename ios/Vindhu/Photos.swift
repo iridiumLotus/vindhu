@@ -31,11 +31,18 @@ func preparePhoto(_ data: Data) async throws -> PreparedPhoto {
 /// A received photo, decoded at most `displayMaxPx` on its longest side: a photo from a modified
 /// app could be huge, and decoding it whole could run the phone out of memory.
 func displayImage(_ data: Data) -> UIImage? {
-    guard let image = downscaled(data, maxPx: displayMaxPx) else { return nil }
+    // A small file can hold a picture so large that opening it stops the app. Vindhu never sends one.
+    guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+          let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+          let width = info[kCGImagePropertyPixelWidth] as? Int, let height = info[kCGImagePropertyPixelHeight] as? Int,
+          width > 0, height > 0, width <= displayMaxPixels / height,
+          let image = downscaled(data, maxPx: displayMaxPx) else { return nil }
     return UIImage(cgImage: image)
 }
 
 private let displayMaxPx = 2048
+/// A received photo with more pixels than this isn't opened.
+private let displayMaxPixels = 50_000_000
 
 /// Decodes straight to the target size (never the whole camera image), turned upright.
 private func downscaled(_ data: Data, maxPx: Int) -> CGImage? {
@@ -95,7 +102,6 @@ enum PhotoMemory {
     @MainActor static func forget(_ photo: ChatPhoto) {
         for key in [photo.source, photo.thumbnail].compactMap({ $0 }) {
             cache.removeObject(forKey: key as NSString)
-            cache.removeObject(forKey: "\(key)#t" as NSString)
         }
         ShownPhotos.shared.forget(photo)
     }
@@ -109,8 +115,7 @@ enum PhotoMemory {
 }
 
 /// Photos from the other person that were tapped to be seen, while the app runs. Until then each
-/// one is covered; see `CoveredPhoto`. The preview counts as well: it's a file of its own, so a
-/// new one could come with a photo that was already seen.
+/// one is covered; see `CoveredPhoto`.
 @MainActor
 @Observable
 final class ShownPhotos {

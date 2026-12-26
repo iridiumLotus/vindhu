@@ -850,8 +850,12 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         guard case .msgLike(let message) = content else { return false }
         switch message.kind {
         case .message(let text):
-            if case .other = text.msgType { return false }
-            return true
+            switch text.msgType {
+            case .other: return false
+            // The chat leaves these out (see `message(from:)`), so it couldn't take away the dot for one.
+            case .image(let image): return isEncryptedMedia(image.source.toJson())
+            default: return true
+            }
         case .unableToDecrypt:
             return true
         // Shown as removed; it can still be the news they hadn't seen.
@@ -1307,8 +1311,13 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
             if NetworkMonitor.shared.isOnline { throw WrongRecoveryKeyError() }
             throw error
         }
-        Self.saveRecoveryKey(key, owner: try? c.userId())
-        backup.set(.on)
+        let owner = try c.userId()
+        clientLock.withLockUnchecked {
+            // Someone else may have signed in while the server checked the key.
+            guard Self.savedSession()?.userId == owner else { return }
+            Self.saveRecoveryKey(key, owner: owner)
+            backup.set(.on)
+        }
     }
 
     func startFresh() async throws {
@@ -1323,8 +1332,14 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
             try await handle.reset(auth: .password(passwordDetails: AuthDataPasswordDetails(
                 identifier: userId, password: password, session: session)))
         }
-        Self.saveRecoveryKey(nil, owner: nil)
-        await createBackup(enc, owner: try c.userId())
+        let owner = try c.userId()
+        // As above: the key of whoever signed in since then stays.
+        let mine = clientLock.withLockUnchecked { () -> Bool in
+            guard Self.savedSession()?.userId == owner else { return false }
+            Self.saveRecoveryKey(nil, owner: nil)
+            return true
+        }
+        if mine { await createBackup(enc, owner: owner) }
     }
 
     /// Finds the match's room, creating it (and recording it with the API) the first time, and
@@ -2180,7 +2195,8 @@ private final class TimelineCollector: TimelineListener, @unchecked Sendable {
                 // Our own photo, while it uploads, points at a local copy: only what came back from
                 // the server is checked.
                 guard event.localSendState != nil || isEncryptedMedia(source) else { return nil }
-                let thumbnail = image.info?.thumbnailSource?.toJson()
+                // Only my own: a preview from a modified app could be another picture than the photo.
+                let thumbnail = event.isOwn ? image.info?.thumbnailSource?.toJson() : nil
                 photo = ChatPhoto(
                     source: source,
                     thumbnail: thumbnail.flatMap { isEncryptedMedia($0) ? $0 : nil },
@@ -2190,7 +2206,7 @@ private final class TimelineCollector: TimelineListener, @unchecked Sendable {
             }
             return ChatMessage(id: id, body: photo == nil ? message.body : "Photo", isOwn: event.isOwn, timestamp: date,
                                pending: pending, failed: failed, identityChanged: identityChanged, photo: photo,
-                               unconfirmedSender: unconfirmedSender, fromBackup: fromBackup)
+                               unconfirmedSender: unconfirmedSender, fromBackup: fromBackup, edited: message.isEdited)
         case .unableToDecrypt:
             return ChatMessage(id: id, body: "", isOwn: event.isOwn, timestamp: date, undecryptable: true)
         default:

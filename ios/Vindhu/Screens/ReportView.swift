@@ -2,6 +2,8 @@ import SwiftUI
 
 /// Longest report description the API accepts.
 private let reportDetailsMax = 2000
+/// The most messages the API takes with a report.
+private let reportMessagesMax = 50
 
 /// Reports someone, and blocks them too if ticked. From a chat, messages can be added as well.
 private struct ReportSheet: View {
@@ -20,6 +22,8 @@ private struct ReportSheet: View {
     @State private var alsoBlock = false
     // Evidence is opt-in: nothing is ticked until the user picks it.
     @State private var picked: Set<String> = []
+    /// How many messages are listed; earlier ones when asked for.
+    @State private var offered = 20
     @State private var busy = false
     @State private var error: String?
 
@@ -94,20 +98,26 @@ private struct ReportSheet: View {
         if messages.isEmpty {
             Text("No messages to share.").font(.footnote).foregroundStyle(Palette.muted)
         }
-        ForEach(messages.reversed()) { m in messageRow(m) }
+        if picked.count >= reportMessagesMax {
+            Text("You can share up to \(reportMessagesMax) messages.").font(.footnote)
+        }
+        ForEach(messages.suffix(offered).reversed()) { m in messageRow(m) }
+        if messages.count > offered {
+            Button("Show earlier messages") { offered += 20 }.frame(minHeight: 44)
+        }
     }
 
     private func messageRow(_ m: ChatMessage) -> some View {
         let on = picked.contains(m.id)
         return Button {
-            if on { picked.remove(m.id) } else { picked.insert(m.id) }
+            if on { picked.remove(m.id) } else if picked.count < reportMessagesMax { picked.insert(m.id) }
         } label: {
             HStack(alignment: .top, spacing: 12) {
                 tick(on, on: "checkmark.circle.fill")
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(m.isOwn ? "You" : profile.displayName).font(.caption).foregroundStyle(Palette.muted)
+                    Text((m.isOwn ? "You" : profile.displayName) + (m.edited ? " · Edited" : "")).font(.caption).foregroundStyle(Palette.muted)
                     // A photo itself is never shared with us, only the fact that one was sent.
-                    Text(m.photo != nil ? "📷 Photo" : m.body).font(.subheadline).lineLimit(3)
+                    Text(m.photo != nil ? "📷 Photo" : String(m.body.prefix(300))).font(.subheadline).lineLimit(3)
                 }
                 Spacer(minLength: 0)
             }

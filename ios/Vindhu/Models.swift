@@ -252,6 +252,8 @@ struct ChatMessage: Identifiable, Equatable {
     var fromBackup = false
     /// Taken back by whoever sent it: nothing of it is left but who and when.
     var removed = false
+    /// Its text or photo was replaced after it was sent. Vindhu never does that; a modified app can.
+    var edited = false
 
     /// What's left of a message that was taken back.
     static func removed(id: String, isOwn: Bool, timestamp: Date) -> ChatMessage {

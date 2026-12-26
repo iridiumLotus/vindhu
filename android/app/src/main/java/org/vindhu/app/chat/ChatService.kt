@@ -1173,8 +1173,13 @@ class MatrixChatService(
         } catch (e: Exception) {
             throw WrongRecoveryKeyException()
         }
-        store.setRecoveryKey(key, c.userId())
-        backupState.value = BackupStatus.On
+        val owner = c.userId()
+        lock.withLock {
+            // Someone else may have signed in while the server checked the key.
+            if (store.matrixSession()?.userId != owner) return
+            store.setRecoveryKey(key, owner)
+            backupState.value = BackupStatus.On
+        }
     }
 
     // In this service's scope: the card asking for the key closes as soon as the new backup starts.
@@ -1190,8 +1195,13 @@ class MatrixChatService(
             val session = (handle.authType() as? CrossSigningResetAuthType.Uiaa)?.info?.session ?: ""
             handle.reset(AuthData.Password(AuthDataPasswordDetails(c.userId(), password, session)))
         }
-        store.setRecoveryKey(null, null)
-        createBackup(enc, c.userId())
+        val owner = c.userId()
+        lock.withLock {
+            // As above: the key of whoever signed in since then stays.
+            if (store.matrixSession()?.userId != owner) return
+            store.setRecoveryKey(null, null)
+        }
+        createBackup(enc, owner)
     }
 
     /**
@@ -1746,7 +1756,12 @@ internal fun ChatMessage.asRemoved() = ChatMessage(id, "Message removed", isOwn,
 /** A message the chat shows: not someone joining, or a request to check the chat's security. */
 private fun TimelineItemContent.isShownMessage(): Boolean =
     when (val kind = (this as? TimelineItemContent.MsgLike)?.content?.kind) {
-        is MsgLikeKind.Message -> kind.content.msgType !is MessageType.Other
+        is MsgLikeKind.Message -> when (val type = kind.content.msgType) {
+            is MessageType.Other -> false
+            // The chat leaves these out (see toMessage), so it couldn't take away the dot for one.
+            is MessageType.Image -> isEncryptedMedia(type.content.source.toJson())
+            else -> true
+        }
         is MsgLikeKind.UnableToDecrypt -> true
         // Shown as removed; it can still be the news they hadn't seen.
         is MsgLikeKind.Redacted -> true
@@ -1789,7 +1804,8 @@ private fun TimelineItem.toMessage(allowedSenders: Set<String>): ChatMessage? {
                 if (event.localSendState == null && !isEncryptedMedia(source)) return null
                 ChatPhoto(
                     source = source,
-                    thumbnail = img.info?.thumbnailSource?.toJson()?.takeIf(::isEncryptedMedia),
+                    // Only my own: a preview from a modified app could be another picture than the photo.
+                    thumbnail = img.info?.thumbnailSource?.toJson()?.takeIf { event.isOwn && isEncryptedMedia(it) },
                     width = img.info?.width?.toInt() ?: 0,
                     height = img.info?.height?.toInt() ?: 0,
                 )
@@ -1801,6 +1817,7 @@ private fun TimelineItem.toMessage(allowedSenders: Set<String>): ChatMessage? {
             identityChanged = (event.localSendState as? EventSendState.SendingFailed)?.error is QueueWedgeError.IdentityViolations,
             unconfirmedSender = unconfirmed,
             fromBackup = fromBackup,
+            edited = kind.content.isEdited,
         )
         is MsgLikeKind.UnableToDecrypt -> ChatMessage(id, "", event.isOwn, ts, undecryptable = true)
         else -> null
