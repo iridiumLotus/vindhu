@@ -36,6 +36,8 @@ export interface IdChecker {
   /** Its name, and what someone agrees to before starting, both shown in the apps. */
   readonly by: string;
   readonly about: string;
+  /** Its own privacy notice for the people it checks, linked from ours. */
+  readonly notice: string;
   /** `token` is all it's told about whose check this is. */
   start(token: string, returnTo: string): Promise<{ sessionId: string; url: string }>;
   look(sessionId: string, token: string): Promise<Seen>;
@@ -67,6 +69,7 @@ const status = (v: Json) => String(v.status ?? "").toLowerCase();
 /** Only through the relay: there's no other way in here, so Didit never sees this server's address. */
 export class DiditChecker implements IdChecker {
   readonly by = "Didit";
+  readonly notice = "https://didit.me/terms/verification-privacy-notice/";
   readonly about: string;
 
   constructor(private readonly settings: DiditSettings) {

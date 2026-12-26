@@ -82,8 +82,8 @@ export function page(title: string, description: string, body: string, siteUrl =
 </html>`;
 }
 
-/** `idChecksBy`: the company that checks IDs, on servers that offer the "Verified" badge. The same for the pages below. */
-export function privacyPage(contactEmail: string, siteUrl?: string, idChecksBy?: string): string {
+/** `idChecksBy`: the company that checks IDs, on servers that offer the "Verified" badge. The same for the pages below. `idChecksNotice`: its own privacy notice. */
+export function privacyPage(contactEmail: string, siteUrl?: string, idChecksBy?: string, idChecksNotice?: string): string {
   const email = escapeHtml(contactEmail);
   const by = idChecksBy && escapeHtml(idChecksBy);
   return page(
@@ -131,7 +131,7 @@ ${by ? `<tr><td>Only if you ask for the "Verified" badge: your full name as you 
 </ul>
 ${by ? `<p>One more is involved only if you ask for the "Verified" badge:</p>
 <ul>
-<li><strong>${by}</strong> checks your ID and a selfie for us. You send them to ${by}, not to our servers. We don't tell ${by} your name, your email address or anything else from your profile. The result shows us what's on your card. We compare it with the full name you typed and with the birth date and sex on your profile, make the scrambled code from the ID number, and store nothing else from the card. As soon as we have the result, we ask ${by} to delete everything about your check. Our questions to ${by} go through Cloudflare.</li>
+<li><strong>${by}</strong> checks your ID and a selfie for us. You send them to ${by}, not to our servers. We don't tell ${by} your name, your email address or anything else from your profile. The result shows us what's on your card. We compare it with the full name you typed and with the birth date and sex on your profile, make the scrambled code from the ID number, and store nothing else from the card. As soon as we have the result, we ask ${by} to delete everything about your check. Our questions to ${by} go through Cloudflare.${idChecksNotice ? ` How ${by} handles your ID and selfie is explained in its <a href="${escapeHtml(idChecksNotice)}">privacy notice for people who verify</a>.` : ""}</li>
 </ul>
 <p>The badge is optional. It doesn't show that someone is single or honest.</p>
 ` : ""}

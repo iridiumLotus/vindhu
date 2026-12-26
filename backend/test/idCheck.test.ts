@@ -28,7 +28,7 @@ describe("the badge", () => {
   /** What the company knows: the check's state by token, and whom it was asked to forget. */
   const company = { seen: new Map<string, Seen>(), started: [] as string[], forgotten: [] as string[], down: false, keeps: false };
   const checker: IdChecker = {
-    by: "Checker", about: "About it.",
+    by: "Checker", about: "About it.", notice: "https://checker.test/notice/",
     async start(token, returnTo) {
       expect(returnTo).toBe("https://api.vindhu.test/id-check-done");
       company.started.push(token);
@@ -892,6 +892,7 @@ describe("the badge", () => {
       expect(await text(app)).not.toMatch(/undefined|We don't check who people are/);
       expect(await text(without)).not.toMatch(/ID check|Checker|ID number|undefined/);
     }
+    expect((await app.inject({ method: "GET", url: "/privacy" })).body).toContain('How Checker handles your ID and selfie is explained in its <a href="https://checker.test/notice/">privacy notice');
     expect((await without.inject({ method: "GET", url: "/terms" })).body).toContain("We don't check who people are, their background");
     await without.close();
   });
