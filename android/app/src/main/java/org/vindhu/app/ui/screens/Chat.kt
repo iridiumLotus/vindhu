@@ -913,7 +913,7 @@ private fun SafetyNote(idChecked: Boolean) {
 private fun sendStatus(m: ChatMessage): String? = when {
     m.removing -> "Removing…"
     m.identityChanged -> "Held · not sent"
-    m.failed -> "Not sent · tap to retry"
+    m.failed -> "Not sent · tap to retry, hold to delete"
     m.pending -> "Sending…"
     else -> null
 }

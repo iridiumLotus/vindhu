@@ -669,7 +669,7 @@ struct ChatView: View {
     private func sendStatus(_ m: ChatMessage) -> String? {
         if removing.contains(m.id) && !m.removed { return "Removing…" }
         if m.identityChanged { return "Held · not sent" }
-        if m.failed { return "Not sent · tap to retry" }
+        if m.failed { return "Not sent · tap to retry, hold to delete" }
         if m.pending { return "Sending…" }
         return nil
     }
