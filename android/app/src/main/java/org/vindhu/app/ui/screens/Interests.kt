@@ -42,6 +42,7 @@ import org.vindhu.app.data.InterestBox
 import org.vindhu.app.data.Profile
 import org.vindhu.app.data.place
 import org.vindhu.app.data.userMessage
+import org.vindhu.app.ui.underTabBar
 import org.vindhu.app.ui.LocalContainer
 import org.vindhu.app.ui.components.Avatar
 import org.vindhu.app.ui.components.CenteredMessage
@@ -225,7 +226,7 @@ fun InterestsScreen(
                 },
             )
             else -> LazyColumn(
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 110.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = underTabBar(100.dp)),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 items(rows, key = { it.id }) { p ->

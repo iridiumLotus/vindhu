@@ -23,7 +23,10 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -62,6 +65,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
@@ -366,6 +370,13 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
         )
     }
 }
+
+/**
+ * Room to leave under a tab's content so that the tab bar doesn't cover its end. The bar sits above the
+ * phone's own navigation, which is twice as high with three buttons as with gestures.
+ */
+@Composable
+internal fun underTabBar(space: Dp): Dp = space + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
 private val overlayJson = Json { ignoreUnknownKeys = true }
 

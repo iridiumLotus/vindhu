@@ -30,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import org.vindhu.app.data.Match
+import org.vindhu.app.ui.underTabBar
 import org.vindhu.app.ui.LocalContainer
 import org.vindhu.app.ui.components.Avatar
 import org.vindhu.app.ui.components.CenteredMessage
@@ -80,7 +81,7 @@ fun ChatsScreen(onOpen: (Match) -> Unit, autoOpen: Int?, onAutoOpened: () -> Uni
             list == null -> Loading()
             list.isEmpty() -> CenteredMessage("No matches yet", "When an interest is accepted, you can chat here for free.")
             else -> LazyColumn(
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 110.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = underTabBar(100.dp)),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 items(list, key = { it.id }) { m ->

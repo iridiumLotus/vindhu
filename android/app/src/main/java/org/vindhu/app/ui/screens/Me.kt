@@ -36,6 +36,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import org.vindhu.app.ui.underTabBar
 import org.vindhu.app.ui.glass.ActionButton
 import org.vindhu.app.ui.glass.GlassIconButton
 import org.vindhu.app.ui.glass.TextInput
@@ -142,7 +143,7 @@ fun MeScreen(
         }
         Spacer(Modifier.height(16.dp))
         AboutSection()
-        Spacer(Modifier.height(120.dp))
+        Spacer(Modifier.height(underTabBar(100.dp)))
     }
 
     if (confirmDelete) {

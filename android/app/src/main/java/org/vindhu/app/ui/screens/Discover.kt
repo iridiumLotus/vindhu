@@ -8,6 +8,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
+import org.vindhu.app.ui.underTabBar
 import org.vindhu.app.ui.MaritalOptions
 import org.vindhu.app.ui.lookingForOptions
 import androidx.compose.foundation.systemGestureExclusion
@@ -322,7 +323,7 @@ fun DiscoverScreen(
                     VerticalPager(
                         state = pager,
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 100.dp),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = underTabBar(84.dp)),
                         // Wide enough that the next card starts below the screen instead of under the tab bar.
                         pageSpacing = 120.dp,
                         key = { profiles[it].id },
