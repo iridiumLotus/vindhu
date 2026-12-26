@@ -2190,7 +2190,8 @@ private final class TimelineCollector: TimelineListener, @unchecked Sendable {
             if case .image = message.msgType, event.localSendState != nil { leftOut = false }
             if leftOut {
                 // Changed into something the chat leaves out, by a modified app: it was there, so it doesn't just vanish.
-                return message.isEdited ? .removed(id: id, isOwn: event.isOwn, timestamp: date) : nil
+                if message.isEdited { return .removed(id: id, isOwn: event.isOwn, timestamp: date) }
+                return nil
             }
             var pending = false
             var failed = false
