@@ -478,6 +478,8 @@ export function createIdChecks(deps: {
       if (!checker || !hashKey) return { error: "try_later" as const };
       if (!(await by.works())) return { error: "unauthorized" as const };
       await lookAgain(uid);
+      // That look may just have closed the account: no new check, and no name, for someone under 18.
+      if (!(await by.works())) return { error: "unauthorized" as const };
       const now = await state(uid);
       if (now.state === "checked") return { error: "already_checked" as const };
       // Said before a check is spent on it.

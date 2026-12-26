@@ -135,7 +135,9 @@ class VindhuMatchGate:
         if event.type != "m.room.encrypted" or event.is_state() or event.sender in self._admins:
             return
         relation = event.content.get("m.relates_to")
-        if isinstance(relation, Mapping) and relation.get("rel_type") in _NOT_NEWS:
+        kind = relation.get("rel_type") if isinstance(relation, Mapping) else None
+        # It comes from the sender's app, so it can be anything, also something a set can't look up.
+        if isinstance(kind, str) and kind in _NOT_NEWS:
             return
         # In the background: the message is on its way already and never waits for this.
         self._api.run_as_background_process(

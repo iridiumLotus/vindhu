@@ -311,6 +311,16 @@ describe("the badge", () => {
     expect(report).toMatchObject({ reported: p.id, reporter: null, reason: "underage", status: "open", from_id_check: true });
     expect(report!.details).not.toContain(young);
     expect(await db.query("SELECT 1 FROM users WHERE id = $1", [p.id])).toHaveLength(1);
+
+    // Asking for another check, before anyone looked at that one, closes it as well and starts nothing.
+    const q = await person("male");
+    await start(q);
+    says(card("A2", "male", young));
+    const before = company.started.length;
+    expect((await start(q)).status).toBe(401);
+    expect(company.started).toHaveLength(before);
+    expect(await db.query("SELECT 1 FROM profiles WHERE user_id = $1 AND full_name IS NOT NULL", [q.id])).toHaveLength(0);
+    expect(await db.query("SELECT 1 FROM reports WHERE reported = $1", [q.id])).toHaveLength(1);
   });
 
   it("never takes trouble at the company for a no", async () => {
