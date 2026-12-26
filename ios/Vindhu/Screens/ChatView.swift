@@ -238,7 +238,11 @@ struct ChatView: View {
             if new == .interacting { following = false }
             if new == .idle, atEnd || old == .interacting || old == .decelerating { following = atEnd }
         }
-        .defaultScrollAnchor(.bottom)
+        .defaultScrollAnchor(.bottom, for: .initialOffset)
+        .defaultScrollAnchor(.bottom, for: .alignment)
+        // After a tap on the status bar the list still counts as at its end, and would go there when earlier
+        // messages come in.
+        .defaultScrollAnchor(following ? .bottom : nil, for: .sizeChanges)
         .scrollDismissesKeyboard(.interactively)
         .scrollEdgeEffectStyle(.soft, for: .all)
         .appBackground()
