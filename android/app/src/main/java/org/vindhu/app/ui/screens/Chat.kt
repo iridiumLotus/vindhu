@@ -734,8 +734,8 @@ internal fun String.start(): String? {
     return substring(0, end).trimEnd() + "…"
 }
 
-private const val LONG_MESSAGE = 1500
-private const val LONG_MESSAGE_LINES = 30
+private const val LONG_MESSAGE = 800
+private const val LONG_MESSAGE_LINES = 15
 
 private fun ChatMessage.day(): LocalDate = Instant.ofEpochMilli(timestamp).atZone(ZoneId.systemDefault()).toLocalDate()
 

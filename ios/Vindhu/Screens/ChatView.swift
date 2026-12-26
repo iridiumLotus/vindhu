@@ -764,12 +764,12 @@ private extension String {
     /// The start of a message that's too long to show at once; nil for one that isn't.
     var messageStart: String? {
         // Counted in bytes, which is instant, and stops early whatever comes after.
-        guard utf8.count > 1500 || utf8.lazy.filter({ $0 == 10 }).prefix(30).count == 30 else { return nil }
+        guard utf8.count > 800 || utf8.lazy.filter({ $0 == 10 }).prefix(15).count == 15 else { return nil }
         var end = unicodeScalars.startIndex, count = 0, lines = 0
-        while end != unicodeScalars.endIndex, count < 1500 {
+        while end != unicodeScalars.endIndex, count < 800 {
             if unicodeScalars[end] == "\n" {
                 lines += 1
-                if lines == 30 { break }
+                if lines == 15 { break }
             }
             count += 1
             end = unicodeScalars.index(after: end)

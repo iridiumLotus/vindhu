@@ -10,14 +10,14 @@ class LongMessageTest {
     fun `ordinary messages are shown whole`() {
         assertNull("".start())
         assertNull("Hello\n\nHow are you?".start())
-        assertNull("a".repeat(1500).start())
+        assertNull("a".repeat(800).start())
     }
 
     @Test
     fun `long ones show their start`() {
-        assertEquals("a".repeat(1500) + "…", "a".repeat(1501).start())
-        assertEquals("a".repeat(1499) + "…", ("a".repeat(1499) + "\uD83D\uDE00").start())
+        assertEquals("a".repeat(800) + "…", "a".repeat(801).start())
+        assertEquals("a".repeat(799) + "…", ("a".repeat(799) + "\uD83D\uDE00").start())
         assertEquals("…", "\n".repeat(60_000).start())
-        assertEquals((1..30).joinToString("\n") + "…", (1..500).joinToString("\n").start())
+        assertEquals((1..15).joinToString("\n") + "…", (1..500).joinToString("\n").start())
     }
 }

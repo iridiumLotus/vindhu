@@ -2048,6 +2048,13 @@ private final class IgnoreRecoveryProgress: EnableRecoveryProgressListener, @unc
     func onUpdate(status: EnableRecoveryProgress) {}
 }
 
+/// Whether a media source is an encrypted file. Unencrypted media in a chat could only come from
+/// a modified app (and the server could read it), so it isn't shown.
+private func isEncryptedMedia(_ json: String) -> Bool {
+    guard let object = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] else { return false }
+    return object["file"] != nil
+}
+
 /// Applies the SDK's timeline diffs to a local list and publishes chat messages.
 private final class TimelineCollector: TimelineListener, @unchecked Sendable {
     private var items: [TimelineItem] = []
@@ -2137,13 +2144,6 @@ private final class TimelineCollector: TimelineListener, @unchecked Sendable {
         case .truncate(let length): items.removeSubrange(Int(length)...)
         case .reset(let values): items = values
         }
-    }
-
-    /// Whether a media source is an encrypted file. Unencrypted media in a chat could only come from
-    /// a modified app (and the server could read it), so it isn't shown.
-    private static func isEncryptedMedia(_ json: String) -> Bool {
-        guard let object = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] else { return false }
-        return object["file"] != nil
     }
 
     private static func message(from item: TimelineItem, allowedSenders: Set<String>) -> ChatMessage? {
