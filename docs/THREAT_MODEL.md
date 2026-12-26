@@ -12,7 +12,7 @@ Every room is created encrypted, and Synapse also enforces `encryption_enabled_b
 
 | Data | Why |
 |---|---|
-| Email address | Sign-in. Also kept in a simple form (without the dots or +tags its provider ignores), so one inbox has one account. New accounts need an address from a big mail provider, which keeps throwaway addresses out but not someone with several real ones. Never shown to other users. |
+| Email address | Sign-in. Also kept in a simple form (without the dots or +tags its provider ignores), so the same address can't be used for a second account. The same name at another domain of that provider counts as another address. New accounts need an address from a big mail provider, which keeps throwaway addresses out but not someone with several real ones. Never shown to other users. |
 | Profile (name, age, atoll, island, job, education, height, marital status, about, optional lifestyle answers and interests) | The server shows it to possible matches and filters on it. |
 | Interests, favourites, matches, blocks and people someone chose not to see, with timestamps | It has to, to run matching. |
 | That two people were matched, and when it ended, for 7 days after | So that ending the match first doesn't keep messages out of a report. This record doesn't say who ended it. |
@@ -102,7 +102,7 @@ So a forced reset either gets nothing, or makes the victim's matches see a secur
 - People who haven't matched can't invite each other into a room. The Synapse match gate asks the API and **fails closed** if the API is down.
 - Only whoever wrote a message can unsend it. Both people in a chat have the same rights in Matrix, which would let either of them remove the other's messages, so the match gate checks it.
 - Someone taking a break isn't in Discover, and to anyone without a match or an open interest with them the API answers as if they weren't there.
-- Blocking removes the match and stops new invites in either direction. Unblocking doesn't bring the match or its chat back, and an interest that was declined stays declined.
+- Blocking removes the match and stops new invites in either direction. A block also counts when the blocked person deletes their account and has the same card checked on a new one. Someone with two accounts could tell from that that the new account is the same person. Unblocking doesn't bring the match or its chat back, and an interest that was declined stays declined.
 - Federation is off. The homeserver only talks to its own users.
 - Deleting an account erases the profile, interests, matches and blocks, and deactivates the Matrix account with `erase: true`.
 
