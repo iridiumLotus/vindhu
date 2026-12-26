@@ -744,6 +744,15 @@ describe("feedback from the app", () => {
     expect((await give((await someone()).token, { message: "someone else" })).statusCode).toBe(200);
   });
 
+  it("remembers someone's limit through many requests from elsewhere", async () => {
+    const at = (remoteAddress: string) => app.inject({ method: "POST", url: "/v1/auth/email/verify", remoteAddress, payload: {} });
+    let left = "";
+    for (let i = 0; i < 200 && left !== "0"; i++) left = String((await at("198.51.100.9")).headers["x-ratelimit-remaining"]);
+    expect((await at("198.51.100.9")).statusCode).toBe(429);
+    for (let i = 0; i < 5001; i++) await at(`10.${i >> 16}.${(i >> 8) & 255}.${i & 255}`);
+    expect((await at("198.51.100.9")).statusCode).toBe(429);
+  });
+
   it("is limited for everyone together, and one person can't push others off the page", async () => {
     const [many, other] = [await someone(), await someone()];
     await db.query("INSERT INTO feedback (user_id, message, platform, app_version, device, system) SELECT $1, 'many ' || g, 'ios', '1', 'd', 's' FROM generate_series(1, 99) g", [many.id]);

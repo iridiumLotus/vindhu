@@ -434,14 +434,17 @@ describe("the badge", () => {
     });
 
     it("is deleted once when the sweep comes along while that's under way", async () => {
-      await start(await person("male"));
+      const p = await person("male");
+      await start(p);
       says({ state: "over", unused: true });
-      company.keeps = true;
-      await later();
+      const slow = vi.spyOn(checker, "forget").mockImplementation(async () => { await new Promise((r) => setTimeout(r, 300)); throw new Error("down"); });
+      await state(p);
+      await vi.waitFor(() => expect(slow).toHaveBeenCalled());
       await sweep();
-      await vi.waitFor(async () => expect(await db.query("SELECT delete_tries FROM id_checks")).toEqual([{ delete_tries: 1 }]));
-      await new Promise((r) => setTimeout(r, 100));
+      await new Promise((r) => setTimeout(r, 400));
+      expect(slow).toHaveBeenCalledTimes(1);
       expect(await db.query("SELECT delete_tries FROM id_checks")).toEqual([{ delete_tries: 1 }]);
+      slow.mockRestore();
     });
 
     it("is asked about once: a second no answer doesn't make it count", async () => {

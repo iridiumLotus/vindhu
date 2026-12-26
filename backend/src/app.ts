@@ -352,10 +352,14 @@ export async function buildApp(deps: AppDeps) {
 
   await app.register(cors, { origin: false });
   await app.register(jwt, { secret: config.jwtSecret, sign: { expiresIn: `${SIGN_IN_DAYS}d` } });
+  // How many keys each limit remembers. With the default (5,000) requests from many addresses could push someone's out.
+  // Set on each route: the plugin doesn't pass its own on to them. It has to come before the plugin.
+  app.addHook("onRoute", (route) => {
+    const limit = route.config?.rateLimit;
+    if (limit) route.config = { ...route.config, rateLimit: { cache: 50_000, ...limit } };
+  });
   await app.register(rateLimit, {
     global: false,
-    // How many keys each limit remembers. With the default (5,000) requests from many addresses could push someone's out.
-    cache: 50_000,
     keyGenerator: (req) => rateLimitKey(req.ip),
     // Same shape as our other errors; the apps show "try again later" for it.
     errorResponseBuilder: (_req, ctx) => ({ statusCode: ctx.statusCode, message: "try_later" }),
