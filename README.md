@@ -10,6 +10,7 @@ A free, open-source marriage app with end-to-end encrypted chat, for Android and
 - **Chats are end-to-end encrypted.** Messages are encrypted on the phone with the [Matrix](https://matrix.org) protocol. The server only ever stores ciphertext.
 - **Share only what you want.** Only name, gender, age and marital status are required. Your birth date is never shown, and you can hide your name until you and a match both choose to share.
 - **No photos before a match.** Everyone customizes their card with a flower or sea scene and a colour instead. After a match, photos can be sent in the encrypted chat. One you receive stays covered until you tap it.
+- **A "Verified" badge, if you want one.** Your ID card and a selfie are checked once, and others see only the badge. It's never needed to use the app.
 
 > **Status:** iOS is on the [App Store](https://apps.apple.com/app/id6840902089). Android is in beta, in Google Play closed testing: join at [vindhu.date](https://vindhu.date).
 
@@ -23,6 +24,7 @@ A free, open-source marriage app with end-to-end encrypted chat, for Android and
 6. **Hidden names:** someone who hides their name shows as "Anonymous". In a chat, either person can tap *Share my name*. A hidden name appears once the other person has shared theirs too, or never hid it.
 7. **Photos** go in the chat like messages: resized and re-encoded on the phone first (so no location or camera data is left), then encrypted by the Matrix SDK before upload. The server stores only the encrypted file. Photos are decrypted on the phone for viewing, and the app has no save or share button. Hold down a message or photo of yours to **unsend** it: the chat shows "Message removed" for both people.
 8. **Check a chat's security** by comparing 7 emoji on a call or in person (it shows nobody is listening in, not who someone is), and **back up** your chats with a recovery key so a new phone gets your history.
+9. **Get the "Verified" badge** (optional): [Didit](https://didit.me), a company that checks IDs, compares your ID card with a selfie. Vindhu then compares the card's name, birth date and gender with what you entered, and asks Didit to delete the check. One card works for one account. With the badge you can also choose *Verified people only*. It shows that the card is theirs, not whether someone is married or can be trusted.
 
 What the server can and can't see is in [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md).
 
@@ -102,7 +104,7 @@ GitHub Actions cover the backend (typecheck, tests, the full Docker stack plus `
 ## Roadmap
 
 - [x] Push notifications that never say who or what
-- [ ] Profile verification without uploading an ID card
+- [x] Optional "Verified" badge, from an ID card and a selfie
 - [ ] Passkey sign-in
 
 ## License
