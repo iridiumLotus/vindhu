@@ -592,7 +592,7 @@ ${evidenceHtml(r, whole)}${closed}${actions}
 <div class="row"><span class="tag">${f.platform === "ios" ? "iOS" : "Android"} ${esc(f.app_version)}</span><span class="muted small">${esc(f.device)}, ${esc(f.system)}</span><span class="muted small">${esc(when(f.created_at))}</span></div>
 <p class="details">${esc(f.message)}</p>
 <p style="margin:10px 0 0" class="small">From: ${person(f.user_id, f.name, f.account_email)}</p>
-<p style="margin:2px 0 0" class="small">${f.email ? `Would like an answer at <a href="mailto:${esc(f.email)}">${esc(f.email)}</a>` : `<span class="muted">Didn't ask for an answer</span>`}</p>
+<p style="margin:2px 0 0" class="small">${f.email ? `Would like an answer at <a href="mailto:${encodeURIComponent(f.email).replace("%40", "@")}">${esc(f.email)}</a>` : `<span class="muted">Didn't ask for an answer</span>`}</p>
 ${f.done_at ? `<p class="small muted">Done ${esc(when(f.done_at))} by ${esc(f.done_by ?? "")}</p>` : `<div class="actions"><form method="post" action="/admin/feedback/${esc(f.id)}/done"><button type="submit">Done</button></form></div>`}
 </article>`;
       const title = done ? "Feedback that's done" : "Feedback";
@@ -764,18 +764,22 @@ export async function changeBan(
     await takeCard();
     // Or that one is still there, or this is the one with the card and the other came back without it. It isn't
     // banned along, but a moderator hears of it. The report goes with the card
-    // when that account is deleted and the card turns up on a new one.
+    // when that account is deleted and the card turns up on a new one. One that came back with nothing but a
+    // report isn't found: a moderator has that report already.
+    const theirs = (await db.query<{ left_card: string }>(`SELECT DISTINCT left_card FROM (${cards}) k`, known)).map((c) => c.left_card);
+    const alike = await sameByAddress(db, theirs, leftHash).catch((e: unknown) => { log(e); return []; });
     const others = await db.query(
       `INSERT INTO reports (reported, reason, details, from_id_check)
        SELECT h.id, 'other', 'This account goes with the ID card of an account that was banned, so it''s most likely the same person: /admin/users/' || $1::uuid || '. This account is still open: ban it if that ban should count here too.', true
-       FROM users h, (SELECT array_agg(left_card) AS cards FROM (${cards}) k) known
-       WHERE (h.card_hash = ANY(known.cards) OR h.id IN (
-           SELECT reported FROM reports WHERE left_card = ANY(known.cards) UNION ALL SELECT given_to FROM left_blocks WHERE left_card = ANY(known.cards)
-           UNION ALL SELECT back_as FROM left_people WHERE left_card = ANY(known.cards)
+       FROM users h
+       WHERE h.id = ANY(ARRAY(
+           SELECT id FROM users WHERE card_hash = ANY($2::text[]) UNION SELECT reported FROM reports WHERE left_card = ANY($2)
+           UNION SELECT given_to FROM left_blocks WHERE left_card = ANY($2) UNION SELECT back_as FROM left_people WHERE left_card = ANY($2)
+           UNION SELECT unnest($3::uuid[])
          )) AND NOT h.banned AND h.id <> $1
          AND NOT EXISTS (SELECT 1 FROM reports r WHERE r.reported = h.id AND r.from_id_check AND r.reason = 'other' AND r.status = 'open')
        RETURNING 1`,
-      known,
+      [id, theirs, alike],
       // The ban and the lock below matter more.
     ).catch((e: unknown) => { log(e); return []; });
     if (others.length > 0) told?.();
@@ -790,6 +794,17 @@ export async function changeBan(
     return `Saved, but the chat account couldn't be ${banned ? "locked" : "unlocked"}. Try again.`;
   }
   return null;
+}
+
+/** Open accounts under the address of a deleted one that had one of these cards. Only its hash was kept, so it takes a look at each. */
+async function sameByAddress(db: Db, cards: string[], leftHash?: (email: string) => string): Promise<string[]> {
+  if (cards.length === 0 || !leftHash) return [];
+  const left = await db.query<{ left_hash: string }>(
+    "SELECT left_hash FROM left_blocks WHERE left_card = ANY($1::text[]) UNION SELECT left_hash FROM left_people WHERE left_card = ANY($1)", [cards]);
+  if (left.length === 0) return [];
+  const gone = new Set(left.map((l) => l.left_hash));
+  const users = await db.query<{ id: string; email: string }>("SELECT id, email FROM users WHERE email IS NOT NULL AND NOT banned");
+  return users.filter((u) => gone.has(leftHash(u.email))).map((u) => u.id);
 }
 
 interface NoticeDeps { db: Db; config: Config; mailer: Mailer; log: (e: unknown) => void }

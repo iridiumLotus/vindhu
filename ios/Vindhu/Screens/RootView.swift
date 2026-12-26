@@ -154,7 +154,7 @@ struct MainTabs: View {
             switch model.demoStart {
             case .interests: tab = .interests
             case .chats, .chat, .photo, .verify: tab = .chats
-            case .me, .idcheck: tab = .me
+            case .me, .idcheck, .feedback: tab = .me
             default: break
             }
         }

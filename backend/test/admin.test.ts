@@ -696,6 +696,9 @@ describe("feedback from the app", () => {
     ]);
     const page = await get("/admin/feedback");
     for (const text of ["The &lt;b&gt;button&lt;/b&gt; is cut off", "mailto:me@example.com", "Android 1.0.5 (17)", "Xiaomi M2101K6G", u.email]) expect(page).toContain(text);
+    await give(u.token, { message: "two", email: "a%2cb%0d%0a@example.com" });
+    expect(await get("/admin/feedback")).toContain('href="mailto:a%252cb%250d%250a@example.com"');
+    await db.query("DELETE FROM feedback WHERE message = 'two'");
     const [{ id }] = await db.query<{ id: string }>("SELECT id FROM feedback");
     const done = (headers: Record<string, string>) => app.inject({ method: "POST", url: `/admin/feedback/${id}/done`, remoteAddress: "127.0.0.1", headers });
     expect((await done({})).statusCode).toBe(401);
@@ -730,6 +733,8 @@ describe("feedback from the app", () => {
 
   it("is limited to 5 a day for one person, also with a new account at the same address", async () => {
     const u = await someone();
+    // A mistyped address doesn't use one up.
+    for (let i = 0; i < 5; i++) expect((await give(u.token, { message: "typo", email: "me@gmail" })).statusCode).toBe(400);
     for (let i = 0; i < 5; i++) expect((await give(u.token, { message: `n${i}` })).statusCode).toBe(200);
     expect((await give(u.token, { message: "n5" })).statusCode).toBe(429);
     await db.query("DELETE FROM users WHERE id = $1", [u.id]);

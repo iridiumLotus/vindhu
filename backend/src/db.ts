@@ -336,6 +336,7 @@ CREATE TABLE IF NOT EXISTS left_people (
   PRIMARY KEY (left_id, user_id)
 );
 CREATE INDEX IF NOT EXISTS left_people_hash ON left_people (left_hash);
+CREATE INDEX IF NOT EXISTS left_people_card ON left_people (left_card) WHERE left_card IS NOT NULL;
 -- Resolved while the account was gone, so there was nothing more to do: opens again if they come back.
 ALTER TABLE reports ADD COLUMN IF NOT EXISTS closed_gone boolean NOT NULL DEFAULT false;
 

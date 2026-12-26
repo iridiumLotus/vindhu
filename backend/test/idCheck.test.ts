@@ -801,6 +801,19 @@ describe("the badge", () => {
       expect(await db.query("SELECT banned FROM users WHERE id = $1", [two.id])).toEqual([{ banned: false }]);
     });
 
+    it("also when nothing but a stranger's block on the first account is left", async () => {
+      const her = await person("female");
+      const old = await checked(await person("male"), "F9b");
+      await call("POST", `/v1/blocks/${old.id}`, her.token);
+      await leave(old);
+      const side = await checked(await person("male"), "F9b");
+      const two = await back(old);
+      await db.query("DELETE FROM left_people");
+      const res = await app.inject({ method: "POST", url: `/admin/users/${side.id}/ban`, remoteAddress: "127.0.0.1", headers: { cookie: `vindhu_admin=${makeSession("test-secret", "mod@test.vindhu")}`, "sec-fetch-site": "same-origin" } });
+      expect(res.statusCode).toBeLessThan(400);
+      expect(await db.query("SELECT reported FROM reports WHERE from_id_check AND details LIKE $1", [`%/admin/users/${side.id}.%`])).toEqual([{ reported: two.id }]);
+    });
+
     it("keeps someone who comes back with their card apart from whoever blocked it on another account, at once", async () => {
       const { old } = await met("F7b");
       const first = await person("female");

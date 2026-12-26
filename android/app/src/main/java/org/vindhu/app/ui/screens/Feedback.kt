@@ -27,6 +27,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -79,7 +82,7 @@ fun FeedbackScreen(onBack: () -> Unit) {
             Text("Thank you", style = MaterialTheme.typography.titleMedium, color = palette.text, modifier = Modifier.padding(start = 6.dp, top = 16.dp, end = 6.dp))
             Text(
                 if (email.isBlank()) "Your feedback was sent." else "Your feedback was sent. If we have an answer, we'll write to ${email.trim()}.",
-                style = MaterialTheme.typography.bodyMedium, color = palette.textMuted, modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
+                style = MaterialTheme.typography.bodyMedium, color = palette.textMuted, modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
             )
             Spacer(Modifier.height(12.dp))
             ActionButton("Done", onBack, Modifier.fillMaxWidth())
@@ -107,7 +110,7 @@ fun FeedbackScreen(onBack: () -> Unit) {
             "We also get the app's version, your phone's model and system version, and which account it's from. Never your chats.",
             style = MaterialTheme.typography.bodySmall, color = palette.textMuted, modifier = Modifier.padding(horizontal = 6.dp, vertical = 12.dp),
         )
-        error?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = palette.danger, modifier = Modifier.padding(start = 6.dp, end = 6.dp, bottom = 12.dp)) }
+        error?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = palette.danger, modifier = Modifier.padding(start = 6.dp, end = 6.dp, bottom = 12.dp).semantics { liveRegion = LiveRegionMode.Polite }) }
         ActionButton(if (busy) "Sending…" else "Send", ::send, Modifier.fillMaxWidth(), prominent = true, enabled = !busy && message.isNotBlank())
         Spacer(Modifier.height(24.dp))
     }

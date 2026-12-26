@@ -354,6 +354,8 @@ export async function buildApp(deps: AppDeps) {
   await app.register(jwt, { secret: config.jwtSecret, sign: { expiresIn: `${SIGN_IN_DAYS}d` } });
   await app.register(rateLimit, {
     global: false,
+    // How many keys each limit remembers. With the default (5,000) requests from many addresses could push someone's out.
+    cache: 50_000,
     keyGenerator: (req) => rateLimitKey(req.ip),
     // Same shape as our other errors; the apps show "try again later" for it.
     errorResponseBuilder: (_req, ctx) => ({ statusCode: ctx.statusCode, message: "try_later" }),
@@ -1962,7 +1964,10 @@ export async function buildApp(deps: AppDeps) {
 
   // ---- Feedback ---------------------------------------------------------------
 
-  app.post("/v1/feedback", { preHandler: authenticate, config: { rateLimit: { max: FEEDBACK_PER_DAY, timeWindow: "1 day", keyGenerator: perAccount } } }, async (req, reply) => {
+  // Only what we take counts: a mistyped address doesn't use one up.
+  const feedbackByPerson = windowLimiter(FEEDBACK_PER_DAY, 24 * 60 * 60_000);
+
+  app.post("/v1/feedback", { preHandler: authenticate, config: { rateLimit: { max: 10 * FEEDBACK_PER_DAY, timeWindow: "1 day", keyGenerator: perAccount } } }, async (req, reply) => {
     const f = z
       .object({
         message: z.string().max(20_000).transform((s) => reportText(cleanText(s), 2000)).pipe(z.string().min(1)),
@@ -1977,12 +1982,16 @@ export async function buildApp(deps: AppDeps) {
       .parse(req.body);
     const email = f.email && normalizeEmail(f.email);
     if (f.email && !email) return reply.code(400).send({ error: "email_invalid" });
+    if (!feedbackByPerson.take(req.person)) return reply.code(429).send({ error: "try_later" });
     const added = await db.query(
       `INSERT INTO feedback (user_id, message, email, platform, app_version, device, system)
        SELECT $1, $2, $3, $4, $5, $6, $7 WHERE (SELECT count(*) FROM feedback WHERE created_at > now() - interval '1 day') < $8 RETURNING 1`,
       [req.uid, f.message, email, f.platform, f.appVersion, f.device, f.system, FEEDBACK_PER_DAY_GLOBAL],
     );
-    if (added.length === 0) return reply.code(429).send({ error: "try_later" });
+    if (added.length === 0) {
+      feedbackByPerson.refund(req.person);
+      return reply.code(429).send({ error: "try_later" });
+    }
     const log = (e: unknown) => app.log.warn({ err: e }, "feedback notice failed");
     void notifyFeedback({ db, config, mailer, log }).catch(log);
     return { sent: true };

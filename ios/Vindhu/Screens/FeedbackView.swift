@@ -79,7 +79,10 @@ struct FeedbackView: View {
         guard !busy else { return }
         busy = true
         error = nil
-        defer { busy = false }
+        defer {
+            busy = false
+            AccessibilityNotification.Announcement(sent ? "Thank you. Your feedback was sent." : error ?? "").post()
+        }
         do {
             try await model.repository.sendFeedback(trimmedMessage, email: trimmedEmail.isEmpty ? nil : trimmedEmail)
             sent = true
