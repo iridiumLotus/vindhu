@@ -323,6 +323,18 @@ describe("the badge", () => {
     expect(await db.query("SELECT 1 FROM reports WHERE reported = $1", [q.id])).toHaveLength(1);
   });
 
+  it("doesn't give the badge to an account that was banned meanwhile", async () => {
+    const p = await person("male");
+    await start(p);
+    await db.query("UPDATE users SET banned = true WHERE id = $1", [p.id]);
+    await db.query("UPDATE id_checks SET started_at = now() - interval '3 minutes'");
+    says(card("A3", "male"));
+    await sweep();
+    expect(await db.query("SELECT id_checked_at, full_name FROM profiles WHERE user_id = $1", [p.id])).toEqual([{ id_checked_at: null, full_name: null }]);
+    expect(await db.query("SELECT result FROM id_checks")).toEqual([{ result: "dropped" }]);
+    expect(await db.query("SELECT card_hash FROM users WHERE id = $1", [p.id])).toEqual([{ card_hash: null }]);
+  });
+
   it("never takes trouble at the company for a no", async () => {
     const p = await person("male");
     company.down = true;

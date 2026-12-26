@@ -26,6 +26,8 @@ declare module "@fastify/jwt" {
 declare module "fastify" {
   interface FastifyRequest {
     uid: string;
+    /** Whose limits these are: a keyed hash of the address, the same when someone deletes their account and signs up again. */
+    person: string;
   }
 }
 
@@ -114,8 +116,26 @@ export function ageOn(birth: Date, today = new Date()): number {
   return age;
 }
 
+/** Characters that aren't text: they turn the writing around, take no room, or (the first) can't be stored. */
+const UNSEEN = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u00AD\u061C\u200B\u200E\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
+const cleanText = (s: string) => s.replace(/\r\n?/g, "\n").replace(UNSEEN, "").trim();
+/** For what's shown on one line: more lines, or a tick of one's own, could pass for something the app says ("✓ Verified"). */
+const oneLine = (s: string) => cleanText(s.replace(/[\s\u0085]+/g, " ").replace(/[\u2611\u2705\u2713\u2714\u{1F5F8}\u{1F5F9}]\uFE0F?/gu, "")).replace(/ {2,}/g, " ");
+const line = (max: number) => z.string().transform(oneLine).pipe(z.string().max(max));
+
+/**
+ * Text for a report. Cut rather than refused: someone could otherwise keep a message out of a report
+ * by making it long, or by putting something in it that the database can't store.
+ */
+function reportText(s: string, max: number): string {
+  const text = s.replaceAll("\u0000", "");
+  return (text.length > max ? `${text.slice(0, max - 1)}…` : text)
+    // Half a character, from the cut or from the app.
+    .replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "\uFFFD");
+}
+
 const profileInput = z.object({
-  displayName: z.string().trim().min(1).max(40),
+  displayName: line(40).pipe(z.string().min(1)),
   gender: z.enum(["male", "female"]),
   birthDate: z
     .string()
@@ -124,14 +144,14 @@ const profileInput = z.object({
     .refine((s) => ageOn(new Date(s)) >= 18, "you must be 18 or older")
     .refine((s) => ageOn(new Date(s)) <= 100, "invalid date"),
   // Everything below birth date is optional.
-  atoll: z.string().trim().max(40).default(""),
-  island: z.string().trim().max(60).default(""),
-  job: z.string().trim().max(60).default(""),
-  education: z.string().trim().max(60).default(""),
+  atoll: line(40).default(""),
+  island: line(60).default(""),
+  job: line(60).default(""),
+  education: line(60).default(""),
   heightCm: z.number().int().min(120).max(230).nullable().optional(),
   maritalStatus: MARITAL_STATUS,
   lookingFor: LOOKING_FOR.default("marriage"),
-  about: z.string().trim().max(500).default(""),
+  about: z.string().transform(cleanText).pipe(z.string().max(500)).default(""),
   /** Show "Anonymous" instead of the name until both people share names in a chat. */
   nameHidden: z.boolean().default(false),
   /** Picked card art (0-14 flowers, 15-24 sea scenes); null or missing keeps the flower chosen from the user's id. */
@@ -368,7 +388,8 @@ export async function buildApp(deps: AppDeps) {
     if (token) {
       try {
         const payload = app.jwt.verify<{ sub: string; iat?: number }>(token);
-        if (await tokenWorks(payload)) return `user:${payload.sub}`;
+        const who = await signedIn(payload);
+        if (who) return `user:${who}`;
       } catch {
         // fall through to the IP
       }
@@ -377,14 +398,18 @@ export async function buildApp(deps: AppDeps) {
   }
 
   /** Whether a correctly signed token still counts: the account exists, isn't banned, and hasn't moved phones since. */
-  async function tokenWorks(token: { sub: string; iat?: number }): Promise<boolean> {
-    const [user] = await db.query<{ banned: boolean; valid_after: number | null }>(
-      "SELECT banned, extract(epoch FROM tokens_valid_after)::float AS valid_after FROM users WHERE id = $1",
+  const tokenWorks = async (token: { sub: string; iat?: number }) => (await signedIn(token)) !== null;
+
+  /** Who that is (see `person` above), or null if the token doesn't count. */
+  async function signedIn(token: { sub: string; iat?: number }): Promise<string | null> {
+    const [user] = await db.query<{ email: string | null; banned: boolean; valid_after: number | null }>(
+      "SELECT email, banned, extract(epoch FROM tokens_valid_after)::float AS valid_after FROM users WHERE id = $1",
       [token.sub],
     );
-    if (!user || user.banned) return false;
+    if (!user || user.banned) return null;
     // Signed in before the account moved to another phone: the old phone may be lost or stolen.
-    return user.valid_after === null || (token.iat ?? 0) >= user.valid_after;
+    if (user.valid_after !== null && (token.iat ?? 0) < user.valid_after) return null;
+    return user.email ? leftHash(user.email) : token.sub;
   }
 
   async function authenticate(req: FastifyRequest, reply: FastifyReply) {
@@ -393,7 +418,9 @@ export async function buildApp(deps: AppDeps) {
     } catch {
       return reply.code(401).send({ error: "unauthorized" });
     }
-    if (!(await tokenWorks(req.user))) return reply.code(401).send({ error: "unauthorized" });
+    const person = await signedIn(req.user);
+    if (!person) return reply.code(401).send({ error: "unauthorized" });
+    req.person = person;
     req.uid = req.user.sub;
     notifier.active(req.uid);
   }
@@ -739,7 +766,7 @@ export async function buildApp(deps: AppDeps) {
   /** Whose code and limits these are: the inbox's, so other spellings of an address don't get their own. */
   const codeKey = (email: string) => (exactOnly.includes(email) ? `only:${email}` : inboxKey(email));
   const cursors = cursorBox(config.otpPepper);
-  /** What stays of a deleted account's address on blocks and reports about it (see left_blocks in db.ts). */
+  /** What stays of a deleted account's address on blocks and reports about it (see left_blocks in db.ts), and whose limits these are. */
   const leftHash = (email: string) => createHmac("sha256", config.otpPepper).update(`left:${codeKey(email)}`).digest("hex");
 
   // Sign-in: a one-time code sent by email.
@@ -915,7 +942,8 @@ export async function buildApp(deps: AppDeps) {
         if (!isTest && email !== config.reviewEmail && !acceptsProvider(email, config.emailProviders)) {
           return reply.code(403).send({ error: "email_provider_not_accepted" });
         }
-        // Someone who deleted their account and comes back meets the blocks and reports they left behind,
+        // Someone who deleted their account and comes back meets the blocks and reports they left behind
+        // (not listed to the blocker: that would tell them who came back, and which account is theirs now),
         // and has the card that came with them. If another account has that card by now, it's the same
         // person's: then it meets them as well (see meetAgain).
         const signUp = () => db.query<{ id: string; banned: boolean }>(
@@ -926,12 +954,12 @@ export async function buildApp(deps: AppDeps) {
              ) AS known WHERE NOT EXISTS (SELECT 1 FROM users h WHERE h.card_hash = known.left_card)
              ON CONFLICT (email) DO UPDATE SET email = EXCLUDED.email RETURNING id, banned
            ), back AS (
-             SELECT blocker, listed, created_at FROM left_blocks WHERE left_hash = $3
+             SELECT blocker, created_at FROM left_blocks WHERE left_hash = $3
            ), gone AS (
              DELETE FROM left_blocks l WHERE l.left_hash = $3 AND NOT EXISTS (SELECT 1 FROM users h WHERE h.card_hash = l.left_card)
            ), blocked AS (
              INSERT INTO blocks (blocker, blocked, listed, created_at)
-             SELECT back.blocker, u.id, back.listed, back.created_at FROM back CROSS JOIN u ON CONFLICT DO NOTHING
+             SELECT back.blocker, u.id, false, back.created_at FROM back CROSS JOIN u ON CONFLICT DO NOTHING
            ), reported AS (
              UPDATE reports SET reported = u.id, left_hash = NULL, left_card = NULL, returned_at = now() FROM u
              WHERE left_hash = $3 AND NOT EXISTS (SELECT 1 FROM users h WHERE h.card_hash = reports.left_card)
@@ -1118,7 +1146,7 @@ export async function buildApp(deps: AppDeps) {
     "/v1/me/id-check",
     { preHandler: authenticate, config: { rateLimit: { max: 10, timeWindow: "1 hour", keyGenerator: perAccount } } },
     async (req, reply) => {
-      const { fullName } = z.object({ agreed: z.literal(true), fullName: z.string().max(100).optional() }).parse(req.body);
+      const { fullName } = z.object({ agreed: z.literal(true), fullName: line(100).optional() }).parse(req.body);
       if (!idChecks.offer) return reply.code(404).send({ error: "not_offered" });
       if (!(await myProfile(req.uid))) return reply.code(409).send({ error: "profile_required" });
       const started = await idChecks.start(req.uid, { at: req.user.iat ?? 0, works: () => tokenWorks(req.user) }, fullName);
@@ -1362,8 +1390,8 @@ export async function buildApp(deps: AppDeps) {
         "INSERT INTO interests (from_user, to_user) VALUES ($1, $2) ON CONFLICT (from_user, to_user) DO NOTHING RETURNING 1",
         [req.uid, target],
       );
-      // Once a day for the same two people: withdrawing and sending again must not buzz their phone again.
-      if (added.length > 0 && interestNews.take(`${req.uid}|${target}`)) notifier.news(target, req.uid);
+      // Once a day for the same two people: withdrawing (or deleting the account) and sending again must not buzz their phone again.
+      if (added.length > 0 && interestNews.take(`${req.person}|${target}`)) notifier.news(target, req.uid);
       return { status: "sent" };
     });
   });
@@ -1670,9 +1698,9 @@ export async function buildApp(deps: AppDeps) {
         if (!still) return null;
         const matches = blocker === blocked ? [] : await part(blocker, blocked);
         await db.query(
-          `WITH back AS (UPDATE left_blocks SET given_to = $2 WHERE blocker = $1 AND left_card = $3 AND given_to IS DISTINCT FROM $2::uuid RETURNING listed, created_at)
+          `WITH back AS (UPDATE left_blocks SET given_to = $2 WHERE blocker = $1 AND left_card = $3 AND given_to IS DISTINCT FROM $2::uuid RETURNING created_at)
            INSERT INTO blocks (blocker, blocked, listed, created_at)
-           SELECT $1, $2, bool_and(listed), min(created_at) FROM back WHERE $1::uuid <> $2::uuid HAVING count(*) > 0 ON CONFLICT DO NOTHING`,
+           SELECT $1, $2, false, min(created_at) FROM back WHERE $1::uuid <> $2::uuid HAVING count(*) > 0 ON CONFLICT DO NOTHING`,
           [blocker, blocked, card],
         );
         return matches;
@@ -1739,15 +1767,22 @@ export async function buildApp(deps: AppDeps) {
     return { blocked: false };
   });
 
-  app.post("/v1/reports", { preHandler: authenticate, config: { rateLimit: { max: 10, timeWindow: "1 hour", keyGenerator: perAccount } } }, async (req, reply) => {
+  // Room for long messages: they are cut below.
+  app.post("/v1/reports", { preHandler: authenticate, bodyLimit: 4 * 1024 * 1024, config: { rateLimit: { max: 10, timeWindow: "1 hour", keyGenerator: perAccount } } }, async (req, reply) => {
     const r = z
       .object({
         userId: uuid,
         reason: z.enum(["fake_profile", "hides_marriage", "harassment", "inappropriate", "scam", "underage", "other"]),
-        details: z.string().max(2000).default(""),
+        details: z.string().transform((s) => reportText(s, 2000)).default(""),
         // Messages the reporter's own app decrypted and chose to include.
         evidence: z
-          .array(z.object({ sender: z.string().max(255), body: z.string().max(4000), timestamp: z.number() }))
+          .array(z.object({
+            sender: z.string().max(255),
+            body: z.string().transform((s) => reportText(s, 4000)),
+            timestamp: z.number(),
+            /** Changed after it was sent; only a changed app can do that. */
+            edited: z.boolean().optional(),
+          }))
           .max(50)
           .optional(),
       })

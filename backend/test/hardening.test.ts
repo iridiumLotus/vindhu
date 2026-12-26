@@ -178,6 +178,34 @@ describe("matches, favorites and reports", () => {
     expect(await kept(c.id)).toEqual([{ evidence, matched: true }]);
   });
 
+  it("keeps long and odd messages in a report, instead of refusing it", async () => {
+    const a = await person("Zulaikha", "female");
+    const b = await person("Moosa", "male");
+    await match(a, b);
+    const long = "a".repeat(3998) + "\u{1F600}" + "b".repeat(60_000);
+    const sent = [
+      { sender: "them", body: long, timestamp: 1 },
+      { sender: "them", body: "no\u0000thing \uD83D!", timestamp: 2, edited: true },
+      ...Array.from({ length: 18 }, (_, i) => ({ sender: "them", body: "\u0001".repeat(9_000), timestamp: 3 + i })),
+    ];
+    expect((await call("POST", "/v1/reports", a.token, { userId: b.id, reason: "scam", details: "d".repeat(2001), evidence: sent })).status).toBe(200);
+    const [row] = await db.query<{ evidence: { body: string; edited?: boolean }[]; details: string }>("SELECT evidence, details FROM reports WHERE reporter = $1", [a.id]);
+    expect(row.evidence).toHaveLength(20);
+    expect(row.evidence[0].body).toBe("a".repeat(3998) + "\uFFFD…");
+    expect(row.evidence[1]).toMatchObject({ body: "nothing \uFFFD!", edited: true });
+    expect(row.details).toBe("d".repeat(1999) + "…");
+  });
+
+  it("keeps names and other short answers on one line", async () => {
+    const a = await person("Plain", "male");
+    const save = (more: object) => call("PUT", "/v1/me/profile", a.token, { displayName: "Ali", gender: "male", birthDate: "1995-01-01", maritalStatus: "never_married", ...more });
+    const saved = await save({ displayName: " Ali\n\u2713 Checked\u202E ", job: "Chef\n\nat sea", about: "One\r\ntwo\u202E \u0000three" });
+    expect(saved.status).toBe(200);
+    const { body: { profile } } = await call("GET", "/v1/me", a.token);
+    expect(profile).toMatchObject({ displayName: "Ali Checked", job: "Chef at sea", about: "One\ntwo three" });
+    for (const displayName of ["\u202E", " \n ", "\u2713"]) expect((await save({ displayName })).status).toBe(400);
+  });
+
   it("remembers an ended match for 7 days, only for reports, and forgets it with either account", async () => {
     const sweep = (app as unknown as { sweepRoomDeletions: () => Promise<void> }).sweepRoomDeletions;
     const evidence = [{ sender: "them", body: "send me money", timestamp: 1 }];
@@ -1180,10 +1208,19 @@ describe("deleting an account and signing up again", () => {
     }
     // Everyone else sees them as a new person.
     expect(await names(other.token)).toContain("Nazim");
-    // The blocker can still change their mind, without being told a name from the old account.
-    expect((await call("GET", "/v1/blocks", a.token)).body.blocked).toMatchObject([{ id: b.id, displayName: "Anonymous" }]);
-    await call("DELETE", `/v1/blocks/${b.id}`, a.token);
-    expect(await names(a.token)).toContain("Nazim");
+    // Nor is the blocker told that they came back, or which account is theirs now.
+    expect((await call("GET", "/v1/blocks", a.token)).body).toEqual({ blocked: [] });
+  });
+
+  it("doesn't start the limits over", async () => {
+    let b = await person("Limited", "male");
+    const status = async () => (await call("POST", "/v1/reports", b.token, { userId: a.id, reason: "other", details: "x" })).status;
+    const a = await person("Reported", "female");
+    for (let i = 0; i < 10; i++) expect(await status()).toBe(200);
+    expect(await status()).toBe(429);
+    await call("DELETE", "/v1/me", b.token);
+    b = await person("Limited", "male");
+    expect(await status()).toBe(429);
   });
 
   it("isn't fooled by another spelling of the same inbox, and leaves other people alone", async () => {

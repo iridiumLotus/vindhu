@@ -338,7 +338,7 @@ export function createIdChecks(deps: {
   const { hashKey } = config;
 
   const latest = async (uid: string) => (await db.query<Row>(
-    `SELECT c.token, c.session_id, c.url, c.result, c.wrong, c.expires_at <= now() OR COALESCE(c.signed_in_at < u.tokens_valid_after, false) AS over
+    `SELECT c.token, c.session_id, c.url, c.result, c.wrong, u.banned OR c.expires_at <= now() OR COALESCE(c.signed_in_at < u.tokens_valid_after, false) AS over
      FROM id_checks c JOIN users u ON u.id = c.user_id WHERE c.user_id = $1 ORDER BY c.started_at DESC LIMIT 1`, [uid]))[0];
 
   /** Ends a check and queues its deletion in one step, so there's no result without one. The full name goes: it was only for this. */
@@ -383,7 +383,7 @@ export function createIdChecks(deps: {
          ), same AS (
            UPDATE profiles SET id_checked_at = now(), full_name = $8
            WHERE user_id = $1 AND birth_date = $3 AND gender = $4 AND display_name = $6 AND COALESCE(full_name, display_name) = $8
-             AND EXISTS (SELECT 1 FROM users WHERE id = $1 AND (card_hash IS NULL OR card_hash = $5))
+             AND EXISTS (SELECT 1 FROM users WHERE id = $1 AND NOT banned AND (card_hash IS NULL OR card_hash = $5))
              AND EXISTS (SELECT 1 FROM id_checks WHERE token = $2 AND result IS NULL)
            RETURNING 1
          ), held AS (

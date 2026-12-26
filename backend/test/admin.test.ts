@@ -390,7 +390,7 @@ describe("moderating reports", () => {
     const b = await person("Endedb", "male");
     const report = (body: string) => app.inject({
       method: "POST", url: "/v1/reports", headers: { authorization: `Bearer ${a.token}` },
-      payload: { userId: b.id, reason: "scam", evidence: [{ sender: "them", body, timestamp: 1 }] },
+      payload: { userId: b.id, reason: "scam", evidence: [{ sender: "them", body, timestamp: 1, edited: true }] },
     });
     const page = async () => (await inject("GET", `/admin/users/${b.id}`, { cookie: await signIn() })).body;
     await report("made up before any match");
@@ -403,6 +403,7 @@ describe("moderating reports", () => {
     await app.inject({ method: "DELETE", url: `/v1/matches/${m.id}`, headers: { authorization: `Bearer ${b.token}` } });
     await report("send me money");
     expect(await page()).toContain("send me money");
+    expect(await page()).toContain("changed after it was sent");
     expect(await page()).not.toContain("they weren't matched when this was sent");
     await db.query("DELETE FROM reports WHERE reported = $1", [b.id]);
   });
@@ -444,6 +445,11 @@ describe("moderating reports", () => {
     // Nor when that account is deleted afterwards.
     await db.query("DELETE FROM users WHERE id = $1", [flood.id]);
     expect((await inject("GET", "/admin", { cookie: await signIn() })).body).toContain("please look at this");
+    // The ID check's own reports have no reporter either, and come before everything else.
+    await db.query("INSERT INTO reports (reported, reason, details, from_id_check) VALUES ($1, 'underage', 'from the card', true)", [b.id]);
+    const { body } = await inject("GET", "/admin", { cookie: await signIn() });
+    expect(body.indexOf("from the card")).toBeGreaterThan(0);
+    expect(body.indexOf("from the card")).toBeLessThan(body.indexOf("please look at this"));
     await db.query("DELETE FROM reports WHERE reported = $1", [b.id]);
   });
 

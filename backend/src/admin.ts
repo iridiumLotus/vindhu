@@ -182,7 +182,7 @@ interface ReportRow {
   id: string;
   reason: string;
   details: string;
-  evidence: { sender: string; body: string; timestamp: number }[] | string | null;
+  evidence: { sender: string; body: string; timestamp: number; edited?: boolean }[] | string | null;
   created_at: string;
   status: string;
   closed_at: string | null;
@@ -464,7 +464,7 @@ export function registerAdmin(
     };
     const items = [...list]
       .sort((a, b) => a.timestamp - b.timestamp)
-      .map((m) => `<p class="msg"><b>${esc(label(m.sender))}</b> <span class="muted small">${esc(when(new Date(m.timestamp)))}</span><br>${esc(m.body)}</p>`)
+      .map((m) => `<p class="msg"><b>${esc(label(m.sender))}</b> <span class="muted small">${esc(when(new Date(m.timestamp)))}${m.edited ? " · changed after it was sent" : ""}</span><br>${esc(m.body)}</p>`)
       .join("");
     return `<div class="evidence"><p class="small muted" style="margin:0 0 4px">Messages the reporter attached (decrypted on their phone). Unverified: the server can't read chats, so the reporter's app could have changed these.</p>${items}</div>`;
   }
@@ -507,11 +507,11 @@ ${evidenceHtml(r)}${closed}${actions}
           ? `${REPORT_SELECT} WHERE r.status <> 'open' ORDER BY r.created_at DESC LIMIT 200`
           : // Everyone's first open report, oldest first, then everyone's second, and so on: one person
             // sending hundreds can't push the others off the page. Reports from deleted accounts take
-            // turns as if they were one person's.
+            // turns as if they were one person's. The ID check's own come first: nobody can write those.
             `${REPORT_SELECT}
-             JOIN (SELECT id, row_number() OVER (PARTITION BY reporter ORDER BY created_at, id) AS turn
+             JOIN (SELECT id, row_number() OVER (PARTITION BY reporter, from_id_check ORDER BY created_at, id) AS turn
                    FROM reports WHERE status = 'open') q ON q.id = r.id
-             ORDER BY q.turn, r.created_at LIMIT 200`,
+             ORDER BY r.from_id_check DESC, q.turn, r.created_at LIMIT 200`,
       );
       const [{ total }] = await db.query<{ total: number }>(
         `SELECT count(*)::int AS total FROM reports WHERE status ${closed ? "<>" : "="} 'open'`,
