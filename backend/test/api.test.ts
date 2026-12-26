@@ -1012,7 +1012,8 @@ describe("audit fixes", () => {
     // Blocking them doesn't tell that they're still here.
     await call("POST", `/v1/blocks/${man.id}`, fan.token);
     expect((await call("GET", "/v1/blocks", fan.token)).body.blocked).toEqual([]);
-    await call("DELETE", `/v1/blocks/${man.id}`, fan.token);
+    // The apps can't take back a block that isn't listed.
+    await ownDb.query("DELETE FROM blocks WHERE blocker = $1", [fan.id]);
 
     // What was already there goes on, and nobody is told about the break.
     expect(ids(await call("GET", "/v1/favorites", admirer.token))).toEqual([man.id]);

@@ -1248,6 +1248,19 @@ describe("deleting an account and signing up again", () => {
       expect((await call("GET", "/v1/blocks", a.token)).body).toEqual({ blocked: [] });
     });
 
+    it("isn't a way to find the new account of someone who was only hidden", async () => {
+      const a = await person("Adhiya", "female");
+      const b = await person("Stranger", "male");
+      await call("POST", `/v1/hides/${b.id}`, a.token);
+      await call("DELETE", "/v1/me", b.token);
+      const back = await person("Stranger", "male");
+      expect((await report(a, b.id)).body).toEqual({ reported: true });
+      expect((await call("POST", `/v1/blocks/${b.id}`, a.token)).body).toEqual({ blocked: true });
+      expect(await opens(a, back)).toBe(true);
+      expect(await reports(a)).toEqual([]);
+      expect(await db.query("SELECT 1 FROM left_blocks WHERE blocker = $1", [a.id])).toEqual([]);
+    });
+
     it("nor once they're back, even if the two matched again", async () => {
       const a = await person("Afiya", "female");
       let b = await person("Twice", "male");
@@ -1422,7 +1435,8 @@ describe("our own test accounts", () => {
         await inj("POST", `/v1/blocks/${id}`, woman);
       }
       expect((await inj("GET", "/v1/blocks", woman)).blocked).toEqual([]);
-      for (const id of [oneId, reviewerId]) await inj("DELETE", `/v1/blocks/${id}`, woman);
+      // The apps can't take back a block that isn't listed.
+      await d.query("DELETE FROM blocks WHERE blocker = $1", [womanId]);
       for (const [token, id] of [[one, oneId], [reviewer, reviewerId]]) {
         expect(await status("GET", `/v1/profiles/${womanId}`, token)).toBe(200);
         expect(await inj("POST", `/v1/interests/${womanId}`, token)).toEqual({ status: "sent" });

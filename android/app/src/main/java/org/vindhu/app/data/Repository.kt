@@ -69,15 +69,38 @@ class RemoteRepository(private val api: ApiClient) : VindhuRepository {
     override suspend fun report(userId: String, reason: ReportReason, details: String, evidence: List<ChatMessage>) =
         api.report(
             userId, reason, details,
-            evidence.takeIf { it.isNotEmpty() }?.map {
-                ApiClient.Evidence(if (it.isOwn) "me" else "them", it.body.take(EVIDENCE_BODY_MAX), it.timestamp, true.takeIf { _ -> it.edited })
-            },
+            evidence.takeIf { it.isNotEmpty() }?.let(::evidencePieces),
         )
     override suspend fun deleteAccount() = api.deleteAccount()
 }
 
-/** The server keeps this much of a message in a report. */
+/** The server keeps this much of a message in a report, and this many of them. */
 private const val EVIDENCE_BODY_MAX = 4000
+private const val EVIDENCE_MAX = 50
+
+/**
+ * [messages] as a report sends them. A longer one goes in pieces, so nothing that can be read in the
+ * chat is missing from the report. If that makes too many, the longest lose their ends first.
+ */
+internal fun evidencePieces(messages: List<ChatMessage>): List<ApiClient.Evidence> {
+    val pieces = messages.map { m -> m to m.body.inPieces(EVIDENCE_BODY_MAX) }
+    var most = pieces.maxOfOrNull { it.second.size } ?: 0
+    while (most > 1 && pieces.sumOf { minOf(it.second.size, most) } > EVIDENCE_MAX) most--
+    return pieces.flatMap { (m, parts) ->
+        parts.take(most).map { ApiClient.Evidence(if (m.isOwn) "me" else "them", it, m.timestamp, true.takeIf { _ -> m.edited }) }
+    }
+}
+
+/** Never cut in the middle of an emoji. An empty text is one empty piece. */
+private fun String.inPieces(size: Int): List<String> = buildList {
+    var from = 0
+    do {
+        var to = minOf(from + size, this@inPieces.length)
+        if (to < this@inPieces.length && this@inPieces[to - 1].isHighSurrogate()) to--
+        add(substring(from, to))
+        from = to
+    } while (from < this@inPieces.length)
+}
 
 class DemoRepository : VindhuRepository {
     private var myProfile: Profile? = DemoData.me.copy(paused = false)

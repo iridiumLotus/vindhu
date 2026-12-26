@@ -1352,6 +1352,9 @@ class MatrixChatService(
         val timeline = room.timeline()
         timelines[match.id] = timeline
         val items = mutableListOf<TimelineItem>()
+        // How many of them the chat shows. Others (stickers, unencrypted photos, unknown kinds) can be sent by
+        // a modified app, and mustn't take the place of the messages before them.
+        var shown = 0
         // When several messages came while the app was away, the SDK starts the list over with only the
         // newest: what came before is loaded again.
         val refill = Channel<Unit>(Channel.CONFLATED)
@@ -1363,15 +1366,15 @@ class MatrixChatService(
                     if (diff.any { it is TimelineDiff.Clear || it is TimelineDiff.Reset }) refill.trySend(Unit)
                     val held = mutableListOf<EventOrTransactionId>()
                     val own = mutableMapOf<String, EventOrTransactionId>()
-                    trySend(
-                        items.mapNotNull { item ->
-                            item.toMessage(allowed)?.also { m ->
-                                if (m.failed) item.asEvent()?.let { failedSends[m.id] = it.eventOrTransactionId }
-                                if (m.isOwn && !m.removed) item.asEvent()?.let { own[m.id] = it.eventOrTransactionId }
-                                if (m.identityChanged) item.asEvent()?.let { held += it.eventOrTransactionId }
-                            }
-                        },
-                    )
+                    val messages = items.mapNotNull { item ->
+                        item.toMessage(allowed)?.also { m ->
+                            if (m.failed) item.asEvent()?.let { failedSends[m.id] = it.eventOrTransactionId }
+                            if (m.isOwn && !m.removed) item.asEvent()?.let { own[m.id] = it.eventOrTransactionId }
+                            if (m.identityChanged) item.asEvent()?.let { held += it.eventOrTransactionId }
+                        }
+                    }
+                    shown = messages.size
+                    trySend(messages)
                     heldSends[match.id] = held
                     ownSends[match.id] = own
                 }
@@ -1403,7 +1406,7 @@ class MatrixChatService(
         launch {
             for (again in refill) {
                 var rounds = 0
-                while (rounds < 10 && synchronized(items) { items.size } < 50) {
+                while (rounds < 40 && synchronized(items) { shown } < 50) {
                     try {
                         if (timeline.paginateBackwards(50u)) break
                         rounds++

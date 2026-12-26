@@ -1219,14 +1219,14 @@ export async function buildApp(deps: AppDeps) {
        ), reported AS (
          UPDATE reports SET left_hash = $2, left_card = COALESCE($4, left_card) WHERE reported = $1
        ), met AS (
-         INSERT INTO left_people (left_id, user_id, left_hash, left_card, matched, declined, hidden_at)
-         SELECT $1, m.other, $2, $4, bool_or(m.matched), bool_or(m.declined), max(m.hidden_at) FROM (
-           SELECT CASE WHEN user_a = $1 THEN user_b ELSE user_a END AS other, true AS matched, false AS declined, NULL::timestamptz AS hidden_at
+         INSERT INTO left_people (left_id, user_id, left_hash, left_card, matched, contacted, declined, hidden_at)
+         SELECT $1, m.other, $2, $4, bool_or(m.matched), bool_or(m.contacted), bool_or(m.declined), max(m.hidden_at) FROM (
+           SELECT CASE WHEN user_a = $1 THEN user_b ELSE user_a END AS other, true AS matched, true AS contacted, false AS declined, NULL::timestamptz AS hidden_at
              FROM matches WHERE user_a = $1 OR user_b = $1
-           UNION ALL SELECT CASE WHEN user_a = $1 THEN user_b ELSE user_a END, true, false, NULL
+           UNION ALL SELECT CASE WHEN user_a = $1 THEN user_b ELSE user_a END, true, true, false, NULL
              FROM ended_matches WHERE (user_a = $1 OR user_b = $1) AND ended_at > now() - make_interval(days => $5)
-           UNION ALL SELECT to_user, false, status = 'declined', NULL FROM interests WHERE from_user = $1
-           UNION ALL SELECT user_id, false, false, created_at FROM hides WHERE target_id = $1
+           UNION ALL SELECT to_user, false, true, status = 'declined', NULL FROM interests WHERE from_user = $1
+           UNION ALL SELECT user_id, false, false, false, created_at FROM hides WHERE target_id = $1
          ) m WHERE $2::text IS NOT NULL GROUP BY m.other
          ON CONFLICT DO NOTHING
        ), mine AS (
@@ -1742,13 +1742,13 @@ export async function buildApp(deps: AppDeps) {
     }
   }
 
-  /** Someone `uid` had something to do with, who has deleted that account: what's kept of it, and the accounts they
+  /** Someone who had a match with `uid` or sent them an interest, and has deleted that account: what's kept of it, and the accounts they
    *  have now, if any: the one with the same address, and the one with the same ID card. It can be one account, or two. */
   async function whoLeft(uid: string, target: string) {
     const [left] = await db.query<{ left_hash: string; left_card: string | null; matched: boolean; by_address: string | null; by_card: string | null }>(
       `SELECT l.left_hash, l.left_card, l.matched, b.id AS by_address, c.id AS by_card
        FROM left_people l LEFT JOIN users b ON b.id = l.back_as LEFT JOIN users c ON c.card_hash = l.left_card
-       WHERE l.left_id = $2 AND l.user_id = $1 AND l.left_at > now() - make_interval(days => $3)`,
+       WHERE l.left_id = $2 AND l.user_id = $1 AND l.contacted AND l.left_at > now() - make_interval(days => $3)`,
       [uid, target, LEFT_DAYS],
     );
     return left;
@@ -1816,13 +1816,17 @@ export async function buildApp(deps: AppDeps) {
     return { blocked: rows.map((r) => ({ id: r.id, displayName: r.name ?? ANONYMOUS, art: r.art, artHue: r.hue })) };
   });
 
-  /** Takes back my own block. The match and its chat don't come back. */
+  /**
+   * Takes back my own block. The match and its chat don't come back. Only one that's on the list: trying
+   * it on people out of my reach would tell which of them is someone I blocked who came back.
+   */
   app.delete("/v1/blocks/:id", { preHandler: authenticate }, async (req) => {
     const target = uuid.parse((req.params as { id: string }).id);
     // Along with what was kept of it from an account they had before.
     await pairTurn(req.uid, target, () => db.query(
-      `WITH kept AS (DELETE FROM left_blocks WHERE blocker = $1 AND (given_to = $2 OR left_card = (SELECT card_hash FROM users WHERE id = $2)))
-       DELETE FROM blocks WHERE blocker = $1 AND blocked = $2`, [req.uid, target]));
+      `WITH taken AS (DELETE FROM blocks WHERE blocker = $1 AND blocked = $2 AND listed RETURNING blocked)
+       DELETE FROM left_blocks WHERE blocker = $1 AND EXISTS (SELECT 1 FROM taken)
+         AND (given_to = $2 OR left_card = (SELECT card_hash FROM users WHERE id = $2))`, [req.uid, target]));
     return { blocked: false };
   });
 

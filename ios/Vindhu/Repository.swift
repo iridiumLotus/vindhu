@@ -71,10 +71,16 @@ final class RemoteRepository: VindhuRepository {
     func unblock(_ userId: String) async throws { try await api.unblock(userId) }
     func setHidden(_ userId: String, _ on: Bool) async throws { try await api.setHidden(userId, on) }
     func report(_ userId: String, reason: ReportReason, details: String, evidence: [ChatMessage]) async throws {
-        let ev = evidence.map {
-            // The server keeps the first 4,000 characters of a message.
-            APIClient.Evidence(sender: $0.isOwn ? "me" : "them", body: $0.body.start(4000),
-                               timestamp: Int64($0.timestamp.timeIntervalSince1970 * 1000), edited: $0.edited ? true : nil)
+        // The server keeps 4,000 characters of a message, and 50 messages. A longer one goes in pieces, so nothing
+        // that can be read in the chat is missing. If that makes too many, the longest lose their ends first.
+        let pieces = evidence.map { ($0, $0.body.pieces(4000)) }
+        var most = pieces.map { $0.1.count }.max() ?? 0
+        while most > 1, pieces.reduce(0, { $0 + min($1.1.count, most) }) > 50 { most -= 1 }
+        let ev = pieces.flatMap { m, parts in
+            parts.prefix(most).map {
+                APIClient.Evidence(sender: m.isOwn ? "me" : "them", body: $0,
+                                   timestamp: Int64(m.timestamp.timeIntervalSince1970 * 1000), edited: m.edited ? true : nil)
+            }
         }
         try await api.report(userId, reason: reason, details: details.start(2000), evidence: ev.isEmpty ? nil : ev)
     }

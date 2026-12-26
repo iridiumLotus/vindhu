@@ -486,10 +486,12 @@ describe("the badge", () => {
     await leave(four);
     await sweep();
     expect(await left()).toHaveLength(1);
-    await call("DELETE", `/v1/blocks/${three.id}`, her.token);
-    expect(await left()).toEqual([]);
+    // She isn't told who came back, so trying to take the block back doesn't tell her either.
+    expect((await call("DELETE", `/v1/blocks/${three.id}`, her.token)).body).toEqual({ blocked: false });
+    expect(await left()).toHaveLength(1);
     await sweep();
-    expect(await sees(three)).toBe(true);
+    expect(await sees(three)).toBe(false);
+    expect((await call("GET", `/v1/profiles/${three.id}`, her.token)).status).toBe(404);
   });
 
   const back = async (p: Person) => {
@@ -704,7 +706,8 @@ describe("the badge", () => {
     }
     await call("POST", `/v1/blocks/${her.id}`, stranger.token);
     expect((await call("GET", "/v1/blocks", stranger.token)).body.blocked).toEqual([]);
-    await call("DELETE", `/v1/blocks/${her.id}`, stranger.token);
+    // The apps can't take back a block that isn't listed.
+    await db.query("DELETE FROM blocks WHERE blocker = $1", [stranger.id]);
 
     for (const m of [admirer, match]) expect((await call("GET", `/v1/profiles/${her.id}`, m.token)).status).toBe(200);
     expect(ids(await call("GET", "/v1/favorites", admirer.token))).toEqual([her.id]);

@@ -441,4 +441,22 @@ extension String {
     /// The first `count` characters as the server counts them, not as they look: thousands of accents on
     /// one letter look like one character, and would all get through `prefix`.
     func start(_ count: Int) -> String { String(unicodeScalars.prefix(count)) }
+
+    /// All of it in pieces of at most `size` characters as the server counts them (UTF-16), never cut in the
+    /// middle of one. An empty text is one empty piece.
+    func pieces(_ size: Int) -> [String] {
+        var all: [String] = [], piece = String.UnicodeScalarView(), length = 0
+        for c in unicodeScalars {
+            let width = UTF16.width(c)
+            if length + width > size {
+                all.append(String(piece))
+                piece = String.UnicodeScalarView()
+                length = 0
+            }
+            piece.append(c)
+            length += width
+        }
+        all.append(String(piece))
+        return all
+    }
 }

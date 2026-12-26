@@ -1543,7 +1543,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
                     self.clientLock.withLockUnchecked { self.roomInfoHandles[match.id] = roomInfoHandle }
                     for await _ in refills {
                         var rounds = 0
-                        while rounds < 10, listener.count < 50, !Task.isCancelled {
+                        while rounds < 40, listener.count < 50, !Task.isCancelled {
                             do {
                                 if try await timeline.paginateBackwards(numEvents: 50) { break }
                                 rounds += 1
@@ -2058,6 +2058,7 @@ private func isEncryptedMedia(_ json: String) -> Bool {
 /// Applies the SDK's timeline diffs to a local list and publishes chat messages.
 private final class TimelineCollector: TimelineListener, @unchecked Sendable {
     private var items: [TimelineItem] = []
+    private var shown = 0
     private let lock = NSLock()
     private let allowedSenders: Set<String>
     private let onStartedOver: () -> Void
@@ -2091,6 +2092,7 @@ private final class TimelineCollector: TimelineListener, @unchecked Sendable {
         }
         held = nowHeld
         own = nowOwn
+        shown = messages.count
         lock.unlock()
         onChange(messages)
         let startedOver = diff.contains { d in
@@ -2102,11 +2104,12 @@ private final class TimelineCollector: TimelineListener, @unchecked Sendable {
         if startedOver { onStartedOver() }
     }
 
-    /// How much of the chat is loaded.
+    /// How many of the loaded messages the chat shows. Others (stickers, unencrypted photos, unknown kinds) can
+    /// be sent by a modified app, and mustn't take the place of the messages before them.
     var count: Int {
         lock.lock()
         defer { lock.unlock() }
-        return items.count
+        return shown
     }
 
     /// The SDK's ids for messages held by an identity change.

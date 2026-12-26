@@ -310,7 +310,9 @@ CREATE INDEX IF NOT EXISTS reports_left_card ON reports (left_card) WHERE left_c
 -- something to do with them: a match, their interest, or a "Not for me". Otherwise deleting the
 -- account right after hurting someone would keep it from being reported or blocked, and signing up
 -- again would take back a no. left_id is the deleted account, which that person's app still knows;
--- back_as the one they have now, if they came back with the same address.
+-- back_as the one they have now, if they came back with the same address. Only who was contacted (a
+-- match, or their interest) can still report or block them: otherwise anyone could press "Not for me"
+-- on a stranger, and find their new account by blocking the old one and seeing who disappears.
 -- No foreign keys: two people may be deleting their accounts at the same moment.
 CREATE TABLE IF NOT EXISTS left_people (
   left_id    uuid NOT NULL,
@@ -319,6 +321,7 @@ CREATE TABLE IF NOT EXISTS left_people (
   left_card  text,
   back_as    uuid,
   matched    boolean NOT NULL,
+  contacted  boolean NOT NULL DEFAULT false,
   declined   boolean NOT NULL,
   hidden_at  timestamptz,
   left_at    timestamptz NOT NULL DEFAULT now(),

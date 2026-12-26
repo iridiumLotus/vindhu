@@ -655,11 +655,15 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
         )
     }
 
+    LaunchedEffect(reporting) { if (!reporting) PhotoMemory.reportable = null }
     if (reporting) {
-        // As they were when the report was opened: taking one back now doesn't take it out of the report.
+        // As they were when the report was opened: taking one back now doesn't take it out of the report,
+        // not even once the phone was turned.
         val shareable = remember(messages.isEmpty()) {
-            // Only real, readable messages can be shared, and nothing is shared unless picked.
-            messages.filter { !it.pending && !it.failed && !it.undecryptable && !it.identityChanged && !it.removed }
+            PhotoMemory.reportable?.takeIf { it.first == match.id }?.second
+                // Only real, readable messages can be shared, and nothing is shared unless picked.
+                ?: messages.filter { !it.pending && !it.failed && !it.undecryptable && !it.identityChanged && !it.removed }
+                    .also { if (it.isNotEmpty()) PhotoMemory.reportable = match.id to it }
         }
         ReportDialog(
             match.profile,
@@ -906,6 +910,9 @@ internal object PhotoMemory {
      */
     private val shown = mutableStateMapOf<ChatPhoto, Unit>()
 
+    /** The match whose report is open, and the messages it was opened with. */
+    var reportable: Pair<String, List<ChatMessage>>? = null
+
     fun isShown(photo: ChatPhoto) = photo in shown
     fun show(photo: ChatPhoto) { shown[photo] = Unit }
 
@@ -934,6 +941,7 @@ internal object PhotoMemory {
         cache.evictAll()
         shown.clear()
         byMessage.clear()
+        reportable = null
         gone.clear()
     }
 }
