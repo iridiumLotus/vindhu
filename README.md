@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/images/logo.svg" width="300" alt="Vindhu logo">
+  <img src="docs/images/logo.svg" width="160" alt="Vindhu logo">
 </p>
 
 <h1 align="center">Vindhu<br>ވިންދު</h1>
