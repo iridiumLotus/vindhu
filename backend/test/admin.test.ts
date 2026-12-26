@@ -485,7 +485,7 @@ describe("moderating reports", () => {
     const again = await person("Returner", "male");
     expect(again.id).not.toBe(b.id);
     expect(await card()).toContain(`/admin/users/${again.id}/ban`);
-    expect(await card()).toContain("signed up again");
+    expect(await card()).toContain("came back with a new one");
     expect(await db.query("SELECT 1 FROM reports WHERE left_hash IS NOT NULL")).toHaveLength(0);
     expect((await inject("POST", `/admin/users/${again.id}/ban`, { cookie, payload: "" })).statusCode).toBe(303);
   });

@@ -1,7 +1,7 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { PGlite } from "@electric-sql/pglite";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { buildApp } from "../src/app.js";
 import type { Config } from "../src/config.js";
 import { migrate, type Db } from "../src/db.js";
@@ -1210,6 +1210,118 @@ describe("deleting an account and signing up again", () => {
     expect(await names(other.token)).toContain("Nazim");
     // Nor is the blocker told that they came back, or which account is theirs now.
     expect((await call("GET", "/v1/blocks", a.token)).body).toEqual({ blocked: [] });
+  });
+
+  describe("for 7 days", () => {
+    const evidence = [{ sender: "them", body: "send me money", timestamp: 1 }];
+    const report = (from: { token: string }, id: string) => call("POST", "/v1/reports", from.token, { userId: id, reason: "scam", evidence });
+    const reports = (from: { id: string }) => db.query("SELECT reported, matched, evidence, left_hash IS NOT NULL AS waits FROM reports WHERE reporter = $1 ORDER BY created_at", [from.id]);
+    const kept = () => db.query<Record<string, unknown>>("SELECT * FROM left_people");
+    const opens = async (who: { token: string }, whom: { id: string }) => (await call("GET", `/v1/profiles/${whom.id}`, who.token)).status === 200;
+    const sweep = () => (app as unknown as { sweepRoomDeletions: () => Promise<void> }).sweepRoomDeletions();
+    beforeEach(() => db.exec("DELETE FROM left_people"));
+
+    it("doesn't keep them from being reported or blocked, before they're back", async () => {
+      const a = await person("Abida", "female");
+      const stranger = await person("Shifa", "female");
+      let b = await person("Runner", "male");
+      await match(a, b);
+      const old = b.id;
+      await call("DELETE", "/v1/me", b.token);
+      const [row, ...more] = await kept();
+      expect(more).toEqual([]);
+      expect(row).toMatchObject({ left_id: old, user_id: a.id, left_card: null, back_as: null, matched: true, declined: false, hidden_at: null });
+      expect((await report(a, old)).body).toEqual({ reported: true });
+      expect((await call("POST", `/v1/blocks/${old}`, a.token)).body).toEqual({ blocked: true });
+      expect(await reports(a)).toEqual([{ reported: null, matched: true, evidence, waits: true }]);
+      expect((await call("GET", "/v1/blocks", a.token)).body).toEqual({ blocked: [] });
+      // Someone who had nothing to do with them gets the same answers, and nothing is kept.
+      expect((await report(stranger, old)).body).toEqual({ reported: true });
+      expect((await call("POST", `/v1/blocks/${old}`, stranger.token)).body).toEqual({ blocked: true });
+      expect(await reports(stranger)).toEqual([]);
+      expect(await db.query("SELECT 1 FROM left_blocks WHERE blocker = $1", [stranger.id])).toEqual([]);
+
+      b = await person("Runner", "male");
+      expect(await opens(b, a)).toBe(false);
+      expect(await opens(b, stranger)).toBe(true);
+      expect(await reports(a)).toEqual([{ reported: b.id, matched: true, evidence, waits: false }]);
+      expect((await call("GET", "/v1/blocks", a.token)).body).toEqual({ blocked: [] });
+    });
+
+    it("nor once they're back, even if the two matched again", async () => {
+      const a = await person("Afiya", "female");
+      let b = await person("Twice", "male");
+      await match(a, b);
+      const old = b.id;
+      await call("DELETE", "/v1/me", b.token);
+      b = await person("Twice", "male");
+      await match(a, b);
+      await report(a, old);
+      expect(await reports(a)).toEqual([{ reported: b.id, matched: true, evidence, waits: false }]);
+      await call("POST", `/v1/blocks/${old}`, a.token);
+      expect(await opens(b, a)).toBe(false);
+      expect((await call("GET", "/v1/matches", b.token)).body.matches).toEqual([]);
+      expect((await call("GET", "/v1/blocks", a.token)).body).toEqual({ blocked: [] });
+      // Their own old account is nobody they can report or block.
+      expect((await report(b, old)).body).toEqual({ reported: true });
+      await call("POST", `/v1/blocks/${old}`, b.token);
+      expect(await reports(b)).toEqual([]);
+      // Gone again before the report: it waits for the next time.
+      await call("DELETE", "/v1/me", b.token);
+      await report(a, old);
+      expect((await reports(a)).at(-1)).toEqual({ reported: null, matched: true, evidence, waits: true });
+      b = await person("Twice", "male");
+      expect((await reports(a)).map((r) => (r as { reported: string }).reported)).toEqual([b.id, b.id]);
+      expect(await opens(b, a)).toBe(false);
+    });
+
+    it("a no still counts when they come back, until it's changed", async () => {
+      const a = await person("Azeema", "female");
+      const c = await person("Chaaya", "female");
+      let b = await person("Asker", "male");
+      const again = async () => { await call("DELETE", "/v1/me", b.token); b = await person("Asker", "male"); };
+      const received = async () => (await call("GET", "/v1/interests?box=received", a.token)).body.interests.length;
+      await call("POST", `/v1/interests/${a.id}`, b.token);
+      await call("POST", `/v1/interests/${b.id}/decline`, a.token);
+      await call("POST", `/v1/hides/${b.id}`, c.token);
+      for (let i = 0; i < 2; i++) {
+        await again();
+        expect((await call("POST", `/v1/interests/${a.id}`, b.token)).body).toEqual({ status: "sent" });
+        expect(await received()).toBe(0);
+        expect(await names(a.token)).not.toContain("Asker");
+        expect(await names(c.token)).not.toContain("Asker");
+      }
+      // She changes her mind about the new account.
+      expect((await call("POST", `/v1/interests/${b.id}`, a.token)).body).toEqual({ status: "sent" });
+      await call("DELETE", `/v1/interests/${b.id}`, a.token);
+      await db.query("DELETE FROM interests WHERE to_user = $1", [a.id]);
+      await again();
+      await call("POST", `/v1/interests/${a.id}`, b.token);
+      expect(await received()).toBe(1);
+    });
+
+    it("and is forgotten after that, or with the other person's account", async () => {
+      const a = await person("Aasima", "female");
+      const c = await person("Chandhee", "female");
+      let b = await person("Brief", "male");
+      await match(a, b);
+      await match(c, b);
+      const old = b.id;
+      await call("DELETE", "/v1/me", b.token);
+      expect(await kept()).toHaveLength(2);
+      await call("DELETE", "/v1/me", c.token);
+      expect((await kept()).map((k) => k.user_id)).toEqual([a.id]);
+      await sweep();
+      expect(await kept()).toHaveLength(1);
+      await db.query("UPDATE left_people SET left_at = now() - interval '7 days'");
+      await report(a, old);
+      await call("POST", `/v1/blocks/${old}`, a.token);
+      expect(await reports(a)).toEqual([]);
+      b = await person("Brief", "male");
+      expect(await opens(b, a)).toBe(true);
+      await sweep();
+      expect(await kept()).toEqual([]);
+    });
   });
 
   it("doesn't start the limits over", async () => {

@@ -90,7 +90,7 @@ export function privacyPage(contactEmail: string, siteUrl?: string, idChecksBy?:
     "Privacy policy",
     "What Vindhu collects, why, and what we can't see. Your chats are end-to-end encrypted.",
     `<h1>Privacy policy</h1>
-<p class="meta">Last updated 25 December 2026</p>
+<p class="meta">Last updated 26 December 2026</p>
 
 <p>Vindhu is an app for adults who are looking for marriage. This policy explains what we collect, why, and what we can't see. Vindhu is open source, so anyone can check that it does what this page says.</p>
 
@@ -138,7 +138,8 @@ ${by ? `<p>One more is involved only if you ask for the "Verified" badge:</p>
 <h2>Keeping and deleting your data</h2>
 <p>Profiles are written in English letters: other letters are left out when you save. Offensive words in a profile are swapped for something harmless before anyone sees them. This check runs on our server and never touches your chats, which we cannot read.</p>
 <p>We keep your data while your account exists. You can delete your account at any time in the app (<strong>Me → Delete account</strong>). That permanently deletes your profile, interests, favourites, matches and the blocks you made, your chats on our server, the encrypted photo files you sent, and erases your chat account. See <a href="/delete-account">how to delete your account</a>. Reports you sent about others may be kept to protect other users, without your name attached.</p>
-<p>When a match ends, we remember for 7 days that the two of you were matched, and when it ended. This record doesn't say who ended it. We use it for one thing: messages attached to a report in those days are still kept, even if the other person ended the match first. It's deleted sooner if either of you deletes your account.</p>
+<p>When a match ends, we remember for 7 days that the two of you were matched, and when it ended. This record doesn't say who ended it. We use it for one thing: messages attached to a report in those days are still kept, even if the other person ended the match first. If either of you deletes your account it's deleted sooner, apart from what the next paragraph says.</p>
+<p>After you delete your account, we keep a short record for 7 days about each person you had matched with or sent an interest to, and each person who chose not to see you: a scrambled code made from your email address${by ? " (and the one made from your ID number, if your ID was checked)" : ""}, a random number that stood for your account, whether you were matched, and whether they said no to you. We use it for two things: they can still report or block you in those days, and their no still counts if you sign up again with the same address. It's deleted after 7 days, or sooner if they delete their own account.</p>
 <p>If you unsend a message or photo, it's removed from the chat for both of you, which shows "Message removed" in its place (older versions of the app just leave it out). The other person may have seen it already. The encrypted message is erased from our chat server about a week later. The encrypted file of a photo stays there until you delete your account, but the key that opens it is removed with the message.</p>
 <p>If someone has blocked or reported you, that block or report stays, with a scrambled code made from your email address in place of your account. The code can't be turned back into your address, and we use it for one thing: if you sign up again with the same address, the block and the report still count.${by ? " If your ID was checked, the scrambled code made from your ID number stays with them too, and they also count again if you have the same ID checked on a new account." : ""} The block is deleted when the person who made it deletes their own account.</p>
 
@@ -256,7 +257,8 @@ ${idChecksBy ? `<li>If you have the "Verified" badge: your full name, that you w
 <h2>What stays</h2>
 <ul>
 ${idChecksBy ? `<li>If you had your ID checked: when, how it ended, and which of your name, birth date and sex didn't match your card, for about 40 days. It's kept with a scrambled code made from your email address, to limit how many checks one person can start.</li>
-` : ""}<li>Reports you sent about others may be kept to protect other users, without your name attached.</li>
+` : ""}<li>For 7 days, a short record about each person you had matched with or sent an interest to, and each person who chose not to see you: a scrambled code made from your email address${idChecksBy ? " (and the one made from your ID number, if your ID was checked)" : ""}, a random number that stood for your account, whether you were matched, and whether they said no to you. We use it so that they can still report or block you in those days, and so that their no still counts if you sign up again with the same address.</li>
+<li>Reports you sent about others may be kept to protect other users, without your name attached.</li>
 <li>If someone has blocked or reported you, that block or report stays, with a scrambled code made from your email address in place of your account. The code can't be turned back into your address, and we use it for one thing: if you sign up again with the same address, the block and the report still count.${idChecksBy ? " If your ID was checked, the scrambled code made from your ID number stays with them too, and they also count again if you have the same ID checked on a new account." : ""} The block is deleted when the person who made it deletes their own account.</li>
 </ul>
 <p>Server backups are overwritten within 30 days.</p>`,

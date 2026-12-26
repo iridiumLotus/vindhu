@@ -473,7 +473,7 @@ export function registerAdmin(
     const banned = r.reported_banned ? ` <span class="tag bad">banned</span>` : "";
     const count = r.reports_against > 1 ? ` <span class="tag bad">reported by ${r.reports_against} people</span>` : "";
     const gone = r.reported && r.returned_at
-      ? `<br><span class="muted small">Deleted their account after this report and signed up again ${esc(when(r.returned_at))}.</span>`
+      ? `<br><span class="muted small">Deleted the account this report is about, and came back with a new one (linked ${esc(when(r.returned_at))}).</span>`
       : !r.reported && r.left_hash
         ? `<br><span class="muted small">If they sign up again with the same email address${r.left_card ? ", or have the same ID card checked" : ""}, this report is linked to the new account.</span>`
         : "";

@@ -304,6 +304,26 @@ ALTER TABLE reports ADD COLUMN IF NOT EXISTS left_card text;
 ALTER TABLE left_blocks ADD COLUMN IF NOT EXISTS given_to uuid REFERENCES users(id) ON DELETE SET NULL;
 CREATE INDEX IF NOT EXISTS left_blocks_card ON left_blocks (left_card) WHERE left_card IS NOT NULL;
 CREATE INDEX IF NOT EXISTS reports_left_card ON reports (left_card) WHERE left_card IS NOT NULL;
+
+-- For LEFT_DAYS (in app.ts) after someone deleted their account, one row for each person who had
+-- something to do with them: a match, their interest, or a "Not for me". Otherwise deleting the
+-- account right after hurting someone would keep it from being reported or blocked, and signing up
+-- again would take back a no. left_id is the deleted account, which that person's app still knows;
+-- back_as the one they have now, if they came back with the same address.
+-- No foreign keys: two people may be deleting their accounts at the same moment.
+CREATE TABLE IF NOT EXISTS left_people (
+  left_id    uuid NOT NULL,
+  user_id    uuid NOT NULL,
+  left_hash  text NOT NULL,
+  left_card  text,
+  back_as    uuid,
+  matched    boolean NOT NULL,
+  declined   boolean NOT NULL,
+  hidden_at  timestamptz,
+  left_at    timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (left_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS left_people_hash ON left_people (left_hash);
 -- The automatic report about someone under 18. Only the ID check sets this: anyone can write the same words.
 ALTER TABLE reports ADD COLUMN IF NOT EXISTS from_id_check boolean NOT NULL DEFAULT false;
 

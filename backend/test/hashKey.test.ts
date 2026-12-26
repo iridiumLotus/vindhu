@@ -72,13 +72,15 @@ describe("hashes with the key", () => {
     const [her, him, nobody] = [await person(older("A1")), await person(older("A2")), await person(null)];
     await db.query("INSERT INTO left_blocks (blocker, left_hash, left_card, listed, created_at) VALUES ($1, 'h', $2, true, now()), ($1, 'i', NULL, true, now())", [her, older("A3")]);
     await db.query("INSERT INTO reports (reporter, reason, left_hash, left_card) VALUES ($1, 'scam', 'h', $2), ($1, 'scam', NULL, NULL)", [her, older("A3")]);
+    await db.query("INSERT INTO left_people (left_id, user_id, left_hash, left_card, matched, declined) VALUES (gen_random_uuid(), $1, 'h', $2, true, false)", [her, older("A3")]);
     await useHashKey(db, key);
     const all = async () => [
       await card(her), await card(him), await card(nobody),
       ...(await db.query<{ c: string }>("SELECT left_card AS c FROM left_blocks ORDER BY left_hash")).map((r) => r.c),
       ...(await db.query<{ c: string }>("SELECT left_card AS c FROM reports ORDER BY left_card")).map((r) => r.c),
+      ...(await db.query<{ c: string }>("SELECT left_card AS c FROM left_people")).map((r) => r.c),
     ];
-    const after = [newer("A1"), newer("A2"), null, newer("A3"), null, newer("A3"), null];
+    const after = [newer("A1"), newer("A2"), null, newer("A3"), null, newer("A3"), null, newer("A3")];
     expect(await all()).toEqual(after);
     expect(await badge(her)).toEqual({ badge: true, full_name: "Test Person", checked_only: true });
     await useHashKey(db, key);

@@ -49,6 +49,8 @@ export interface AppDeps {
 const OTP_TTL_MINUTES = 5;
 /** How long after a match ended a report can still include its messages. The privacy policy names it too. */
 const ENDED_MATCH_DAYS = 7;
+/** How long someone who deleted their account can still be reported and blocked, and a no to them still counts. In the privacy policy too. */
+const LEFT_DAYS = 7;
 /** Wrong guesses allowed per code. */
 const OTP_MAX_ATTEMPTS = 5;
 /** Per email: codes sent (one every 30 s, five an hour) and wrong codes an hour across all codes. */
@@ -618,6 +620,7 @@ export async function buildApp(deps: AppDeps) {
     await sweepQueuedRooms();
     await sweepPairCleanups();
     await forgetEndedMatches();
+    await db.query("DELETE FROM left_people WHERE left_at <= now() - make_interval(days => $1)", [LEFT_DAYS]);
   }
 
   /** Leaves out what an account deletion is taking away right now: waiting for it could hold up both. */
@@ -963,9 +966,19 @@ export async function buildApp(deps: AppDeps) {
            ), reported AS (
              UPDATE reports SET reported = u.id, left_hash = NULL, left_card = NULL, returned_at = now() FROM u
              WHERE left_hash = $3 AND NOT EXISTS (SELECT 1 FROM users h WHERE h.card_hash = reports.left_card)
+           ), met AS (
+             SELECT l.user_id, bool_or(l.declined) AS declined, max(l.hidden_at) AS hidden_at FROM left_people l JOIN users x ON x.id = l.user_id
+             WHERE l.left_hash = $3 AND l.left_at > now() - make_interval(days => $4) GROUP BY l.user_id
+           ), declined AS (
+             INSERT INTO interests (from_user, to_user, status) SELECT u.id, met.user_id, 'declined' FROM met CROSS JOIN u WHERE met.declined ON CONFLICT DO NOTHING
+           ), hidden AS (
+             INSERT INTO hides (user_id, target_id, created_at) SELECT met.user_id, u.id, met.hidden_at FROM met CROSS JOIN u WHERE met.hidden_at IS NOT NULL ON CONFLICT DO NOTHING
+           ), noted AS (
+             -- From here on the new account has the answers, and they may change.
+             UPDATE left_people SET back_as = u.id, declined = false, hidden_at = NULL FROM u WHERE left_hash = $3
            )
            SELECT id, banned FROM u`,
-          [email, inbox, leftHash(email)],
+          [email, inbox, leftHash(email), LEFT_DAYS],
         );
         // The card can go to another account at this very moment. The error isn't logged: it has the hash.
         users = await signUp().catch((e: { code?: string }) => {
@@ -1193,7 +1206,8 @@ export async function buildApp(deps: AppDeps) {
     // Blocks against them and reports about them stay, under a hash of the address: otherwise
     // deleting the account and signing up again would get someone past every block.
     // Their chats go too, as they do after an unmatch: queued in the same step, so none is forgotten.
-    // Along with the hash of their ID card, if one was checked.
+    // Along with the hash of their ID card, if one was checked. For a few days, whoever they had
+    // something to do with can still do both (see left_people).
     const [me] = await db.query<{ email: string | null; card: string | null }>(
       "SELECT email, card_hash AS card FROM users WHERE id = $1", [req.uid]);
     await db.query(
@@ -1203,6 +1217,19 @@ export async function buildApp(deps: AppDeps) {
          ON CONFLICT DO NOTHING
        ), reported AS (
          UPDATE reports SET left_hash = $2, left_card = $4 WHERE reported = $1
+       ), met AS (
+         INSERT INTO left_people (left_id, user_id, left_hash, left_card, matched, declined, hidden_at)
+         SELECT $1, m.other, $2, $4, bool_or(m.matched), bool_or(m.declined), max(m.hidden_at) FROM (
+           SELECT CASE WHEN user_a = $1 THEN user_b ELSE user_a END AS other, true AS matched, false AS declined, NULL::timestamptz AS hidden_at
+             FROM matches WHERE user_a = $1 OR user_b = $1
+           UNION ALL SELECT CASE WHEN user_a = $1 THEN user_b ELSE user_a END, true, false, NULL
+             FROM ended_matches WHERE (user_a = $1 OR user_b = $1) AND ended_at > now() - make_interval(days => $5)
+           UNION ALL SELECT to_user, false, status = 'declined', NULL FROM interests WHERE from_user = $1
+           UNION ALL SELECT user_id, false, false, created_at FROM hides WHERE target_id = $1
+         ) m WHERE $2::text IS NOT NULL GROUP BY m.other
+         ON CONFLICT DO NOTHING
+       ), mine AS (
+         DELETE FROM left_people WHERE user_id = $1
        ), chats AS (
          INSERT INTO room_deletions (room_id, tries, next_at)
          SELECT room_id, 1, now() + interval '2 minutes' FROM unnest($3::text[]) AS room_id
@@ -1212,7 +1239,7 @@ export async function buildApp(deps: AppDeps) {
          WHERE user_id = $1 AND delete_at IS NOT NULL
        )
        DELETE FROM users WHERE id = $1`,
-      [req.uid, me?.email ? leftHash(me.email) : null, rooms, me?.card ?? null],
+      [req.uid, me?.email ? leftHash(me.email) : null, rooms, me?.card ?? null, ENDED_MATCH_DAYS],
     );
     for (const room of rooms) await endRoom(room);
     return { deleted: true };
@@ -1713,6 +1740,17 @@ export async function buildApp(deps: AppDeps) {
     }
   }
 
+  /** Someone `uid` had something to do with, who has deleted that account: what's kept of it, and the account they have now, if any. */
+  async function whoLeft(uid: string, target: string) {
+    const [left] = await db.query<{ left_hash: string; left_card: string | null; matched: boolean; now_as: string | null }>(
+      `SELECT l.left_hash, l.left_card, l.matched, COALESCE(b.id, c.id) AS now_as
+       FROM left_people l LEFT JOIN users b ON b.id = l.back_as LEFT JOIN users c ON c.card_hash = l.left_card
+       WHERE l.left_id = $2 AND l.user_id = $1 AND l.left_at > now() - make_interval(days => $3)`,
+      [uid, target, LEFT_DAYS],
+    );
+    return left;
+  }
+
   app.post("/v1/blocks/:id", { preHandler: authenticate, config: { rateLimit: { max: 30, timeWindow: "1 hour", keyGenerator: perAccount } } }, async (req, reply) => {
     const target = uuid.parse((req.params as { id: string }).id);
     if (target === req.uid) return reply.code(400).send({ error: "self" });
@@ -1738,6 +1776,21 @@ export async function buildApp(deps: AppDeps) {
     });
     // The blocked person must not be able to keep messaging from the old chat (or any other room).
     await endSharedRooms(req.uid, target, ended[0]?.room_id ?? null);
+    // They deleted their account just before: the block is kept for when they come back, or meets them if they already have.
+    const left = await whoLeft(req.uid, target);
+    if (left && !left.now_as) {
+      await db.query(
+        "INSERT INTO left_blocks (blocker, left_hash, left_card, listed, created_at) VALUES ($1, $2, $3, false, now()) ON CONFLICT DO NOTHING",
+        [req.uid, left.left_hash, left.left_card],
+      );
+    } else if (left?.now_as && left.now_as !== req.uid) {
+      const now = left.now_as;
+      const again = await pairTurn(req.uid, now, async () => {
+        await db.query("INSERT INTO blocks (blocker, blocked, listed) SELECT $1, id, false FROM users WHERE id = $2 ON CONFLICT DO NOTHING", [req.uid, now]);
+        return part(req.uid, now);
+      });
+      await endSharedRooms(req.uid, now, again[0]?.room_id ?? null);
+    }
     return { blocked: true };
   });
 
@@ -1790,16 +1843,20 @@ export async function buildApp(deps: AppDeps) {
     // Nobody sees anyone, or can be seen, without a profile.
     if (r.userId === req.uid) return reply.code(400).send({ error: "self" });
     if (!(await myProfile(req.uid))) return reply.code(409).send({ error: "profile_required" });
-    // The account may have been deleted since the reporter saw it. The answer is the same either
-    // way, so reports can't be used to tell which accounts exist.
-    if ((await db.query("SELECT 1 FROM users WHERE id = $1", [r.userId])).length === 0) return { reported: true };
+    // The account may have been deleted since the reporter saw it: then it's about the one they have
+    // now, or kept for when they come back. The answer is the same in any case, so reports can't be
+    // used to tell which accounts exist.
+    const left = (await db.query("SELECT 1 FROM users WHERE id = $1", [r.userId])).length === 0 ? await whoLeft(req.uid, r.userId) : null;
+    if (left === undefined) return { reported: true };
+    const about = left ? left.now_as : r.userId;
     // The store review account's reports about anyone but our test accounts go nowhere.
-    if (!(await reviewerMayReach(req.uid, r.userId))) return { reported: true };
+    if (about === req.uid || !(await reviewerMayReach(req.uid, about ?? r.userId))) return { reported: true };
     // Chat messages can only be real if the two were matched, or had been until a few days ago: the
     // other person may have ended the match first, to keep them out of the report.
     // Without that, attached "messages" can't be from a chat, so they aren't kept.
-    const [lo, hi] = req.uid < r.userId ? [req.uid, r.userId] : [r.userId, req.uid];
-    const matched = (await db.query(
+    const other = about ?? r.userId;
+    const [lo, hi] = req.uid < other ? [req.uid, other] : [other, req.uid];
+    const matched = left?.matched || (await db.query(
       `SELECT 1 FROM matches WHERE user_a = $1 AND user_b = $2
        UNION ALL
        SELECT 1 FROM ended_matches WHERE user_a = $1 AND user_b = $2 AND ended_at > now() - make_interval(days => $3)`,
@@ -1807,8 +1864,9 @@ export async function buildApp(deps: AppDeps) {
     )).length > 0;
     const evidence = matched && r.evidence?.length ? JSON.stringify(r.evidence) : null;
     await db.query(
-      "INSERT INTO reports (reporter, reported, reason, details, evidence, matched) VALUES ($1, $2, $3, $4, $5, $6)",
-      [req.uid, r.userId, r.reason, r.details, evidence, matched],
+      `INSERT INTO reports (reporter, reported, reason, details, evidence, matched, left_hash, left_card, returned_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CASE WHEN $9 THEN now() END)`,
+      [req.uid, about, r.reason, r.details, evidence, matched, about ? null : left?.left_hash ?? null, about ? null : left?.left_card ?? null, left !== null && about !== null],
     );
     // In the background: waiting for the email would make reports about real accounts slower
     // than the instant answer for deleted ones, and a slow mail server would hold the request.

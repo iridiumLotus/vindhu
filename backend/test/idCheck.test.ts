@@ -424,6 +424,19 @@ describe("the badge", () => {
     expect(await state(p)).toEqual({ state: "checked" });
   });
 
+  it("lets someone be reported and blocked after they deleted their account, and meets them by the card", async () => {
+    const [her, before] = [await person("female"), await checked(await person("male"), "B7")];
+    await call("POST", `/v1/interests/${her.id}`, before.token);
+    expect((await call("DELETE", "/v1/me", before.token)).status).toBe(200);
+    const other = await checked(await person("male"), "B7");
+    expect((await call("GET", `/v1/profiles/${her.id}`, other.token)).status).toBe(200);
+    await call("POST", "/v1/reports", her.token, { userId: before.id, reason: "scam" });
+    await call("POST", `/v1/blocks/${before.id}`, her.token);
+    expect(await db.query("SELECT reported, left_card FROM reports")).toEqual([{ reported: other.id, left_card: null }]);
+    expect((await call("GET", `/v1/profiles/${her.id}`, other.token)).status).toBe(404);
+    expect((await call("GET", "/v1/blocks", her.token)).body).toEqual({ blocked: [] });
+  });
+
   it("brings back blocks and reports with the card, whatever the address", async () => {
     const [her, other] = [await person("female"), await person("female")];
     const again = async (p: Person) => {

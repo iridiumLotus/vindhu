@@ -62,7 +62,8 @@ async function bringAlong(db: Db, key: Buffer): Promise<void> {
   const older = (await db.query<{ hash: string }>(
     `SELECT card_hash AS hash FROM users WHERE card_hash NOT LIKE '${WITH_KEY}%'
      UNION SELECT left_card FROM left_blocks WHERE left_card NOT LIKE '${WITH_KEY}%'
-     UNION SELECT left_card FROM reports WHERE left_card NOT LIKE '${WITH_KEY}%'`,
+     UNION SELECT left_card FROM reports WHERE left_card NOT LIKE '${WITH_KEY}%'
+     UNION SELECT left_card FROM left_people WHERE left_card NOT LIKE '${WITH_KEY}%'`,
   )).map((r) => r.hash);
   if (older.length === 0) return;
   // All in one statement, so never half of them. While an older version of this server was running
@@ -81,6 +82,8 @@ async function bringAlong(db: Db, key: Buffer): Promise<void> {
        UPDATE left_blocks l SET left_card = h.new FROM hashes h WHERE l.left_card = h.old
      ), reported AS (
        UPDATE reports r SET left_card = h.new FROM hashes h WHERE r.left_card = h.old
+     ), people AS (
+       UPDATE left_people l SET left_card = h.new FROM hashes h WHERE l.left_card = h.old
      ), noted AS (
        UPDATE hash_key_check SET dirty = true
      )
@@ -103,7 +106,7 @@ async function cleanUp(db: Db): Promise<void> {
     // Anyone else's VACUUM of pg_statistic is skipped with no more than a notice.
     const [{ may }] = await db.query<{ may: boolean }>("SELECT pg_has_role(datdba, 'USAGE') AS may FROM pg_database WHERE datname = current_database()");
     if (!may) throw new Error("the API's login doesn't own the database");
-    for (const [table, column] of [["users", "card_hash"], ["left_blocks", "left_card"], ["reports", "left_card"]]) {
+    for (const [table, column] of [["users", "card_hash"], ["left_blocks", "left_card"], ["reports", "left_card"], ["left_people", "left_card"]]) {
       await db.query(`ALTER TABLE ${table} ALTER COLUMN ${column} TYPE text`);
       await db.query(`VACUUM (FULL) ${table}`);
     }
