@@ -9,7 +9,7 @@ options:
 packages:
   MatrixRustSDK:
     url: https://github.com/element-hq/matrix-rust-components-swift
-    # Keep in step with android/gradle/libs.versions.toml (matrix-sdk).
+    # Keep in step with android/gradle/libs.versions.toml (matrix-sdk) and Package.resolved.
     exactVersion: 26.11.17
 
 settings:
