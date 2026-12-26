@@ -57,8 +57,8 @@ struct ChatView: View {
     @State private var myPhotos: [String: ChatPhoto] = [:]
     /// What could be added to the report when it was opened: taking a message back now doesn't take it out.
     @State private var reportable: [ChatMessage] = []
-    /// Messages from before this moment join the open report (see `addToReport`).
-    @State private var reportBefore = Date.distantFuture
+    /// Messages up to this moment join the open report (see `addToReport`).
+    @State private var reportUntil = Date.distantFuture
     @State private var loadingEarlier = false
     /// Couldn't load them, said on the open report.
     @State private var earlierError: String?
@@ -66,6 +66,8 @@ struct ChatView: View {
     @State private var stayAt: String?
     /// Scrolled to the newest message.
     @State private var atEnd = true
+    /// A finger is moving the list, or it's still rolling from that.
+    @State private var byHand = false
     /// New messages scroll into view, unless they're reading earlier ones.
     @State private var following = true
 
@@ -129,6 +131,8 @@ struct ChatView: View {
         guard !loadingEarlier else { return }
         loadingEarlier = true
         earlierError = nil
+        // The report is over the chat, which stays where it is.
+        if !reporting { following = false }
         let first = messages.first?.id
         Task {
             do {
@@ -140,8 +144,11 @@ struct ChatView: View {
             }
             // They reach the list a moment later. A few may have come before it failed.
             for _ in 0..<20 where messages.first?.id == first { try? await Task.sleep(for: .milliseconds(50)) }
-            if messages.first?.id != first { stayAt = first }
+            if !reporting, messages.first?.id != first { stayAt = first }
             loadingEarlier = false
+            // Nothing below, once the list has moved: new messages are followed again.
+            try? await Task.sleep(for: .milliseconds(150))
+            if atEnd { following = true }
         }
     }
 
@@ -169,8 +176,9 @@ struct ChatView: View {
                     guard new != nil, old == nil || following else { return }
                     withAnimation(old == nil ? nil : .snappy) { scroller.scrollTo(Self.listEnd, anchor: .bottom) }
                 }
-                // Long messages and photos can get their height a moment later, and the keyboard takes some away.
-                .onScrollGeometryChange(for: CGSize.self) { CGSize(width: $0.contentSize.height, height: $0.containerSize.height - $0.contentInsets.bottom) } action: { _, _ in
+                // Photos can get their height a moment later, the keyboard takes some away, and the bar at the top
+                // shrinks while the chat slides in, which stops a scroll halfway.
+                .onScrollGeometryChange(for: [CGFloat].self) { [$0.contentSize.height, $0.containerSize.height, $0.contentInsets.top, $0.contentInsets.bottom] } action: { _, _ in
                     if following { scroller.scrollTo(Self.listEnd, anchor: .bottom) }
                 }
         }
@@ -222,10 +230,11 @@ struct ChatView: View {
         }
         .onScrollGeometryChange(for: Bool.self) { $0.visibleRect.maxY >= $0.contentSize.height - 60 } action: { _, end in
             atEnd = end
-            if end { following = true }
+            if end, !byHand { following = true }
         }
         // New messages are below the screen for a moment: only scrolling yourself is scrolling away.
         .onScrollPhaseChange { old, new in
+            byHand = new == .interacting || new == .decelerating
             if new == .interacting { following = false }
             if new == .idle, atEnd || old == .interacting || old == .decelerating { following = atEnd }
         }
@@ -439,7 +448,7 @@ struct ChatView: View {
     /// also when it's taken back now.
     private func addToReport() {
         let known = Set(reportable.map(\.pick))
-        let more = readable.filter { $0.timestamp < reportBefore && !known.contains($0.pick) }
+        let more = readable.filter { $0.timestamp <= reportUntil && !known.contains($0.pick) }
         if !more.isEmpty { reportable = (more + reportable).sorted { $0.timestamp < $1.timestamp } }
     }
 
@@ -541,7 +550,7 @@ struct ChatView: View {
         .onChange(of: reporting) { _, open in
             guard open else { return }
             reportable = readable
-            reportBefore = reportable.first?.timestamp ?? .distantFuture
+            reportUntil = messages.map(\.timestamp).max() ?? .distantFuture
             earlierError = nil
             reportOpen = true
         }

@@ -1550,12 +1550,18 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
                     let (refills, refill) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
                     refill.yield()
                     let listener = TimelineCollector(allowedSenders: allowed, onStartedOver: { refill.yield() }) { continuation.yield($0) }
-                    self.clientLock.withLockUnchecked {
+                    // Closed while this was waiting: the chat may be open again, with its own timeline.
+                    try self.clientLock.withLockUnchecked {
+                        try Task.checkCancellation()
                         self.timelines[match.id] = timeline
                         self.collectors[match.id] = listener
                     }
                     let listenerHandle = await timeline.addListener(listener: listener)
-                    self.clientLock.withLockUnchecked { self.listenerHandles[match.id] = listenerHandle }
+                    try self.clientLock.withLockUnchecked {
+                        if Task.isCancelled { listenerHandle.cancel() }
+                        try Task.checkCancellation()
+                        self.listenerHandles[match.id] = listenerHandle
+                    }
                     // After an unmatch or block the server removes the room and kicks both of us out. If only
                     // the match is gone from the room, the API says whether the match itself has ended.
                     let checking = CheckFlag()
@@ -1591,6 +1597,9 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
                             do {
                                 if try await !self.earlierPage(timeline, of: match) { break }
                                 rounds += 1
+                            } catch is CancellationError {
+                                // The chat was closed.
+                                return
                             } catch {
                                 // No connection: tried again while the chat is open.
                                 try? await Task.sleep(for: .seconds(5))

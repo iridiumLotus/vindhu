@@ -3,7 +3,6 @@ package org.vindhu.app.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
@@ -173,7 +172,8 @@ fun VindhuRoot(vm: AppViewModel) {
             // opens and then beats. Android 12+ shows its empty circle as the launch splash first.
             AnimatedVisibility(
                 visible = vm.state == AppState.Loading,
-                enter = EnterTransition.None,
+                // Back here after signing out or deleting the account: that's usually over before it would open.
+                enter = fadeIn(tween(300, delayMillis = 500)),
                 exit = fadeOut(tween(300)) + scaleOut(tween(300), targetScale = 1.12f),
             ) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { AnimatedLogo() }

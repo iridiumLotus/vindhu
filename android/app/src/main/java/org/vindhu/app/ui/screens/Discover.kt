@@ -336,8 +336,9 @@ fun DiscoverScreen(
                         }
                     }
                     LaunchedEffect(memory.showCard) {
-                        memory.showCard?.let { pager.scrollToPage(it) }
-                        memory.showCard = null
+                        val card = memory.showCard ?: return@LaunchedEffect
+                        // Once, also when a finger on the cards stops it.
+                        try { pager.scrollToPage(card) } finally { if (memory.showCard == card) memory.showCard = null }
                     }
                     // On the last card (or none left here), fetch the next page.
                     LaunchedEffect(pager.currentPage, profiles.size, memory.nextCursor, online) {
@@ -346,7 +347,7 @@ fun DiscoverScreen(
                     VerticalPager(
                         state = pager,
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = underTabBar(84.dp)),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = underTabBar(92.dp)),
                         // Wide enough that the next card starts below the screen instead of under the tab bar.
                         pageSpacing = 120.dp,
                         key = { profiles.getOrNull(it)?.id ?: "more" },

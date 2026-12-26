@@ -740,11 +740,11 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
         var shareable by remember(messages.isEmpty()) {
             mutableStateOf(PhotoMemory.reportable?.takeIf { it.first == match.id }?.second ?: readable())
         }
-        // Earlier ones join them as they're loaded, or once they can be read.
-        val before = rememberSaveable { shareable.firstOrNull()?.timestamp ?: Long.MAX_VALUE }
+        // Others from before it was opened join them as they're loaded, or once they can be read.
+        val until = rememberSaveable { messages.maxOfOrNull { it.timestamp } ?: Long.MAX_VALUE }
         LaunchedEffect(messages) {
             val known = shareable.mapTo(HashSet()) { it.pick() }
-            val more = readable().filter { it.timestamp < before && it.pick() !in known }
+            val more = readable().filter { it.timestamp <= until && it.pick() !in known }
             if (more.isNotEmpty()) shareable = (more + shareable).sortedBy { it.timestamp }
             if (shareable.isNotEmpty()) PhotoMemory.reportable = match.id to shareable
         }
