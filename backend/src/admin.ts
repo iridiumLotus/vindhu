@@ -707,37 +707,51 @@ export async function changeBan(
   return null;
 }
 
-export async function notifyModerators(deps: { db: Db; config: Config; mailer: Mailer; log: (e: unknown) => void }) {
-  const { db, config, mailer } = deps;
+interface NoticeDeps { db: Db; config: Config; mailer: Mailer; log: (e: unknown) => void }
+
+export function notifyModerators(deps: NoticeDeps) {
+  const url = deps.config.adminUrl ?? `${deps.config.matrix.publicUrl.replace(/\/+$/, "")}/admin`;
+  return notice(deps, "report", REPORT_NOTICE_MINUTES, "New report on Vindhu", `Review it in the moderation dashboard: ${url}`,
+    `Someone sent a report. Review it in the moderation dashboard:\n\n${url}\n\n(More reports in the next ${REPORT_NOTICE_MINUTES} minutes won't send another email.)`);
+}
+
+/** Someone was turned away because the month's ID checks are used up. Once a week at most. */
+export function notifyNoChecksLeft(deps: NoticeDeps, monthly: number) {
+  const text = `All ${monthly} ID checks of this month are used up, so nobody can start one until next month. ID_CHECK_MONTHLY_LIMIT raises the limit.`;
+  return notice(deps, "id-checks-used-up", 7 * 24 * 60, "No ID checks left on Vindhu", text, text);
+}
+
+/** To Discord if that's set up, or else by email. At most one of each `name` in so many minutes. */
+async function notice({ db, config, mailer, log }: NoticeDeps, name: string, minutes: number, title: string, short: string, email: string) {
   if (config.adminEmails.length === 0 && !config.reportDiscordWebhook) return;
-  // Claimed in one statement, so two reports at once can't both decide the other one sends it.
+  // Claimed in one statement, so two at once can't both decide the other one sends it.
   const claimed = await db.query(
-    `INSERT INTO notices (name, sent_at) VALUES ('report', now())
+    `INSERT INTO notices (name, sent_at) VALUES ($1, now())
      ON CONFLICT (name) DO UPDATE SET sent_at = EXCLUDED.sent_at
-       WHERE notices.sent_at <= now() - interval '${REPORT_NOTICE_MINUTES} minutes'
+       WHERE notices.sent_at <= now() - make_interval(mins => $2)
      RETURNING 1`,
+    [name, minutes],
   );
-  if (claimed.length === 0) return; // a notice already went out in this window
-  const url = config.adminUrl ?? `${config.matrix.publicUrl.replace(/\/+$/, "")}/admin`;
+  if (claimed.length === 0) return; // one already went out in this window
+  let sent = false;
   if (config.reportDiscordWebhook) {
     try {
-      await postToDiscord(config.reportDiscordWebhook, config.relay ?? null, `**New report on Vindhu**\nReview it in the moderation dashboard: ${url}`);
+      await postToDiscord(config.reportDiscordWebhook, config.relay ?? null, `**${title}**\n${short}`);
       return;
     } catch (e) {
-      deps.log(e);
+      log(e);
     }
   }
   for (const to of config.adminEmails) {
     try {
-      await mailer.send(
-        to,
-        "New report on Vindhu",
-        `Someone sent a report. Review it in the moderation dashboard:\n\n${url}\n\n(More reports in the next ${REPORT_NOTICE_MINUTES} minutes won't send another email.)`,
-      );
+      await mailer.send(to, title, email);
+      sent = true;
     } catch (e) {
-      deps.log(e);
+      log(e);
     }
   }
+  // Nobody was told, so the next one tries again.
+  if (!sent) await db.query("DELETE FROM notices WHERE name = $1", [name]);
 }
 
 /**

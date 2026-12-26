@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { changeBan, notifyModerators } from "./admin.js";
+import { changeBan, notifyModerators, notifyNoChecksLeft } from "./admin.js";
 import { ageOn } from "./app.js";
 import type { Config } from "./config.js";
 import type { Db } from "./db.js";
@@ -25,8 +25,11 @@ export interface IdCard {
   gender: "male" | "female";
 }
 
-/** "over": it ended without a result (left, or ran out of time). `why` is for the log: a fixed word, never anything from the card. */
-export type Seen = { state: "open" | "over" } | { state: "no"; why?: string } | { state: "yes"; card: IdCard };
+/**
+ * "over": it ended without a result (left, or ran out of time). "unused": nothing has been checked (yet, or
+ * before it ended). `why` is for the log: a fixed word, never anything from the card.
+ */
+export type Seen = { state: "open" | "over"; unused?: boolean } | { state: "no"; why?: string } | { state: "yes"; card: IdCard };
 
 /** A company that checks IDs. All three throw when there's no clear answer: that's "try later", never a no. */
 export interface IdChecker {
@@ -123,10 +126,15 @@ export class DiditChecker implements IdChecker {
       throw new Error("Didit showed a different check");
     }
     switch (status(json)) {
-      case "not started": case "in progress": case "awaiting user": case "resubmitted":
-        return { state: "open" };
-      case "expired": case "abandoned": case "kyc expired":
-        return { state: "over" };
+      // Nobody has opened the page, or did before it ran out.
+      case "not started":
+        return { state: "open", unused: true };
+      case "expired":
+        return { state: "over", unused: true };
+      case "in progress": case "awaiting user": case "resubmitted":
+        return { state: "open", unused: this.unused(json) };
+      case "abandoned": case "kyc expired":
+        return { state: "over", unused: this.unused(json) };
       // Someone at Didit would have to look at it by hand. Unclear counts as a no.
       case "declined": case "in review":
         return { state: "no", why: status(json) };
@@ -163,6 +171,12 @@ export class DiditChecker implements IdChecker {
     const same = (c: IdCard | string) => typeof c === "string" || typeof first === "string" ? c === first
       : c.number === first.number && c.birthDate === first.birthDate && c.gender === first.gender;
     return cards.every(same) ? first : "cards differ";
+  }
+
+  /** Whether the page was opened, but no part of the check was finished. They charge for each part that is. */
+  private unused(json: Json): boolean {
+    return [json.id_verifications, json.liveness_checks, json.face_matches]
+      .every((part) => Array.isArray(part) && list(part).length === part.length && list(part).every((p) => status(p) === "not finished"));
   }
 
   /** The person and all their checks: deleting only a check leaves a person behind at Didit. */
@@ -341,12 +355,17 @@ export function createIdChecks(deps: {
     `SELECT c.token, c.session_id, c.url, c.result, c.wrong, u.banned OR c.expires_at <= now() OR COALESCE(c.signed_in_at < u.tokens_valid_after, false) AS over
      FROM id_checks c JOIN users u ON u.id = c.user_id WHERE c.user_id = $1 ORDER BY c.started_at DESC LIMIT 1`, [uid]))[0];
 
-  /** Ends a check and queues its deletion in one step, so there's no result without one. The full name goes: it was only for this. */
-  const end = (token: string, result: string) => db.query(
+  /**
+   * Ends a check and queues its deletion in one step, so there's no result without one. The full name goes: it was only
+   * for this. A dropped one nobody has looked at (`unused` isn't known) keeps its number until `forget` has.
+   */
+  const end = (token: string, result: string, unused: boolean | null = null) => db.query(
     `WITH ended AS (
-       UPDATE id_checks SET result = $2, session_id = NULL, url = NULL, delete_at = now() WHERE token = $1 AND result IS NULL RETURNING user_id
+       UPDATE id_checks SET result = $2, session_id = CASE WHEN $2 = 'dropped' AND $3::boolean IS NULL THEN session_id END, unused = COALESCE($3::boolean, false),
+         url = NULL, delete_at = now()
+       WHERE token = $1 AND result IS NULL RETURNING user_id
      )
-     UPDATE profiles SET full_name = NULL WHERE user_id IN (SELECT user_id FROM ended) AND id_checked_at IS NULL`, [token, result]);
+     UPDATE profiles SET full_name = NULL WHERE user_id IN (SELECT user_id FROM ended) AND id_checked_at IS NULL`, [token, result, unused]);
 
   /** The rest is for whoever holds the person's turn. */
   async function settle(uid: string, row: Row): Promise<void> {
@@ -356,7 +375,8 @@ export function createIdChecks(deps: {
     const seen = await checker.look(row.session_id, row.token);
     if (seen.state === "open") return;
     if (seen.state === "no") warn(undefined, `an ID check came to a no: ${seen.why ?? "unknown"}`);
-    if (seen.state !== "yes") await end(row.token, seen.state === "no" ? "failed" : "dropped");
+    if (seen.state === "no") await end(row.token, "failed");
+    else if (seen.state !== "yes") await end(row.token, "dropped", seen.unused ?? false);
     else if (ageOn(new Date(seen.card.birthDate)) < 18) await tooYoung(uid, row.token);
     else await match(uid, row.token, seen.card);
     void forget(row.token);
@@ -374,6 +394,7 @@ export function createIdChecks(deps: {
     if (me && !name) wrong.push("name");
     if (me && me.born !== card.birthDate) wrong.push("birth_date");
     if (me && me.gender !== card.gender) wrong.push("sex");
+    await tellOfBanned(uid, hash);
     // One card for each account, and one account for each card. An account that is back under its old
     // address has its card from the start: another card would leave the first one free to begin again.
     try {
@@ -407,6 +428,28 @@ export function createIdChecks(deps: {
     await deps.recognised().catch((e: unknown) => warn(e, "bringing back blocks failed; will retry"));
   }
 
+  /**
+   * The card of an account that was banned: the person passed the selfie, so it's them again. They get no badge and
+   * aren't told why; a moderator is, also when the profile says something else than the card. Before the result is
+   * written down, so that a check that breaks off here is looked at again. One open report is enough.
+   */
+  async function tellOfBanned(uid: string, hash: string) {
+    const told = await db.query(
+      `INSERT INTO reports (reported, reason, details, from_id_check)
+       SELECT $1, 'other', 'Their ID card belongs to a banned account, so this is the same person: /admin/users/' || h.id || '. They got no badge. This account is still open: ban it if the first ban should count here too.', true
+       FROM users h WHERE h.card_hash = $2 AND h.banned AND h.id <> $1
+         AND NOT EXISTS (SELECT 1 FROM reports WHERE reported = $1 AND from_id_check AND status = 'open')
+       RETURNING 1`,
+      [uid, hash],
+    );
+    if (told.length > 0) hearModerators();
+  }
+
+  function hearModerators() {
+    const log = (e: unknown) => warn(e, "report notice failed");
+    void notifyModerators({ ...deps, log }).catch(log);
+  }
+
   /** Closed at once, but not deleted: a moderator hears of it, and can open it again if the check was wrong. */
   async function tooYoung(uid: string, token: string) {
     await db.query(
@@ -426,17 +469,23 @@ export function createIdChecks(deps: {
       await db.query("UPDATE reports SET details = details || $2 WHERE reported = $1 AND from_id_check AND status = 'open'",
         [uid, " Their chat account couldn't be locked, though: unban them and ban them again."]);
     }
-    const log = (e: unknown) => warn(e, "report notice failed");
-    void notifyModerators({ ...deps, log }).catch(log);
+    hearModerators();
   }
 
   /**
    * Has the company delete a check. Until it has run out someone could still have its page open, so it
    * only counts as gone when it's deleted after that: before then it's asked once more.
+   * Afterwards nobody can say any more whether anything was checked, so that's asked first, once. No answer means it was.
    */
   async function forget(token: string): Promise<void> {
     if (!checker) return;
     try {
+      const [dropped] = await db.query<{ session_id: string | null }>("SELECT session_id FROM id_checks WHERE token = $1 AND result = 'dropped'", [token]);
+      if (dropped?.session_id) {
+        const seen = await checker.look(dropped.session_id, token).catch(() => null);
+        const unused = seen !== null && "unused" in seen && seen.unused === true;
+        await db.query("UPDATE id_checks SET session_id = NULL, unused = unused OR $2 WHERE token = $1", [token, unused]);
+      }
       await checker.forget(token);
       await db.query("UPDATE id_checks SET delete_at = CASE WHEN expires_at > now() THEN expires_at END, delete_tries = 0 WHERE token = $1 AND result IS NOT NULL", [token]);
     } catch (e) {
@@ -500,7 +549,7 @@ export function createIdChecks(deps: {
           `WITH c AS (SELECT *, (user_id = $1 OR inbox = $3) AND started_at > now() - interval '30 days' AS mine FROM id_checks)
            SELECT count(*) FILTER (WHERE mine AND result IN ('failed', 'mismatch'))::int AS noes,
              count(*) FILTER (WHERE mine AND result IS DISTINCT FROM 'not_started')::int AS mine,
-             count(*) FILTER (WHERE result IS DISTINCT FROM 'not_started' AND started_at >= date_trunc('month', now()))::int AS month,
+             count(*) FILTER (WHERE result IS DISTINCT FROM 'not_started' AND NOT unused AND started_at >= date_trunc('month', now()))::int AS month,
              COALESCE(bool_or(delete_at IS NOT NULL AND delete_tries >= $2), false) AS stuck
            FROM c`,
           [uid, STUCK_AFTER, inbox],
@@ -517,6 +566,10 @@ export function createIdChecks(deps: {
         );
         return null;
       });
+      if (no === "none_left") {
+        const log = (e: unknown) => warn(e, "notice about ID checks failed");
+        void notifyNoChecksLeft({ ...deps, log }, monthly).catch(log);
+      }
       if (no) return { error: no };
       try {
         const { sessionId, url } = await checker.start(token, returnTo);
@@ -538,7 +591,7 @@ export function createIdChecks(deps: {
       );
       for (const { user_id } of open) await inTurn(user_id, () => lookAgain(user_id));
       // Without its owner there's nobody to give a result to.
-      await db.query("UPDATE id_checks SET result = 'dropped', session_id = NULL, url = NULL, delete_at = now() WHERE result IS NULL AND user_id IS NULL");
+      await db.query("UPDATE id_checks SET result = 'dropped', url = NULL, delete_at = now() WHERE result IS NULL AND user_id IS NULL");
       const due = await db.query<{ token: string }>(
         "SELECT token FROM id_checks WHERE result IS NOT NULL AND delete_at <= now() ORDER BY delete_at LIMIT 20",
       );

@@ -372,9 +372,10 @@ describe("the badge", () => {
     const p = await person("male");
     await start(p);
     expect((await call("DELETE", "/v1/me", p.token)).status).toBe(200);
-    expect(await db.query("SELECT user_id, session_id, url, result FROM id_checks")).toEqual([{ user_id: null, session_id: null, url: null, result: "dropped" }]);
+    expect(await db.query("SELECT user_id, session_id, url, result FROM id_checks")).toEqual([{ user_id: null, session_id: `s-${company.started[0]}`, url: null, result: "dropped" }]);
     await sweep();
     expect(company.forgotten).toEqual(company.started);
+    expect(await db.query("SELECT session_id FROM id_checks")).toEqual([{ session_id: null }]);
   });
 
   it("stops at the month's limit", async () => {
@@ -383,6 +384,127 @@ describe("the badge", () => {
     expect(await start(p)).toMatchObject({ status: 503, body: { error: "none_left" } });
     await db.query("UPDATE id_checks SET started_at = started_at - interval '32 days'");
     expect((await start(p)).status).toBe(200);
+  });
+
+  describe("a check that ended before anything was checked", () => {
+    const unused = async () => (await db.query<{ unused: boolean }>("SELECT unused FROM id_checks ORDER BY started_at")).map((r) => r.unused);
+    const later = () => db.query("UPDATE id_checks SET started_at = started_at - interval '3 minutes'");
+    const full = async () => {
+      const six: Person[] = [];
+      for (let i = 0; i < 6; i++) { six.push(await person("male")); await start(six[i]!); }
+      expect((await start(await person("male"))).status).toBe(503);
+      return six;
+    };
+
+    it("isn't one of the month's once it ran out, but still one of the person's", async () => {
+      const [p] = await full();
+      for (const token of company.started) company.seen.set(token, { state: "over", unused: true });
+      await later();
+      await sweep();
+      await vi.waitFor(async () => expect(await unused()).toEqual(Array(6).fill(true)));
+      for (let i = 0; i < 4; i++) {
+        expect((await start(p!)).status).toBe(200);
+        says({ state: "over", unused: true });
+        expect(await state(p!)).toEqual({ state: "none" });
+      }
+      expect((await start(p!)).status).toBe(429);
+    });
+
+    it("nor when the account was deleted, or moved to another phone, before it ran out", async () => {
+      const six = await full();
+      for (const token of company.started) company.seen.set(token, { state: "open", unused: true });
+      // This one was on the page already.
+      company.seen.set(company.started[2]!, { state: "open" });
+      for (const p of six.slice(0, 3)) expect((await call("DELETE", "/v1/me", p.token)).status).toBe(200);
+      await db.query("UPDATE users SET tokens_valid_after = now() + interval '1 minute' WHERE id = $1", [six[3]!.id]);
+      await later();
+      await sweep();
+      await sweep();
+      await vi.waitFor(async () => expect(await unused()).toEqual([true, true, false, true, false, false]));
+      expect(company.forgotten.slice().sort()).toEqual(company.started.slice(0, 4).sort());
+    });
+
+    it("is asked about once: a second no answer doesn't make it count", async () => {
+      const p = await person("male");
+      await start(p);
+      says({ state: "over", unused: true });
+      const look = vi.spyOn(checker, "look");
+      expect(await state(p)).toEqual({ state: "none" });
+      await sweep();
+      expect(look).toHaveBeenCalledTimes(1);
+      look.mockRestore();
+      expect(await unused()).toEqual([true]);
+    });
+
+    it("nor when the account was banned with it open", async () => {
+      const p = await person("male");
+      await start(p);
+      says({ state: "open", unused: true });
+      await db.query("UPDATE users SET banned = true WHERE id = $1", [p.id]);
+      await later();
+      company.keeps = true;
+      await sweep();
+      expect(await db.query("SELECT result, session_id, unused, delete_tries FROM id_checks")).toEqual([{ result: "dropped", session_id: null, unused: true, delete_tries: 1 }]);
+      company.keeps = false;
+      await db.query("UPDATE id_checks SET delete_at = now()");
+      await sweep();
+      expect(company.forgotten).toEqual(company.started);
+      expect(await unused()).toEqual([true]);
+    });
+
+    it("counts when the company doesn't say", async () => {
+      const p = await person("male");
+      await start(p);
+      company.seen.delete(company.started[0]!);
+      const look = vi.spyOn(checker, "look").mockRejectedValue(new Error("down"));
+      expect((await call("DELETE", "/v1/me", p.token)).status).toBe(200);
+      await sweep();
+      look.mockRestore();
+      expect(company.forgotten).toEqual(company.started);
+      expect(await unused()).toEqual([false]);
+    });
+
+    it("tells a moderator when someone is turned away, once a week", async () => {
+      const notices = () => db.query("SELECT name FROM notices");
+      for (let i = 0; i < 6; i++) await start(await person("male"));
+      expect(await notices()).toEqual([]);
+      expect((await start(await person("male"))).status).toBe(503);
+      await vi.waitFor(async () => expect(await notices()).toEqual([{ name: "id-checks-used-up" }]));
+      const sent = () => db.query("SELECT sent_at FROM notices");
+      const first = await sent();
+      expect((await start(await person("male"))).status).toBe(503);
+      await new Promise((r) => setTimeout(r, 50));
+      expect(await sent()).toEqual(first);
+    });
+  });
+
+  it("tells a moderator when a banned account's card turns up on another one", async () => {
+    const reports = () => db.query("SELECT reported, reporter, reason, status, from_id_check, details FROM reports ORDER BY created_at");
+    const one = await checked(await person("male"), "B1");
+    const two = await person("male");
+    // Not banned: nobody is told, as before.
+    await start(two);
+    says(card("B1", "male"));
+    expect(await state(two)).toEqual({ state: "failed" });
+    expect(await reports()).toEqual([]);
+
+    expect(await changeBan({ db, config, matrix, log: () => {} }, one.id, true)).toBeNull();
+    await start(two);
+    says(card("B1", "male"));
+    expect(await state(two)).toEqual({ state: "failed" });
+    expect(await reports()).toEqual([{ reported: two.id, reporter: null, reason: "other", status: "open", from_id_check: true, details: expect.stringContaining(`/admin/users/${one.id}`) }]);
+    await vi.waitFor(async () => expect(await db.query("SELECT name FROM notices")).toEqual([{ name: "report" }]));
+    expect(await db.query("SELECT banned, card_hash FROM users WHERE id = $1", [two.id])).toEqual([{ banned: false, card_hash: null }]);
+
+    // Also when the profile says something else than the card, and only once while that report is open.
+    const three = await person("female");
+    for (let i = 0; i < 2; i++) {
+      await start(three);
+      says(card("B1", "male"));
+      expect(await state(three)).toEqual({ state: "mismatch", wrong: ["sex"] });
+    }
+    expect((await reports()).map((r) => (r as { reported: string }).reported)).toEqual([two.id, three.id]);
+    expect(JSON.stringify(await reports()) + logs.join()).not.toMatch(/B1|card_hash/);
   });
 
   it("starts none without the key for hashes, and still has the ones there were deleted", async () => {
@@ -885,8 +1007,18 @@ describe("Didit, through the relay", () => {
     ] as const) expect([no, await look(decision(no))]).toEqual([no, { state: "no", why }]);
     // Without the full name the two halves do, and the same card may be read a letter apart.
     expect(await look(decision({ id_verifications: [{ ...card, full_name: null, first_name: "TEST", last_name: "PERSON" }, { ...card, full_name: "TEST PERSOM" }] }))).toEqual(yes);
-    for (const status of ["Not Started", "In Progress", "Awaiting User", "Resubmitted"]) expect(await look(decision({ status }))).toEqual({ state: "open" });
-    for (const status of ["Expired", "Abandoned", "Kyc Expired"]) expect(await look(decision({ status }))).toEqual({ state: "over" });
+    expect(await look(decision({ status: "Not Started" }))).toEqual({ state: "open", unused: true });
+    expect(await look(decision({ status: "Expired" }))).toEqual({ state: "over", unused: true });
+    // Opened, but no part of it finished. Without the parts it counts as used.
+    const parts = (id: object[], live: object[] = [], face: object[] = []) => ({ id_verifications: id, liveness_checks: live, face_matches: face });
+    for (const [status, state] of [["In Progress", "open"], ["Abandoned", "over"]] as const) {
+      for (const none of [parts([]), parts([{ status: "Not Finished" }], [{ status: "NOT FINISHED" }])]) expect(await look(decision({ status, ...none }))).toEqual({ state, unused: true });
+      for (const some of [parts([{ status: "Declined" }]), parts([{ status: "Approved" }], [{ status: "Not Finished" }]), parts(["?"] as never), { id_verifications: null }]) {
+        expect(await look(decision({ status, ...some }))).toEqual({ state, unused: false });
+      }
+    }
+    for (const status of ["In Progress", "Awaiting User", "Resubmitted"]) expect(await look(decision({ status }))).toEqual({ state: "open", unused: false });
+    for (const status of ["Abandoned", "Kyc Expired"]) expect(await look(decision({ status }))).toEqual({ state: "over", unused: false });
     expect(await look({ detail: "Not found." }, 404)).toEqual({ state: "over" });
   });
 

@@ -45,6 +45,8 @@ _MEGOLM = "m.megolm.v1.aes-sha2"
 # The apps send at most 2,000 characters in a message. What's inside can't be read here, only its size:
 # this leaves room for that many in any script, and stops a modified app from sending far more.
 _MAX_CIPHERTEXT = 24_000
+# Everything around it: which phone and key it's from, and which message it answers. The server can read this.
+_MAX_AROUND = 4_000
 
 # What an encrypted event says about itself outside the encryption. These change or answer an
 # earlier message (an edit, a reaction, a step of a verification), so they aren't news.
@@ -227,8 +229,7 @@ class VindhuMatchGate:
             # from a real message: only encrypted events (and redactions) are let through.
             if event.type not in _UNENCRYPTED_ALLOWED:
                 return False, None
-            ciphertext = event.content.get("ciphertext")
-            return not isinstance(ciphertext, str) or len(ciphertext) <= _MAX_CIPHERTEXT, None
+            return self._message_allowed(event.content), None
         if event.type == "m.room.create":
             return True, None  # only ever the room's first event
         if event.type == "m.room.member":
@@ -239,6 +240,13 @@ class VindhuMatchGate:
                 return False, None
             return self._value_allowed(event.type, event.content), None
         return False, None
+
+    @staticmethod
+    def _message_allowed(content: Any) -> bool:
+        ciphertext = content.get("ciphertext")
+        if content.get("algorithm") != _MEGOLM or not isinstance(ciphertext, str) or len(ciphertext) > _MAX_CIPHERTEXT:
+            return False
+        return len(str({key: value for key, value in content.items() if key != "ciphertext"})) <= _MAX_AROUND
 
     async def _redaction_allowed(self, event: Any) -> bool:
         """Only your own message, in the same chat. Never a room setting: redacting one would strip it."""

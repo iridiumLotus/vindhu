@@ -1265,7 +1265,7 @@ export async function buildApp(deps: AppDeps) {
          SELECT room_id, 1, now() + interval '2 minutes' FROM unnest($3::text[]) AS room_id
          ON CONFLICT (room_id) DO NOTHING
        ), checks AS (
-         UPDATE id_checks SET result = COALESCE(result, 'dropped'), session_id = NULL, url = NULL, delete_at = now()
+         UPDATE id_checks SET result = COALESCE(result, 'dropped'), url = NULL, delete_at = now()
          WHERE user_id = $1 AND delete_at IS NOT NULL
        )
        DELETE FROM users WHERE id = $1`,

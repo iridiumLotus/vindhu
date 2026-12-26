@@ -1,6 +1,6 @@
 import { PGlite } from "@electric-sql/pglite";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { makeSession, notifyModerators, readSession } from "../src/admin.js";
+import { makeSession, notifyModerators, notifyNoChecksLeft, readSession } from "../src/admin.js";
 import { buildApp } from "../src/app.js";
 import { parseDiscordWebhook, readDefaultGateway, type Config } from "../src/config.js";
 import { Relay } from "../src/relay.js";
@@ -522,6 +522,24 @@ describe("moderating reports", () => {
     const deps = { db, config, mailer, log: () => {} };
     await Promise.all([notifyModerators(deps), notifyModerators(deps), notifyModerators(deps)]);
     expect(sent.filter((m) => m.subject === "New report on Vindhu")).toHaveLength(1);
+  });
+
+  it("tries again with the next one when a notice reached nobody", async () => {
+    await db.query("DELETE FROM notices");
+    sent.length = 0;
+    const deps = { db, config, log: () => {} };
+    await notifyNoChecksLeft({ ...deps, mailer: { send: async () => { throw new Error("down"); } } as never }, 30);
+    expect(await db.query("SELECT 1 FROM notices")).toEqual([]);
+    const left = () => sent.filter((m) => m.subject === "No ID checks left on Vindhu").length;
+    await notifyNoChecksLeft({ ...deps, mailer }, 30);
+    await notifyNoChecksLeft({ ...deps, mailer }, 30);
+    expect(left()).toBe(config.adminEmails.length);
+    await db.query("UPDATE notices SET sent_at = now() - interval '6 days'");
+    await notifyNoChecksLeft({ ...deps, mailer }, 30);
+    expect(left()).toBe(config.adminEmails.length);
+    await db.query("UPDATE notices SET sent_at = now() - interval '8 days'");
+    await notifyNoChecksLeft({ ...deps, mailer }, 30);
+    expect(left()).toBe(2 * config.adminEmails.length);
   });
 
   describe("report notices on Discord", () => {
