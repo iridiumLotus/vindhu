@@ -27,6 +27,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -320,7 +322,7 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
                     val day = m.day()
                     Column {
                         if (messages.getOrNull(i - 1)?.day() != day) DayHeading(day)
-                        Bubble(if (m.id in removing && !m.removed) m.copy(removing = true) else m, live.profile.displayName, backupNote, onOpenPhoto = { viewing = it }, onReport = { reporting = true }, onUnsend = { unsending = m }, onRetry = {
+                        Bubble(match, if (m.id in removing && !m.removed) m.copy(removing = true) else m, live.profile.displayName, backupNote, onOpenPhoto = { viewing = it }, onReport = { reporting = true }, onUnsend = { unsending = m }, onRetry = {
                             scope.launch {
                                 runCatching { container.chat.retrySend(match, m.id) }
                                     .onFailure { error = it.userMessage("Couldn't send it. Check your connection and try again.") }
@@ -789,7 +791,7 @@ private fun DayHeading(day: LocalDate) {
 
 @Composable
 private fun Bubble(
-    m: ChatMessage, theirName: String, backupNote: Boolean,
+    match: Match, m: ChatMessage, theirName: String, backupNote: Boolean,
     onOpenPhoto: (ChatPhoto) -> Unit, onReport: () -> Unit, onUnsend: () -> Unit, onRetry: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -806,7 +808,7 @@ private fun Bubble(
         time,
     ).joinToString(". ")
     Column(Modifier.fillMaxWidth(), horizontalAlignment = if (m.isOwn) Alignment.End else Alignment.Start) {
-        Box(Modifier.semantics(mergeDescendants = true) { contentDescription = spoken }) { BubbleBody(m, shown, onOpenPhoto, onReport, onUnsend, onRetry) }
+        Box(Modifier.semantics(mergeDescendants = true) { contentDescription = spoken }) { BubbleBody(match, m, shown, onOpenPhoto, onReport, onUnsend, onRetry) }
         if (start != null) {
             TextButton({ whole = !whole }) { Text(if (whole) "Show less" else "Show all") }
         }
@@ -829,7 +831,7 @@ private fun Bubble(
 }
 
 @Composable
-private fun BubbleBody(m: ChatMessage, shown: String, onOpenPhoto: (ChatPhoto) -> Unit, onReport: () -> Unit, onUnsend: () -> Unit, onRetry: () -> Unit) {
+private fun BubbleBody(match: Match, m: ChatMessage, shown: String, onOpenPhoto: (ChatPhoto) -> Unit, onReport: () -> Unit, onUnsend: () -> Unit, onRetry: () -> Unit) {
     val palette = LocalPalette.current
     val shape = RoundedCornerShape(
         topStart = 18.dp, topEnd = 18.dp,
@@ -845,7 +847,7 @@ private fun BubbleBody(m: ChatMessage, shown: String, onOpenPhoto: (ChatPhoto) -
             return@Row
         }
         if (m.photo != null && !m.undecryptable) {
-            if (!m.isOwn && !PhotoMemory.isShown(m.photo)) CoveredPhoto(m.photo, shape, onShow = { PhotoMemory.show(m.photo) }, onReport = onReport)
+            if (!m.isOwn && !PhotoMemory.isShown(match, m)) CoveredPhoto(m.photo, shape, onShow = { PhotoMemory.show(match, m) }, onReport = onReport)
             else PhotoBubble(m, m.photo, shape, onOpen = { onOpenPhoto(m.photo) }, onUnsend = onUnsend, onRetry = onRetry)
             return@Row
         }
@@ -928,15 +930,16 @@ internal object PhotoMemory {
     }
 
     /**
-     * Photos from the other person that were tapped to be seen. Until then each one is covered; see [CoveredPhoto].
+     * Photos from the other person that were tapped to be seen, each with its message: the same photo in another
+     * message is covered again. Until then each one is covered; see [CoveredPhoto].
      */
-    private val shown = mutableStateMapOf<ChatPhoto, Unit>()
+    private val shown = mutableStateMapOf<Pair<String, ChatPhoto>, Unit>()
 
     /** The match whose report is open, and the messages it was opened with. */
     var reportable: Pair<String, List<ChatMessage>>? = null
 
-    fun isShown(photo: ChatPhoto) = photo in shown
-    fun show(photo: ChatPhoto) { shown[photo] = Unit }
+    fun isShown(match: Match, m: ChatMessage) = m.photo != null && key(match, m) to m.photo in shown
+    fun show(match: Match, m: ChatMessage) { m.photo?.let { shown[key(match, m) to it] = Unit } }
 
     /** Which photo each message had, also once its chat is closed: a message that was taken back doesn't say. */
     private val byMessage = HashMap<String, ChatPhoto>()
@@ -952,7 +955,7 @@ internal object PhotoMemory {
     fun keep(photo: ChatPhoto, key: String, image: ImageBitmap) { if (photo.source !in gone) cache.put(key, image) }
 
     fun forget(photo: ChatPhoto) {
-        shown.remove(photo)
+        shown.keys.filter { it.second == photo }.forEach(shown::remove)
         listOfNotNull(photo.source, photo.thumbnail).forEach(cache::remove)
     }
 
@@ -979,7 +982,8 @@ private fun rememberChatPhoto(photo: ChatPhoto, thumbnail: Boolean): Pair<ImageB
         if (image != null) return@LaunchedEffect
         val decoded = runCatching {
             val bytes = container.chat.photoBytes(photo, thumbnail)
-            withContext(Dispatchers.Default) { decodeScaled(bytes)?.asImageBitmap() }
+            // One at a time: several large ones at once could need too much memory.
+            decoding.withLock { withContext(Dispatchers.Default) { decodeScaled(bytes)?.asImageBitmap() } }
         }.getOrNull()
         if (decoded != null) {
             PhotoMemory.keep(photo, key, decoded)
@@ -993,14 +997,16 @@ private fun rememberChatPhoto(photo: ChatPhoto, thumbnail: Boolean): Pair<ImageB
 
 /** Longest side a received photo is decoded at: a full-size one from another app could need over 100 MB. */
 private const val PHOTO_DECODE_MAX_PX = 2048
-/** A received photo with more pixels than this isn't opened. */
-private const val PHOTO_MAX_PIXELS = 50_000_000L
+/** A received photo with more pixels than this, or a longer side, isn't opened. Vindhu sends at most 1600 by 1600. */
+private const val PHOTO_MAX_PIXELS = 16_000_000L
+private const val PHOTO_MAX_SIDE = 8192
+private val decoding = Mutex()
 
 internal fun decodeScaled(bytes: ByteArray): android.graphics.Bitmap? {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-    // A small file can hold a picture so large that opening it stops the app. Vindhu never sends one.
-    if (bounds.outWidth.toLong() * bounds.outHeight > PHOTO_MAX_PIXELS) return null
+    // A small file can hold a picture so large that opening it stops the app.
+    if (bounds.outWidth.toLong() * bounds.outHeight > PHOTO_MAX_PIXELS || maxOf(bounds.outWidth, bounds.outHeight) > PHOTO_MAX_SIDE) return null
     var sample = 1
     while (maxOf(bounds.outWidth, bounds.outHeight) / sample > PHOTO_DECODE_MAX_PX) sample *= 2
     return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })

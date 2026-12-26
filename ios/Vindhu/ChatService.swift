@@ -850,12 +850,8 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         guard case .msgLike(let message) = content else { return false }
         switch message.kind {
         case .message(let text):
-            switch text.msgType {
-            case .other: return false
-            // The chat leaves these out (see `message(from:)`), so it couldn't take away the dot for one.
-            case .image(let image): return isEncryptedMedia(image.source.toJson())
-            default: return true
-            }
+            // The chat leaves some out (see `message(from:)`), so it couldn't take away the dot for one.
+            return text.isEdited || !isLeftOut(text.msgType)
         case .unableToDecrypt:
             return true
         // Shown as removed; it can still be the news they hadn't seen.
@@ -2055,6 +2051,15 @@ private func isEncryptedMedia(_ json: String) -> Bool {
     return object["file"] != nil
 }
 
+/// Verification requests etc. arrive as messages with a fallback text meant for other apps.
+private func isLeftOut(_ type: MessageType) -> Bool {
+    switch type {
+    case .other: return true
+    case .image(let image): return !isEncryptedMedia(image.source.toJson())
+    default: return false
+    }
+}
+
 /// Applies the SDK's timeline diffs to a local list and publishes chat messages.
 private final class TimelineCollector: TimelineListener, @unchecked Sendable {
     private var items: [TimelineItem] = []
@@ -2179,8 +2184,14 @@ private final class TimelineCollector: TimelineListener, @unchecked Sendable {
         let date = Date(timeIntervalSince1970: TimeInterval(event.timestamp) / 1000)
         switch content.kind {
         case .message(let message):
-            // Verification requests etc. arrive as messages with a fallback text meant for other apps.
-            if case .other = message.msgType { return nil }
+            var leftOut = isLeftOut(message.msgType)
+            // Our own photo, while it uploads, points at a local copy: only what came back from
+            // the server is checked.
+            if case .image = message.msgType, event.localSendState != nil { leftOut = false }
+            if leftOut {
+                // Changed into something the chat leaves out, by a modified app: it was there, so it doesn't just vanish.
+                return message.isEdited ? .removed(id: id, isOwn: event.isOwn, timestamp: date) : nil
+            }
             var pending = false
             var failed = false
             var identityChanged = false
@@ -2194,14 +2205,10 @@ private final class TimelineCollector: TimelineListener, @unchecked Sendable {
             }
             var photo: ChatPhoto?
             if case .image(let image) = message.msgType {
-                let source = image.source.toJson()
-                // Our own photo, while it uploads, points at a local copy: only what came back from
-                // the server is checked.
-                guard event.localSendState != nil || isEncryptedMedia(source) else { return nil }
                 // Only my own: a preview from a modified app could be another picture than the photo.
                 let thumbnail = event.isOwn ? image.info?.thumbnailSource?.toJson() : nil
                 photo = ChatPhoto(
-                    source: source,
+                    source: image.source.toJson(),
                     thumbnail: thumbnail.flatMap { isEncryptedMedia($0) ? $0 : nil },
                     width: Int(image.info?.width ?? 0),
                     height: Int(image.info?.height ?? 0)

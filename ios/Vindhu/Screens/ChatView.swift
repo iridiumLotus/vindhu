@@ -622,8 +622,8 @@ struct ChatView: View {
                     .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Palette.of(scheme).line))
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(spoken(m))
-            } else if let photo = m.photo, !m.undecryptable, !m.isOwn, !ShownPhotos.shared.contains(photo) {
-                CoveredPhoto(photo: photo, spoken: spoken(m), onShow: { ShownPhotos.shared.show(photo) }, onReport: { reporting = true })
+            } else if let photo = m.photo, !m.undecryptable, !m.isOwn, !ShownPhotos.shared.contains(photo, m, in: match) {
+                CoveredPhoto(photo: photo, spoken: spoken(m), onShow: { ShownPhotos.shared.show(photo, m, in: match) }, onReport: { reporting = true })
             } else if let photo = m.photo, !m.undecryptable {
                 PhotoBubble(message: m, photo: photo, status: sendStatus(m), spoken: spoken(m)) {
                     if m.failed { retry(m) } else { viewing = photo }
@@ -898,7 +898,7 @@ private struct ChatPhotoImage: View {
         .task(id: key) {
             if let cached = PhotoMemory.get(key) { image = cached; return }
             guard let data = try? await model.chat.photoData(photo, thumbnail: thumbnail),
-                  let decoded = await Task.detached(operation: { displayImage(data) }).value
+                  let decoded = await PhotoOpener.shared.open(data)
             else { failed = true; return }
             // Taken back meanwhile: it isn't kept.
             guard !Task.isCancelled else { return }

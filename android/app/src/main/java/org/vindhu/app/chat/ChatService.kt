@@ -1753,18 +1753,17 @@ private fun MutableList<TimelineItem>.apply(diff: TimelineDiff) {
 private fun isEncryptedMedia(sourceJson: String): Boolean =
     runCatching { Json.parseToJsonElement(sourceJson).jsonObject.containsKey("file") }.getOrDefault(false)
 
+/** Verification requests etc. arrive as messages with a fallback text meant for other apps. */
+private fun MessageType.isLeftOut() = this is MessageType.Other || this is MessageType.Image && !isEncryptedMedia(content.source.toJson())
+
 /** What's left of a message that was taken back. */
 internal fun ChatMessage.asRemoved() = ChatMessage(id, "Message removed", isOwn, timestamp, removed = true)
 
 /** A message the chat shows: not someone joining, or a request to check the chat's security. */
 private fun TimelineItemContent.isShownMessage(): Boolean =
     when (val kind = (this as? TimelineItemContent.MsgLike)?.content?.kind) {
-        is MsgLikeKind.Message -> when (val type = kind.content.msgType) {
-            is MessageType.Other -> false
-            // The chat leaves these out (see toMessage), so it couldn't take away the dot for one.
-            is MessageType.Image -> isEncryptedMedia(type.content.source.toJson())
-            else -> true
-        }
+        // The chat leaves some out (see toMessage), so it couldn't take away the dot for one.
+        is MsgLikeKind.Message -> kind.content.isEdited || !kind.content.msgType.isLeftOut()
         is MsgLikeKind.UnableToDecrypt -> true
         // Shown as removed; it can still be the news they hadn't seen.
         is MsgLikeKind.Redacted -> true
@@ -1796,17 +1795,16 @@ private fun TimelineItem.toMessage(allowedSenders: Set<String>): ChatMessage? {
     val id = uniqueId().id
     val ts = event.timestamp.toLong()
     return when (val kind = content.content.kind) {
-        // Verification requests etc. arrive as messages with a fallback text meant for other apps.
-        is MsgLikeKind.Message -> if (kind.content.msgType is MessageType.Other) null else ChatMessage(
+        // Our own photo, while it uploads, points at a local copy: only what came back from the server is checked.
+        is MsgLikeKind.Message -> if (kind.content.msgType.let { it is MessageType.Other || event.localSendState == null && it.isLeftOut() }) {
+            // Changed into something the chat leaves out, by a modified app: it was there, so it doesn't just vanish.
+            if (kind.content.isEdited) ChatMessage(id, "", event.isOwn, ts).asRemoved() else null
+        } else ChatMessage(
             id = id,
             body = if (kind.content.msgType is MessageType.Image) "Photo" else kind.content.body,
             photo = (kind.content.msgType as? MessageType.Image)?.content?.let { img ->
-                val source = img.source.toJson()
-                // Our own photo, while it uploads, points at a local copy: only what came back from
-                // the server is checked.
-                if (event.localSendState == null && !isEncryptedMedia(source)) return null
                 ChatPhoto(
-                    source = source,
+                    source = img.source.toJson(),
                     // Only my own: a preview from a modified app could be another picture than the photo.
                     thumbnail = img.info?.thumbnailSource?.toJson()?.takeIf { event.isOwn && isEncryptedMedia(it) },
                     width = img.info?.width?.toInt() ?: 0,

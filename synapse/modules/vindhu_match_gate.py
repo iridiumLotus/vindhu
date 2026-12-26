@@ -254,9 +254,14 @@ class VindhuMatchGate:
         except Exception:
             logger.exception("vindhu_match_gate: reading the message to remove failed")
             return False
+        if target is None:
+            return False
+        # Taking back an edit would bring the old text back without "Edited". The apps never send edits.
+        relation = target.content.get("m.relates_to")
+        if isinstance(relation, dict) and relation.get("rel_type") == "m.replace":
+            return False
         return (
-            target is not None
-            and target.type == "m.room.encrypted"
+            target.type == "m.room.encrypted"
             and not target.is_state()
             and target.room_id == event.room_id
             and target.sender == event.sender

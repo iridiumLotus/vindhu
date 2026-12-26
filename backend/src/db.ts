@@ -306,13 +306,22 @@ ALTER TABLE left_blocks ADD COLUMN IF NOT EXISTS given_to uuid REFERENCES users(
 CREATE INDEX IF NOT EXISTS left_blocks_card ON left_blocks (left_card) WHERE left_card IS NOT NULL;
 CREATE INDEX IF NOT EXISTS reports_left_card ON reports (left_card) WHERE left_card IS NOT NULL;
 
+-- Interests that were taken back before an answer, by withdrawing them or by a block, for ENDED_MATCH_DAYS.
+-- The other person has seen it, so it still counts when the account is deleted (see left_people).
+-- No foreign keys, as in left_people.
+CREATE TABLE IF NOT EXISTS withdrawn_interests (
+  from_user     uuid NOT NULL,
+  to_user       uuid NOT NULL,
+  withdrawn_at  timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (from_user, to_user)
+);
+
 -- For LEFT_DAYS (in app.ts) after someone deleted their account, one row for each person who had
--- something to do with them: a match, their interest, or a "Not for me". Otherwise deleting the
--- account right after hurting someone would keep it from being reported or blocked, and signing up
+-- something to do with them: a match, or their interest (also one they withdrew). Otherwise deleting
+-- the account right after hurting someone would keep it from being reported or blocked, and signing up
 -- again would take back a no. left_id is the deleted account, which that person's app still knows;
--- back_as the one they have now, if they came back with the same address. Only who was contacted (a
--- match, or their interest) can still report or block them: otherwise anyone could press "Not for me"
--- on a stranger, and find their new account by blocking the old one and seeing who disappears.
+-- back_as the one they have now, if they came back with the same address. A "Not for me" alone isn't
+-- enough: anyone could press it on a stranger, and find their new account by who stays hidden.
 -- No foreign keys: two people may be deleting their accounts at the same moment.
 CREATE TABLE IF NOT EXISTS left_people (
   left_id    uuid NOT NULL,
@@ -321,7 +330,6 @@ CREATE TABLE IF NOT EXISTS left_people (
   left_card  text,
   back_as    uuid,
   matched    boolean NOT NULL,
-  contacted  boolean NOT NULL DEFAULT false,
   declined   boolean NOT NULL,
   hidden_at  timestamptz,
   left_at    timestamptz NOT NULL DEFAULT now(),

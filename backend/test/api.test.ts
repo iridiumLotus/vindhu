@@ -1042,11 +1042,22 @@ describe("audit fixes", () => {
     const other = await signUp("declined", person("Declined", "female"));
     await call("POST", `/v1/interests/${other.id}`, man.token);
     await call("PUT", "/v1/me/break", man.token, { paused: true });
+    expect((await call("PUT", `/v1/favorites/${man.id}`, other.token)).status).toBe(200);
     await call("POST", `/v1/interests/${man.id}/decline`, other.token);
     expect((await call("GET", `/v1/profiles/${man.id}`, other.token)).status).toBe(200);
+    expect((await call("GET", "/v1/favorites", other.token)).body.profiles).toHaveLength(1);
     await ownDb.query("UPDATE interests SET declined_at = now() - interval '6 minutes' WHERE to_user = $1", [other.id]);
+    expect((await call("GET", "/v1/favorites", other.token)).body.profiles).toEqual([]);
     expect((await call("GET", `/v1/profiles/${man.id}`, other.token)).status).toBe(404);
     expect((await call("DELETE", `/v1/interests/${man.id}/decline`, other.token)).status).toBe(404);
+  });
+
+  it("doesn't put an interest next to a match", async () => {
+    const [a, b] = [await signUp("matched1", person("One", "female")), await signUp("matched2", person("Two", "male"))];
+    await call("POST", `/v1/interests/${a.id}`, b.token);
+    const { matchId } = (await call("POST", `/v1/interests/${b.id}/accept`, a.token)).body;
+    expect((await call("POST", `/v1/interests/${b.id}`, a.token)).body).toEqual({ status: "matched", matchId });
+    expect((await call("GET", "/v1/interests?box=received", b.token)).body.interests).toEqual([]);
   });
 
   it("filters Discover by status and what people are looking for", async () => {

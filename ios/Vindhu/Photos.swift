@@ -31,18 +31,25 @@ func preparePhoto(_ data: Data) async throws -> PreparedPhoto {
 /// A received photo, decoded at most `displayMaxPx` on its longest side: a photo from a modified
 /// app could be huge, and decoding it whole could run the phone out of memory.
 func displayImage(_ data: Data) -> UIImage? {
-    // A small file can hold a picture so large that opening it stops the app. Vindhu never sends one.
+    // A small file can hold a picture so large that opening it stops the app.
     guard let source = CGImageSourceCreateWithData(data as CFData, nil),
           let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
           let width = info[kCGImagePropertyPixelWidth] as? Int, let height = info[kCGImagePropertyPixelHeight] as? Int,
-          width > 0, height > 0, width <= displayMaxPixels / height,
+          width > 0, height > 0, max(width, height) <= displayMaxSide, width <= displayMaxPixels / height,
           let image = downscaled(data, maxPx: displayMaxPx) else { return nil }
     return UIImage(cgImage: image)
 }
 
 private let displayMaxPx = 2048
-/// A received photo with more pixels than this isn't opened.
-private let displayMaxPixels = 50_000_000
+/// A received photo with more pixels than this, or a longer side, isn't opened. Vindhu sends at most 1600 by 1600.
+private let displayMaxPixels = 16_000_000
+private let displayMaxSide = 8192
+
+/// Opens received photos one at a time: several large ones at once could need too much memory.
+actor PhotoOpener {
+    static let shared = PhotoOpener()
+    func open(_ data: Data) -> UIImage? { displayImage(data) }
+}
 
 /// Decodes straight to the target size (never the whole camera image), turned upright.
 private func downscaled(_ data: Data, maxPx: Int) -> CGImage? {
@@ -88,7 +95,7 @@ enum PhotoMemory {
 
     /// Which photo each message had, also once its chat is closed: a message that was taken back doesn't say.
     @MainActor private static var byMessage: [String: ChatPhoto] = [:]
-    private static func key(_ match: Match, _ m: ChatMessage) -> String { "\(match.id) \(m.isOwn) \(m.timestamp.timeIntervalSince1970)" }
+    static func key(_ match: Match, _ m: ChatMessage) -> String { "\(match.id) \(m.isOwn) \(m.timestamp.timeIntervalSince1970)" }
 
     @MainActor static func seen(_ photo: ChatPhoto, _ m: ChatMessage, in match: Match) { byMessage[key(match, m)] = photo }
 
@@ -114,16 +121,18 @@ enum PhotoMemory {
     }
 }
 
-/// Photos from the other person that were tapped to be seen, while the app runs. Until then each
-/// one is covered; see `CoveredPhoto`.
+/// Photos from the other person that were tapped to be seen, while the app runs, each with its message:
+/// the same photo in another message is covered again. Until then each one is covered; see `CoveredPhoto`.
 @MainActor
 @Observable
 final class ShownPhotos {
     static let shared = ShownPhotos()
-    private var shown: Set<ChatPhoto> = []
+    private var shown: [ChatPhoto: Set<String>] = [:]
 
-    func contains(_ photo: ChatPhoto) -> Bool { shown.contains(photo) }
-    func show(_ photo: ChatPhoto) { shown.insert(photo) }
-    func forget(_ photo: ChatPhoto) { shown.remove(photo) }
-    func clear() { shown = [] }
+    func contains(_ photo: ChatPhoto, _ m: ChatMessage, in match: Match) -> Bool {
+        shown[photo]?.contains(PhotoMemory.key(match, m)) == true
+    }
+    func show(_ photo: ChatPhoto, _ m: ChatMessage, in match: Match) { shown[photo, default: []].insert(PhotoMemory.key(match, m)) }
+    func forget(_ photo: ChatPhoto) { shown[photo] = nil }
+    func clear() { shown = [:] }
 }
