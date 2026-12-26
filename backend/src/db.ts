@@ -339,6 +339,24 @@ CREATE INDEX IF NOT EXISTS left_people_hash ON left_people (left_hash);
 -- Resolved while the account was gone, so there was nothing more to do: opens again if they come back.
 ALTER TABLE reports ADD COLUMN IF NOT EXISTS closed_gone boolean NOT NULL DEFAULT false;
 
+-- What people write to us in the app, with the phone it was sent from, and an address for a reply if they
+-- gave one. Goes with the account, or FEEDBACK_DAYS (in app.ts) after a moderator marked it as done.
+CREATE TABLE IF NOT EXISTS feedback (
+  id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id     uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  message     text NOT NULL,
+  email       text,
+  platform    text NOT NULL CHECK (platform IN ('ios', 'android')),
+  app_version text NOT NULL,
+  device      text NOT NULL,
+  system      text NOT NULL,
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  done_at     timestamptz,
+  done_by     text
+);
+CREATE INDEX IF NOT EXISTS feedback_user ON feedback (user_id);
+CREATE INDEX IF NOT EXISTS feedback_created ON feedback (created_at);
+
 -- Everything about someone is also looked up from the other side, and when their account is deleted.
 CREATE INDEX IF NOT EXISTS interests_to ON interests (to_user);
 CREATE INDEX IF NOT EXISTS matches_b ON matches (user_b);

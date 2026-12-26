@@ -11,6 +11,7 @@ struct MeView: View {
     @State private var changingBreak = false
     @State private var breakError: String?
     @State private var checkingId = false
+    @State private var givingFeedback = false
     /// While the server is told about seeing only verified people.
     @State private var changingCheckedOnly = false
     /// Applied app-wide in VindhuApp.
@@ -107,7 +108,11 @@ struct MeView: View {
         .navigationDestination(isPresented: $checkingId) {
             IdCheckView(me: $me)
         }
-        .onAppear { if model.demoStart == .idcheck, me.idChecked != true { checkingId = true } }
+        .navigationDestination(isPresented: $givingFeedback) { FeedbackView() }
+        .onAppear {
+            if model.demoStart == .idcheck, me.idChecked != true { checkingId = true }
+            if model.demoStart == .feedback { givingFeedback = true }
+        }
         .navigationDestination(isPresented: $confirmDelete) {
             DeleteAccountView { model.deleteAccount() }
         }
@@ -164,6 +169,8 @@ struct MeView: View {
                 .padding(.vertical, 8)
             Link(destination: URL(string: "https://vindhu.date")!) { rowLabel("Website: vindhu.date", "globe") }
                 .buttonStyle(.plain)
+            Divider().padding(.leading, 56)
+            row("Send feedback", "text.bubble") { givingFeedback = true }
             Divider().padding(.leading, 56)
             Link(destination: URL(string: "mailto:feedback@vindhu.date")!) { rowLabel("Help: feedback@vindhu.date", "envelope") }
                 .buttonStyle(.plain)

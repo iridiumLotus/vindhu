@@ -21,6 +21,7 @@ Every room is created encrypted, and Synapse also enforces `encryption_enabled_b
 | Where to reach a phone, if its owner turned on notifications | To send them. Deleted when they're turned off, at sign-out, with the account, and when the sign-in runs out after 30 days. A phone without a connection at that moment tells the server the next time the app is opened. |
 | That someone's ID was checked and when, and a keyed hash of the card's number | The badge, that one card is only used for one account, and that blocks and reports still count when someone has the same card checked on a new account. The card's number, name and photos are never stored. |
 | The full name of someone with the badge, as they typed it for the check | The name others see has to be part of it. The API only gives it to its owner. Whoever runs the server can read it in the database, like the rest of a profile. |
+| Feedback sent in the app: the text, an email address if they gave one, app version, phone model and system version | To read and answer it. Linked to the account. Deleted with it, or 90 days after a moderator marked it as done. |
 | Report evidence | Only the messages a reporter chooses to share. Their own app decrypts them. |
 
 ## Notifications

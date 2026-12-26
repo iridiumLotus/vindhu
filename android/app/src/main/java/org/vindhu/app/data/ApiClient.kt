@@ -1,5 +1,6 @@
 package org.vindhu.app.data
 
+import android.os.Build
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -10,6 +11,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.vindhu.app.BuildConfig
 import java.util.concurrent.TimeUnit
 
 /** Its message is always a plain sentence (see Errors.kt), so it's safe to show if it slips through. */
@@ -76,6 +78,7 @@ class ApiClient(
     @Serializable data class RoomResponse(val roomId: String?)
     @Serializable data class Evidence(val sender: String, val body: String, val timestamp: Long, val edited: Boolean? = null)
     @Serializable data class ReportBody(val userId: String, val reason: String, val details: String, val evidence: List<Evidence>?)
+    @Serializable data class FeedbackBody(val message: String, val email: String?, val platform: String, val appVersion: String, val device: String, val system: String)
     @Serializable data class Ok(val ok: Boolean? = null)
 
     /** Sign-in: the API emails a one-time code. */
@@ -144,5 +147,12 @@ class ApiClient(
     suspend fun setHidden(userId: String, hidden: Boolean) { raw(if (hidden) "POST" else "DELETE", "/v1/hides/$userId") }
     suspend fun report(userId: String, reason: ReportReason, details: String, evidence: List<Evidence>?) {
         raw("POST", "/v1/reports", json.encodeToString(ReportBody(userId, reason.wire, details, evidence)))
+    }
+    suspend fun sendFeedback(message: String, email: String?) {
+        val body = FeedbackBody(
+            message, email, "android", "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+            "${Build.MANUFACTURER} ${Build.MODEL}", "Android ${Build.VERSION.RELEASE}",
+        )
+        raw("POST", "/v1/feedback", json.encodeToString(body))
     }
 }

@@ -74,6 +74,7 @@ final class APIClient: @unchecked Sendable {
     private struct MatchesResponse: Decodable { var matches: [Match] }
     private struct RoomResponse: Decodable { var roomId: String? }
     struct Evidence: Encodable { var sender: String; var body: String; var timestamp: Int64; var edited: Bool? }
+    private struct FeedbackBody: Encodable { var message: String; var email: String?; var platform = "ios"; var appVersion: String; var device: String; var system: String }
     private struct ReportBody: Encodable { var userId: String; var reason: String; var details: String; var evidence: [Evidence]? }
 
     /// Emails a 6-digit sign-in code. Testers get it back as `devCode`.
@@ -171,5 +172,21 @@ final class APIClient: @unchecked Sendable {
     func setHidden(_ userId: String, _ on: Bool) async throws { try await raw(on ? "POST" : "DELETE", "/v1/hides/\(userId)") }
     func report(_ userId: String, reason: ReportReason, details: String, evidence: [Evidence]?) async throws {
         try await raw("POST", "/v1/reports", body: try encoder.encode(ReportBody(userId: userId, reason: reason.rawValue, details: details, evidence: evidence)))
+    }
+
+    func sendFeedback(_ message: String, email: String?) async throws {
+        let info = Bundle.main.infoDictionary
+        let version = "\(info?["CFBundleShortVersionString"] as? String ?? "?") (\(info?["CFBundleVersion"] as? String ?? "?"))"
+        let v = ProcessInfo.processInfo.operatingSystemVersion
+        let system = "iOS \(v.majorVersion).\(v.minorVersion).\(v.patchVersion)"
+        try await raw("POST", "/v1/feedback", body: try encoder.encode(
+            FeedbackBody(message: message, email: email, appVersion: version, device: Self.phoneModel, system: system)))
+    }
+
+    /// Apple's name for this model, like "iPhone17,1".
+    private static var phoneModel: String {
+        var info = utsname()
+        uname(&info)
+        return withUnsafeBytes(of: &info.machine) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
     }
 }

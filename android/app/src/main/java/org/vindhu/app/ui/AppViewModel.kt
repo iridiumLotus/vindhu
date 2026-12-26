@@ -28,7 +28,7 @@ sealed interface AppState {
 }
 
 /** Screens a demo launch can open on (used for store screenshots: `adb shell am start -e demo chats ...`). */
-enum class DemoStart { Discover, Detail, Interests, Chats, Chat, Photo, Verify, Me, IdCheck, Welcome, Terms, Profile }
+enum class DemoStart { Discover, Detail, Interests, Chats, Chat, Photo, Verify, Me, IdCheck, Feedback, Welcome, Terms, Profile }
 
 class AppViewModel(val container: AppContainer, launchDemo: DemoStart? = null) : ViewModel() {
     var state by mutableStateOf<AppState>(AppState.Loading)

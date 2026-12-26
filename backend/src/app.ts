@@ -11,7 +11,7 @@ import { LogMailer, normalizeEmail, type Mailer } from "./mail.js";
 import { deleteAccountPage, idCheckDonePage, privacyPage, TERMS_VERSION, termsPage } from "./pages.js";
 import { signInEmail } from "./emails.js";
 import { acceptsProvider, inboxKey } from "./emailProviders.js";
-import { isPrivateAddress, notifyModerators, registerAdmin } from "./admin.js";
+import { isPrivateAddress, notifyFeedback, notifyModerators, registerAdmin } from "./admin.js";
 import { createNotifier, SIGN_IN_DAYS, type PushSenders } from "./push.js";
 import { createIdChecks, isDate, nameFits, type IdChecker } from "./idCheck.js";
 import { cleanAbout, createWordFilter, englishLetters, STAND_INS } from "./wordFilter.js";
@@ -74,6 +74,12 @@ const OTP_MEMBER_SENDS_SPREAD = 100;
  * later", without the time: a person who mistyped gets told how long to wait, a script doesn't.
  */
 const OTP_REFUSALS_BEFORE_SILENT = 3;
+/** Feedback one person can send a day. Counted by address, so a new account doesn't start over. */
+const FEEDBACK_PER_DAY = 5;
+/** And everyone together, so that many accounts can't bury us in it either. */
+const FEEDBACK_PER_DAY_GLOBAL = 100;
+/** How long feedback is kept after a moderator marked it as done. */
+const FEEDBACK_DAYS = 90;
 /** How recent a sign-in must be to reset a chat account (moving to a new phone). */
 const FRESH_SIGN_IN_SECONDS = 10 * 60;
 
@@ -669,8 +675,10 @@ export async function buildApp(deps: AppDeps) {
   let sweeping = false;
   /** Addresses of phones whose sign-in has run out. They get nothing any more; this forgets them too. */
   const forgetOldPhones = () => db.query("DELETE FROM push_devices WHERE signed_in_at < now() - make_interval(days => $1)", [SIGN_IN_DAYS]);
+  const forgetOldFeedback = () => db.query("DELETE FROM feedback WHERE done_at < now() - make_interval(days => $1)", [FEEDBACK_DAYS]);
   const sweepTimer = setInterval(() => {
     forgetOldPhones().catch((e) => app.log.warn({ err: e }, "old phones sweep failed"));
+    forgetOldFeedback().catch((e) => app.log.warn({ err: e }, "old feedback sweep failed"));
     if (!sweepingIdChecks) {
       sweepingIdChecks = true;
       idChecks.sweep().catch((e) => app.log.warn({ err: e }, "ID check sweep failed")).finally(() => (sweepingIdChecks = false));
@@ -684,6 +692,7 @@ export async function buildApp(deps: AppDeps) {
   sweepTimer.unref();
   app.addHook("onClose", async () => clearInterval(sweepTimer));
   app.decorate("sweepRoomDeletions", sweepRoomDeletions);
+  app.decorate("forgetOldFeedback", forgetOldFeedback);
 
   /** `a` is the one who said yes just now. */
   async function createMatch(a: string, b: string): Promise<string> {
@@ -1944,6 +1953,34 @@ export async function buildApp(deps: AppDeps) {
     const log = (e: unknown) => app.log.warn({ err: e }, "report notice email failed");
     void notifyModerators({ db, config, mailer, log }).catch(log);
     return { reported: true };
+  });
+
+  // ---- Feedback ---------------------------------------------------------------
+
+  app.post("/v1/feedback", { preHandler: authenticate, config: { rateLimit: { max: FEEDBACK_PER_DAY, timeWindow: "1 day", keyGenerator: perAccount } } }, async (req, reply) => {
+    const f = z
+      .object({
+        message: z.string().max(20_000).transform((s) => reportText(cleanText(s), 2000)).pipe(z.string().min(1)),
+        /** Where to answer, if they want an answer. */
+        email: z.string().max(320).nullish().transform((s) => s?.trim() || null),
+        platform: z.enum(["ios", "android"]),
+        // For finding out what went wrong. Cut rather than refused: some phones have long names.
+        appVersion: z.string().max(500).transform((s) => oneLine(s).slice(0, 40)),
+        device: z.string().max(500).transform((s) => oneLine(s).slice(0, 80)),
+        system: z.string().max(500).transform((s) => oneLine(s).slice(0, 40)),
+      })
+      .parse(req.body);
+    const email = f.email && normalizeEmail(f.email);
+    if (f.email && !email) return reply.code(400).send({ error: "email_invalid" });
+    const added = await db.query(
+      `INSERT INTO feedback (user_id, message, email, platform, app_version, device, system)
+       SELECT $1, $2, $3, $4, $5, $6, $7 WHERE (SELECT count(*) FROM feedback WHERE created_at > now() - interval '1 day') < $8 RETURNING 1`,
+      [req.uid, f.message, email, f.platform, f.appVersion, f.device, f.system, FEEDBACK_PER_DAY_GLOBAL],
+    );
+    if (added.length === 0) return reply.code(429).send({ error: "try_later" });
+    const log = (e: unknown) => app.log.warn({ err: e }, "feedback notice failed");
+    void notifyFeedback({ db, config, mailer, log }).catch(log);
+    return { sent: true };
   });
 
   // ---- Internal (Synapse match-gate module) -----------------------------------

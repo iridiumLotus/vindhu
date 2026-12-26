@@ -36,6 +36,7 @@ const STRIKES_TO_BAN = 5;
 const BAN_DAYS = 7;
 /** New-report emails to moderators: at most one per this many minutes. */
 const REPORT_NOTICE_MINUTES = 15;
+const FEEDBACK_NOTICE_MINUTES = 60;
 
 export const REASONS: Record<string, string> = {
   fake_profile: "Fake profile",
@@ -162,7 +163,7 @@ HTTP (the LAN) browsers send no Sec-Fetch-Site either, so this keeps the real or
 </style>
 </head>
 <body>
-${signedInAs ? `<header><strong>Vindhu moderation</strong><a href="/admin">Open reports</a><a href="/admin?status=closed">Closed</a><a href="/admin/banned">Banned</a><form method="post" action="/admin/logout" style="margin:0"><button type="submit">Sign out</button></form></header>` : ""}
+${signedInAs ? `<header><strong>Vindhu moderation</strong><a href="/admin">Open reports</a><a href="/admin?status=closed">Closed</a><a href="/admin/banned">Banned</a><a href="/admin/feedback">Feedback</a><form method="post" action="/admin/logout" style="margin:0"><button type="submit">Sign out</button></form></header>` : ""}
 <main>${body}</main>
 </body>
 </html>`;
@@ -200,6 +201,22 @@ interface ReportRow {
   left_card: boolean;
   from_id_check: boolean;
   returned_at: string | null;
+}
+
+interface FeedbackRow {
+  id: string;
+  user_id: string;
+  message: string;
+  email: string | null;
+  platform: string;
+  app_version: string;
+  device: string;
+  system: string;
+  created_at: string;
+  done_at: string | null;
+  done_by: string | null;
+  account_email: string | null;
+  name: string | null;
 }
 
 const REPORT_SELECT = `
@@ -557,6 +574,43 @@ ${evidenceHtml(r, whole)}${closed}${actions}
     }),
   );
 
+  // ---- Feedback -------------------------------------------------------------
+
+  app.get(
+    "/admin/feedback",
+    guarded(async (req, reply, who) => {
+      const done = (req.query as { status?: string }).status === "done";
+      // As with reports: everyone's first, then everyone's second, so nobody can push the others off the page.
+      const rows = await db.query<FeedbackRow>(
+        `SELECT f.*, u.email AS account_email, p.display_name AS name
+         FROM (SELECT *, row_number() OVER (PARTITION BY user_id ORDER BY created_at, id) AS turn FROM feedback WHERE done_at IS ${done ? "NOT NULL" : "NULL"}) f
+         JOIN users u ON u.id = f.user_id LEFT JOIN profiles p ON p.user_id = f.user_id
+         ORDER BY ${done ? "f.done_at DESC" : "f.turn, f.created_at"}, f.id LIMIT ${LISTED}`,
+      );
+      const [{ total }] = await db.query<{ total: number }>(`SELECT count(*)::int AS total FROM feedback WHERE done_at IS ${done ? "NOT NULL" : "NULL"}`);
+      const card = (f: FeedbackRow) => `<article class="card">
+<div class="row"><span class="tag">${f.platform === "ios" ? "iOS" : "Android"} ${esc(f.app_version)}</span><span class="muted small">${esc(f.device)}, ${esc(f.system)}</span><span class="muted small">${esc(when(f.created_at))}</span></div>
+<p class="details">${esc(f.message)}</p>
+<p style="margin:10px 0 0" class="small">From: ${person(f.user_id, f.name, f.account_email)}</p>
+<p style="margin:2px 0 0" class="small">${f.email ? `Would like an answer at <a href="mailto:${esc(f.email)}">${esc(f.email)}</a>` : `<span class="muted">Didn't ask for an answer</span>`}</p>
+${f.done_at ? `<p class="small muted">Done ${esc(when(f.done_at))} by ${esc(f.done_by ?? "")}</p>` : `<div class="actions"><form method="post" action="/admin/feedback/${esc(f.id)}/done"><button type="submit">Done</button></form></div>`}
+</article>`;
+      const title = done ? "Feedback that's done" : "Feedback";
+      const other = done ? `<a href="/admin/feedback">New feedback</a>` : `<a href="/admin/feedback?status=done">Done</a>`;
+      return send(reply, 200, adminPage(title, `<h1>${title} <span class="muted">(${total > rows.length ? `${rows.length} of ${total}` : total})</span></h1><p class="small">${other}</p>${
+        rows.length === 0 ? `<p class="card muted">${done ? "Nothing here yet." : "No new feedback."}</p>` : rows.map(card).join("\n")}`, who));
+    }),
+  );
+
+  app.post(
+    "/admin/feedback/:id/done",
+    guarded(async (req, reply, who) => {
+      const id = z.string().uuid().parse((req.params as { id: string }).id);
+      await db.query("UPDATE feedback SET done_at = now(), done_by = $2 WHERE id = $1 AND done_at IS NULL", [id, who]);
+      return reply.redirect("/admin/feedback", 303);
+    }),
+  );
+
   // ---- People ---------------------------------------------------------------
 
   const search = (email = "") => `<form method="post" action="/admin/find" class="card row">
@@ -741,6 +795,13 @@ export function notifyModerators(deps: NoticeDeps) {
 export function notifyNoChecksLeft(deps: NoticeDeps, monthly: number) {
   const text = `Someone couldn't start an ID check: all ${monthly} of this month are used or still open. An open one that nobody uses is free again when it runs out. The others only count anew next month. ID_CHECK_MONTHLY_LIMIT sets the limit.`;
   return notice(deps, "id-checks-used-up", 24 * 60, "No ID checks left on Vindhu", text, text);
+}
+
+/** Someone sent feedback. Once an hour at most, and without what it says. */
+export function notifyFeedback(deps: NoticeDeps) {
+  const url = `${deps.config.adminUrl ?? `${deps.config.matrix.publicUrl.replace(/\/+$/, "")}/admin`}/feedback`;
+  return notice(deps, "feedback", FEEDBACK_NOTICE_MINUTES, "New feedback on Vindhu", `Read it in the moderation dashboard: ${url}`,
+    `Someone sent feedback. Read it in the moderation dashboard:\n\n${url}\n\n(More feedback in the next ${FEEDBACK_NOTICE_MINUTES} minutes won't send another email.)`);
 }
 
 /** To Discord if that's set up, or else by email. At most one of each `name` in so many minutes. */

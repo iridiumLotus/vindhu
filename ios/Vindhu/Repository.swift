@@ -39,6 +39,8 @@ protocol VindhuRepository: AnyObject {
     func setHidden(_ userId: String, _ on: Bool) async throws
     /// `details` is the reporter's own words (up to 2000 characters); evidence is only what they ticked.
     func report(_ userId: String, reason: ReportReason, details: String, evidence: [ChatMessage]) async throws
+    /// To the people who make Vindhu, with the app's version and the phone's model. `email` is for an answer.
+    func sendFeedback(_ message: String, email: String?) async throws
     func deleteAccount() async throws
 }
 
@@ -88,6 +90,7 @@ final class RemoteRepository: VindhuRepository {
         }
         try await api.report(userId, reason: reason, details: details.start(2000), evidence: ev.isEmpty ? nil : ev)
     }
+    func sendFeedback(_ message: String, email: String?) async throws { try await api.sendFeedback(message, email: email) }
     func deleteAccount() async throws { try await api.deleteAccount() }
 }
 
@@ -227,6 +230,7 @@ final class DemoRepository: VindhuRepository {
     }
     func setHidden(_ userId: String, _ on: Bool) async throws { if on { hidden.insert(userId) } else { hidden.remove(userId) } }
     func report(_ userId: String, reason: ReportReason, details: String, evidence: [ChatMessage]) async throws { await pause() }
+    func sendFeedback(_ message: String, email: String?) async throws { await pause() }
     func deleteAccount() async throws { myProfile = nil }
 }
 

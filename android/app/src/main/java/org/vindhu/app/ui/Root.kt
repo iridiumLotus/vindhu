@@ -77,6 +77,7 @@ import org.vindhu.app.ui.glass.LocalHazeState
 import org.vindhu.app.ui.screens.ChatScreen
 import org.vindhu.app.ui.screens.ChatsScreen
 import org.vindhu.app.ui.screens.DiscoverScreen
+import org.vindhu.app.ui.screens.FeedbackScreen
 import org.vindhu.app.ui.screens.IdCheckScreen
 import org.vindhu.app.ui.screens.InterestsScreen
 import org.vindhu.app.ui.screens.MeScreen
@@ -127,6 +128,7 @@ private sealed interface Overlay {
     data object Security : Overlay
     data object Blocked : Overlay
     data object IdCheck : Overlay
+    data object Feedback : Overlay
 }
 
 @Composable
@@ -228,12 +230,14 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
     val initialTab = when (vm.demoStart) {
         DemoStart.Interests -> Tab.Interests
         DemoStart.Chats, DemoStart.Chat, DemoStart.Photo, DemoStart.Verify -> Tab.Chats
-        DemoStart.Me, DemoStart.IdCheck -> Tab.Me
+        DemoStart.Me, DemoStart.IdCheck, DemoStart.Feedback -> Tab.Me
         else -> Tab.Discover
     }
     // Saved with the activity, so rotating keeps the open chat or Edit profile on screen.
     var tab by rememberSaveable { mutableStateOf(initialTab) }
-    var overlay by rememberSaveable(stateSaver = OverlaySaver) { mutableStateOf<Overlay?>(if (vm.demoStart == DemoStart.IdCheck) Overlay.IdCheck else null) }
+    var overlay by rememberSaveable(stateSaver = OverlaySaver) { 
+        mutableStateOf<Overlay?>(when (vm.demoStart) { DemoStart.IdCheck -> Overlay.IdCheck; DemoStart.Feedback -> Overlay.Feedback; else -> null })
+    }
     val me = ready.me
     // Which chat a demo launch opens, if any.
     var openChat by rememberSaveable {
@@ -313,6 +317,10 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
             IdCheckScreen(vm.idCheck, me.displayName, checked = me.idChecked, onChecked = vm::reloadProfile, onBack = { overlay = null })
             return
         }
+        Overlay.Feedback -> {
+            FeedbackScreen(onBack = { overlay = null })
+            return
+        }
         null -> Unit
     }
 
@@ -353,6 +361,7 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
                         onAddMore = { overlay = Overlay.AddMore },
                         onSecurity = { overlay = Overlay.Security },
                         onBlocked = { overlay = Overlay.Blocked },
+                        onFeedback = { overlay = Overlay.Feedback },
                         // Leaving the demo loses nothing; a real sign-out asks first.
                         onSignOut = { if (vm.container.demo) vm.signOut() else confirmSignOut = true },
                         onDelete = vm::deleteAccount,
@@ -414,6 +423,7 @@ private val OverlaySaver = Saver<Overlay?, String>(
             Overlay.Security -> "security"
             Overlay.Blocked -> "blocked"
             Overlay.IdCheck -> "idcheck"
+            Overlay.Feedback -> "feedback"
             null -> ""
         }
     },
@@ -425,6 +435,7 @@ private val OverlaySaver = Saver<Overlay?, String>(
             s == "security" -> Overlay.Security
             s == "blocked" -> Overlay.Blocked
             s == "idcheck" -> Overlay.IdCheck
+            s == "feedback" -> Overlay.Feedback
             else -> null
         }
     },

@@ -39,6 +39,8 @@ interface VindhuRepository {
     /** "Not for me": leaves them out of Discover for a while (or takes that back). They aren't told. */
     suspend fun setHidden(userId: String, hidden: Boolean)
     suspend fun report(userId: String, reason: ReportReason, details: String, evidence: List<ChatMessage>)
+    /** To the people who make Vindhu, with the app's version and the phone's model. [email] is for an answer. */
+    suspend fun sendFeedback(message: String, email: String?)
     suspend fun deleteAccount()
 }
 
@@ -71,6 +73,7 @@ class RemoteRepository(private val api: ApiClient) : VindhuRepository {
             userId, reason, details,
             evidence.takeIf { it.isNotEmpty() }?.let(::evidencePieces),
         )
+    override suspend fun sendFeedback(message: String, email: String?) = api.sendFeedback(message, email)
     override suspend fun deleteAccount() = api.deleteAccount()
 }
 
@@ -252,6 +255,7 @@ class DemoRepository : VindhuRepository {
     }
 
     override suspend fun report(userId: String, reason: ReportReason, details: String, evidence: List<ChatMessage>) = pause()
+    override suspend fun sendFeedback(message: String, email: String?) = pause()
 
     override suspend fun deleteAccount() { myProfile = null }
 }

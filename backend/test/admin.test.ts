@@ -1,6 +1,6 @@
 import { PGlite } from "@electric-sql/pglite";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { makeSession, notifyModerators, notifyNoChecksLeft, readSession } from "../src/admin.js";
+import { makeSession, notifyFeedback, notifyModerators, notifyNoChecksLeft, readSession } from "../src/admin.js";
 import { buildApp } from "../src/app.js";
 import { parseDiscordWebhook, readDefaultGateway, type Config } from "../src/config.js";
 import { Relay } from "../src/relay.js";
@@ -671,5 +671,88 @@ describe("moderating reports", () => {
     expect(readDefaultGateway(routes)).toBe("172.18.0.1");
     expect(readDefaultGateway(routes.split("\n").filter((l) => !l.includes("010012AC")).join("\n"))).toBeNull();
     expect(readDefaultGateway(null)).toBeNull();
+  });
+});
+
+describe("feedback from the app", () => {
+  const cookie = `vindhu_admin=${makeSession("test-secret", "mod@example.com")}`;
+  const get = async (url: string) => (await app.inject({ method: "GET", url, remoteAddress: "127.0.0.1", headers: { cookie } })).body;
+  const phone = { platform: "android", appVersion: "1.0.5 (17)", device: "Xiaomi M2101K6G", system: "Android 13" };
+  let n = 0;
+  async function someone() {
+    const [u] = await db.query<{ id: string; email: string }>("INSERT INTO users (email) VALUES ($1) RETURNING id, email", [`feedback${++n}@example.com`]);
+    return { ...u, token: app.jwt.sign({ sub: u.id }) };
+  }
+  const give = (token: string | null, body: object) => app.inject({
+    method: "POST", url: "/v1/feedback", remoteAddress: "198.51.100.7", headers: token ? { authorization: `Bearer ${token}` } : {}, payload: { ...phone, ...body },
+  });
+  beforeEach(async () => { await db.exec("DELETE FROM feedback; DELETE FROM notices"); });
+
+  it("is listed with the phone and the address for an answer, until it's done", async () => {
+    const u = await someone();
+    expect((await give(u.token, { message: "  The <b>button</b> is cut off\u202e ", email: " Me@Example.com " })).json()).toEqual({ sent: true });
+    expect(await db.query("SELECT user_id, message, email, platform FROM feedback")).toEqual([
+      { user_id: u.id, message: "The <b>button</b> is cut off", email: "me@example.com", platform: "android" },
+    ]);
+    const page = await get("/admin/feedback");
+    for (const text of ["The &lt;b&gt;button&lt;/b&gt; is cut off", "mailto:me@example.com", "Android 1.0.5 (17)", "Xiaomi M2101K6G", u.email]) expect(page).toContain(text);
+    const [{ id }] = await db.query<{ id: string }>("SELECT id FROM feedback");
+    const done = (headers: Record<string, string>) => app.inject({ method: "POST", url: `/admin/feedback/${id}/done`, remoteAddress: "127.0.0.1", headers });
+    expect((await done({})).statusCode).toBe(401);
+    expect((await done({ cookie, "sec-fetch-site": "cross-site" })).statusCode).toBe(403);
+    expect(await get("/admin/feedback")).toContain("is cut off");
+    expect((await done({ cookie, "sec-fetch-site": "same-origin" })).statusCode).toBe(303);
+    expect(await get("/admin/feedback")).toContain("No new feedback.");
+    expect(await get("/admin/feedback?status=done")).toContain("is cut off");
+    expect((await app.inject({ method: "GET", url: "/admin/feedback", remoteAddress: "127.0.0.1" })).body).not.toContain("is cut off");
+  });
+
+  it("tells the moderators once an hour, without what it says", async () => {
+    const u = await someone();
+    for (const message of ["secret one", "secret two"]) expect((await give(u.token, { message })).statusCode).toBe(200);
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toMatchObject({ to: "mod@example.com", subject: "New feedback on Vindhu" });
+    expect(sent[0]!.text).toContain("https://api.vindhu.test/admin/feedback");
+    expect(sent[0]!.text).not.toContain("secret");
+    await notifyFeedback({ db, config, mailer, log: () => {} });
+    expect(sent).toHaveLength(1);
+  });
+
+  it("needs an account, some text and a proper address", async () => {
+    const u = await someone();
+    expect((await give(null, { message: "hi" })).statusCode).toBe(401);
+    expect((await give(u.token, { message: " \n\u200b " })).statusCode).toBe(400);
+    const bad = await give(u.token, { message: "hi", email: "not an address" });
+    expect([bad.statusCode, bad.json().error]).toEqual([400, "email_invalid"]);
+    expect((await give(u.token, { message: "x".repeat(3000), email: "" })).statusCode).toBe(200);
+    expect(await db.query("SELECT length(message) AS n, email FROM feedback")).toEqual([{ n: 2000, email: null }]);
+  });
+
+  it("is limited to 5 a day for one person, also with a new account at the same address", async () => {
+    const u = await someone();
+    for (let i = 0; i < 5; i++) expect((await give(u.token, { message: `n${i}` })).statusCode).toBe(200);
+    expect((await give(u.token, { message: "n5" })).statusCode).toBe(429);
+    await db.query("DELETE FROM users WHERE id = $1", [u.id]);
+    expect(await db.query("SELECT 1 FROM feedback")).toEqual([]);
+    const [again] = await db.query<{ id: string }>("INSERT INTO users (email) VALUES ($1) RETURNING id", [u.email]);
+    expect((await give(app.jwt.sign({ sub: again.id }), { message: "n6" })).statusCode).toBe(429);
+    expect((await give((await someone()).token, { message: "someone else" })).statusCode).toBe(200);
+  });
+
+  it("is limited for everyone together, and one person can't push others off the page", async () => {
+    const [many, other] = [await someone(), await someone()];
+    await db.query("INSERT INTO feedback (user_id, message, platform, app_version, device, system) SELECT $1, 'many ' || g, 'ios', '1', 'd', 's' FROM generate_series(1, 99) g", [many.id]);
+    expect((await give(other.token, { message: "the hundredth" })).statusCode).toBe(200);
+    expect(await get("/admin/feedback")).toContain("the hundredth");
+    const over = await give(other.token, { message: "one more" });
+    expect([over.statusCode, over.json().error]).toEqual([429, "try_later"]);
+  });
+
+  it("is forgotten 90 days after it's done", async () => {
+    const u = await someone();
+    for (const days of [91, 89]) await db.query("INSERT INTO feedback (user_id, message, platform, app_version, device, system, done_at) VALUES ($1, $2, 'ios', '1', 'd', 's', now() - make_interval(days => $3))", [u.id, `${days} days`, days]);
+    await give(u.token, { message: "new" });
+    await (app as unknown as { forgetOldFeedback(): Promise<unknown> }).forgetOldFeedback();
+    expect((await db.query<{ message: string }>("SELECT message FROM feedback ORDER BY message")).map((f) => f.message)).toEqual(["89 days", "new"]);
   });
 });

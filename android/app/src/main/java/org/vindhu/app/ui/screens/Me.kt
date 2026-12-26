@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.rounded.ChildCare
 import androidx.compose.material.icons.rounded.MailOutline
 import androidx.compose.material.icons.rounded.Gavel
@@ -68,7 +69,7 @@ import androidx.compose.foundation.ScrollState
 fun MeScreen(
     me: Profile, scroll: ScrollState, changingBreak: Boolean, onBreak: (Boolean) -> Unit,
     idCheckOffered: Boolean, onIdCheck: () -> Unit, changingCheckedOnly: Boolean, onCheckedOnly: (Boolean) -> Unit,
-    onEdit: () -> Unit, onAddMore: () -> Unit, onSecurity: () -> Unit, onBlocked: () -> Unit, onSignOut: () -> Unit, onDelete: () -> Unit,
+    onEdit: () -> Unit, onAddMore: () -> Unit, onSecurity: () -> Unit, onBlocked: () -> Unit, onFeedback: () -> Unit, onSignOut: () -> Unit, onDelete: () -> Unit,
 ) {
     val palette = LocalPalette.current
     val container = LocalContainer.current
@@ -142,7 +143,7 @@ fun MeScreen(
             }
         }
         Spacer(Modifier.height(16.dp))
-        AboutSection()
+        AboutSection(onFeedback)
         Spacer(Modifier.height(underTabBar(100.dp)))
     }
 
@@ -153,7 +154,7 @@ fun MeScreen(
 
 /** What Vindhu is, its website, where to get help, and the policies. */
 @Composable
-private fun AboutSection() {
+private fun AboutSection(onFeedback: () -> Unit) {
     val palette = LocalPalette.current
     val uri = LocalUriHandler.current
     Panel(Modifier.padding(horizontal = 16.dp).fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
@@ -171,6 +172,7 @@ private fun AboutSection() {
                 modifier = Modifier.padding(horizontal = 22.dp, vertical = 8.dp),
             )
             MenuRow(Icons.Rounded.Language, "Website: vindhu.date") { uri.openUri("https://vindhu.date") }
+            MenuRow(Icons.AutoMirrored.Rounded.Chat, "Send feedback", onClick = onFeedback)
             MenuRow(Icons.Rounded.MailOutline, "Help: feedback@vindhu.date") { uri.openUri("mailto:feedback@vindhu.date") }
             MenuRow(Icons.Rounded.Gavel, "Terms of use") { uri.openUri("https://vindhu.date/terms") }
             MenuRow(Icons.Rounded.PrivacyTip, "Privacy policy") { uri.openUri("https://vindhu.date/privacy") }
