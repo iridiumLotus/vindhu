@@ -437,6 +437,18 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
                 Spacer(Modifier.height(8.dp))
             }
             val notReady = "This chat isn't ready yet. Check your connection and try again in a moment."
+            val length = draft.trim().length
+            lengthNote(length)?.let {
+                Panel(Modifier.align(Alignment.End)) {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (length > MESSAGE_MAX) palette.danger else palette.textMuted,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+            }
             Row(verticalAlignment = Alignment.Bottom) {
                 GlassIconButton(
                     Icons.Rounded.AddPhotoAlternate, "Send a photo",
@@ -460,7 +472,7 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
                         val text = draft.trim()
                         if (text.isNotEmpty() && theyHaveChat == null && !ended) {
                             error = notReady
-                        } else if (text.isNotEmpty() && theyHaveChat == true && !keyHold && !ended) {
+                        } else if (text.isNotEmpty() && length <= MESSAGE_MAX && theyHaveChat == true && !keyHold && !ended) {
                             draft = ""
                             scope.launch {
                                 // Finished even if the chat is closed meanwhile, so the text is either sent or given back.
@@ -481,8 +493,8 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
                     },
                     size = 54.dp,
                     iconTint = palette.accent,
-                    selected = draft.isNotBlank() && theyHaveChat == true && !keyHold,
-                    enabled = theyHaveChat != false && !keyHold,
+                    selected = draft.isNotBlank() && length <= MESSAGE_MAX && theyHaveChat == true && !keyHold,
+                    enabled = theyHaveChat != false && !keyHold && length <= MESSAGE_MAX,
                 )
             }
             }
@@ -743,6 +755,16 @@ internal fun String.start(): String? {
 }
 
 private const val LONG_MESSAGE = 800
+
+/** The longest message that can be sent. The server refuses much longer ones too (vindhu_match_gate.py). */
+internal const val MESSAGE_MAX = 2000
+
+/** Shown above the message box once the end is near. Nothing is cut off, so a pasted text isn't lost. */
+internal fun lengthNote(length: Int): String? = when {
+    length > MESSAGE_MAX -> "Too long by %,d. Shorten it to send.".format(java.util.Locale.ENGLISH, length - MESSAGE_MAX)
+    length > MESSAGE_MAX - 200 -> "${MESSAGE_MAX - length} left"
+    else -> null
+}
 private const val LONG_MESSAGE_LINES = 15
 
 private fun ChatMessage.day(): LocalDate = Instant.ofEpochMilli(timestamp).atZone(ZoneId.systemDefault()).toLocalDate()

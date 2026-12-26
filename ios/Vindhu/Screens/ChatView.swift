@@ -514,6 +514,15 @@ struct ChatView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .surface(16)
         }
+        if let note = lengthNote {
+            Text(note)
+                .font(.footnote)
+                .foregroundStyle(tooLong ? Color.red : Palette.muted)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .surface(12)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+        }
         GlassEffectContainer(spacing: 10) {
             HStack(alignment: .bottom, spacing: 10) {
                 PhotosPicker(selection: $pickedPhoto, matching: .images) {
@@ -538,7 +547,7 @@ struct ChatView: View {
                 .buttonStyle(.glassProminent)
                 .buttonBorderShape(.circle)
                 .tint(Palette.tint)
-                .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || theyHaveChat != true || keyHold)
+                .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || tooLong || theyHaveChat != true || keyHold)
                 .accessibilityLabel("Send")
             }
         }
@@ -696,9 +705,22 @@ struct ChatView: View {
         }
     }
 
+    /// The longest message that can be sent, counted like the Android app does (UTF-16). The server refuses much
+    /// longer ones too (vindhu_match_gate.py).
+    private static let messageMax = 2000
+    private var draftLength: Int { draft.trimmingCharacters(in: .whitespacesAndNewlines).utf16.count }
+    private var tooLong: Bool { draftLength > Self.messageMax }
+
+    /// Shown above the message box once the end is near. Nothing is cut off, so a pasted text isn't lost.
+    private var lengthNote: String? {
+        let left = Self.messageMax - draftLength
+        if left < 0 { return "Too long by \((-left).formatted()). Shorten it to send." }
+        return left < 200 ? "\(left) left" : nil
+    }
+
     private func send() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, theyHaveChat == true, !keyHold, !ended else { return }
+        guard !text.isEmpty, !tooLong, theyHaveChat == true, !keyHold, !ended else { return }
         draft = ""
         Task {
             do {

@@ -42,6 +42,10 @@ _UNENCRYPTED_ALLOWED = {"m.room.encrypted", "m.room.redaction"}
 _SET_ONCE = {"m.room.power_levels", "m.room.join_rules", "m.room.history_visibility", "m.room.guest_access", "m.room.encryption"}
 _MEGOLM = "m.megolm.v1.aes-sha2"
 
+# The apps send at most 2,000 characters in a message. What's inside can't be read here, only its size:
+# this leaves room for that many in any script, and stops a modified app from sending far more.
+_MAX_CIPHERTEXT = 24_000
+
 # What an encrypted event says about itself outside the encryption. These change or answer an
 # earlier message (an edit, a reaction, a step of a verification), so they aren't news.
 _NOT_NEWS = {"m.replace", "m.annotation", "m.reference"}
@@ -221,7 +225,10 @@ class VindhuMatchGate:
         if not event.is_state():
             # Plaintext would be readable by the server, and the other app couldn't tell it apart
             # from a real message: only encrypted events (and redactions) are let through.
-            return event.type in _UNENCRYPTED_ALLOWED, None
+            if event.type not in _UNENCRYPTED_ALLOWED:
+                return False, None
+            ciphertext = event.content.get("ciphertext")
+            return not isinstance(ciphertext, str) or len(ciphertext) <= _MAX_CIPHERTEXT, None
         if event.type == "m.room.create":
             return True, None  # only ever the room's first event
         if event.type == "m.room.member":
