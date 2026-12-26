@@ -1,9 +1,11 @@
 package org.vindhu.app.chat
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.vindhu.app.data.ChatMessage
+import org.vindhu.app.data.evidenceIsCut
 import org.vindhu.app.data.evidencePieces
 
 class EvidenceTest {
@@ -29,5 +31,15 @@ class EvidenceTest {
         assertTrue(pieces.size <= 50)
         assertEquals(31, pieces.map { it.timestamp }.distinct().size)
         assertEquals("last", pieces.last().body)
+    }
+
+    @Test
+    fun `a message that was cut says so`() {
+        val cut = List(30) { message("a".repeat(60_000), it.toLong()) }
+        assertTrue(evidenceIsCut(cut))
+        assertTrue(evidencePieces(cut).all { it.body.endsWith("the app cut it here]") && it.body.length <= 4000 })
+        val whole = listOf(message("a".repeat(60_000)), message("b", 2))
+        assertFalse(evidenceIsCut(whole))
+        assertFalse(evidencePieces(whole).any { "cut it here" in it.body })
     }
 }

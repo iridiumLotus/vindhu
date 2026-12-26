@@ -286,14 +286,13 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
 
     var scrolling by remember { mutableIntStateOf(0) }
     LaunchedEffect(listState) {
-        var total = 0
         snapshotFlow {
             val shown = listState.layoutInfo
-            Triple((shown.visibleItemsInfo.lastOrNull()?.index ?: 0) >= shown.totalItemsCount - 1, shown.totalItemsCount, scrolling > 0)
-        }.collect { (atEnd, count, byApp) ->
-            // A message that just came is below the screen for a moment: that isn't scrolling away.
-            if (atEnd) following = true else if (count == total && !byApp) following = false
-            total = count
+            val atEnd = (shown.visibleItemsInfo.lastOrNull()?.index ?: 0) >= shown.totalItemsCount - 1
+            // New messages are below the screen for a moment: only scrolling yourself is scrolling away.
+            atEnd to (listState.isScrollInProgress && scrolling == 0)
+        }.collect { (atEnd, byHand) ->
+            if (atEnd) following = true else if (byHand) following = false
         }
     }
     // The earlier messages, if there are any, start with a button.

@@ -62,6 +62,8 @@ struct ChatView: View {
     @State private var stayAt: String?
     /// Scrolled to the newest message.
     @State private var atEnd = true
+    /// New messages scroll into view, unless they're reading earlier ones.
+    @State private var following = true
 
     private var current: Match { live ?? match }
     private var sharedByMe: Bool { current.nameSharedByMe || sharedNow }
@@ -156,7 +158,8 @@ struct ChatView: View {
                 }
                 // My own message always comes into view, theirs unless I'm reading earlier ones.
                 .onChange(of: messages.last?.id) { old, new in
-                    guard new != nil, old == nil || atEnd || messages.last?.isOwn == true else { return }
+                    if messages.last?.isOwn == true { following = true }
+                    guard new != nil, old == nil || following else { return }
                     withAnimation(old == nil ? nil : .snappy) { scroller.scrollTo(Self.listEnd, anchor: .bottom) }
                 }
         }
@@ -208,6 +211,12 @@ struct ChatView: View {
         }
         .onScrollGeometryChange(for: Bool.self) { $0.visibleRect.maxY >= $0.contentSize.height - 60 } action: { _, end in
             atEnd = end
+            if end { following = true }
+        }
+        // New messages are below the screen for a moment: only scrolling yourself is scrolling away.
+        .onScrollPhaseChange { old, new in
+            if new == .interacting { following = false }
+            if new == .idle, atEnd || old == .interacting || old == .decelerating { following = atEnd }
         }
         .defaultScrollAnchor(.bottom)
         .scrollDismissesKeyboard(.interactively)

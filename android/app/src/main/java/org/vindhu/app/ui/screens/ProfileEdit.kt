@@ -190,7 +190,7 @@ fun ProfileEditScreen(
                 val refused = it as? ApiException
                 error = when {
                     refused?.code == "name_not_in_full_name" -> "Your name has to be part of your full name. Nothing was saved."
-                    refused?.status == 400 -> "Check your details. You must be 18 or older."
+                    refused?.status == 400 -> "Something here wasn't accepted. Check your birth date (you must be 18 or older) and what you wrote."
                     else -> "Couldn't save. Try again."
                 }
             }
