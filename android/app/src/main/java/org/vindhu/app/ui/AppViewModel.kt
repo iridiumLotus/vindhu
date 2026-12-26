@@ -198,11 +198,18 @@ class AppViewModel(val container: AppContainer, launchDemo: DemoStart? = null) :
         }
     }
 
+    /** The account is being deleted: the screens are covered until the server answers. */
+    var deleting by mutableStateOf(false)
+        private set
+
     fun deleteAccount() {
+        if (deleting) return
+        deleting = true
         viewModelScope.launch {
             runCatching { container.repository.deleteAccount() }
                 .onFailure { error = it.userMessage("Couldn't delete your account. Try again.") }
                 .onSuccess { signOut(wipe = true) }
+            deleting = false
         }
     }
 }

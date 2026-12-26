@@ -12,6 +12,9 @@ private struct ReportSheet: View {
     var profile: Profile
     /// Messages that can be shared; nil when the report doesn't come from a chat.
     var candidates: [ChatMessage]?
+    /// Loads earlier messages, when the chat has more of them.
+    var onEarlier: (() -> Void)?
+    var loadingEarlier = false
     var onCancel: () -> Void
     /// Whether they were blocked, and what to tell the user.
     var onDone: (Bool, String) -> Void
@@ -101,10 +104,25 @@ private struct ReportSheet: View {
         if picked.count >= reportMessagesMax {
             Text("You can share up to \(reportMessagesMax) messages.").font(.footnote)
         }
-        ForEach(messages.suffix(offered).reversed()) { m in messageRow(m) }
-        if messages.count > offered {
-            Button("Show earlier messages") { offered += 20 }.frame(minHeight: 44)
+        if cutShort(messages) {
+            Text("These are too long to send whole, so the longest lose their ends. Pick fewer, and send the others in a second report.")
+                .font(.footnote)
         }
+        ForEach(messages.suffix(offered).reversed()) { m in messageRow(m) }
+        if messages.count > offered || onEarlier != nil {
+            Button(loadingEarlier ? "Loading…" : "Show earlier messages") {
+                // The list grows by itself once they're loaded.
+                if messages.count < offered + 20 { onEarlier?() }
+                offered += 20
+            }
+            .frame(minHeight: 44)
+            .disabled(loadingEarlier)
+        }
+    }
+
+    /// Whether the ends of long messages would be left out (see `RemoteRepository.report`).
+    private func cutShort(_ messages: [ChatMessage]) -> Bool {
+        messages.filter { picked.contains($0.id) }.reduce(0) { $0 + $1.body.pieces(4000).count } > reportMessagesMax
     }
 
     private func messageRow(_ m: ChatMessage) -> some View {
@@ -181,6 +199,8 @@ private struct ReportSheetModifier: ViewModifier {
     var profile: Profile
     @Binding var isPresented: Bool
     var candidates: [ChatMessage]?
+    var onEarlier: (() -> Void)?
+    var loadingEarlier: Bool
     var onDismiss: () -> Void
     var onDone: (Bool, String) -> Void
     @State private var result: (blocked: Bool, message: String)?
@@ -194,7 +214,7 @@ private struct ReportSheetModifier: ViewModifier {
             }
             onDismiss()
         }) {
-            ReportSheet(profile: profile, candidates: candidates, onCancel: { isPresented = false }) { blocked, message in
+            ReportSheet(profile: profile, candidates: candidates, onEarlier: onEarlier, loadingEarlier: loadingEarlier, onCancel: { isPresented = false }) { blocked, message in
                 result = (blocked, message)
                 isPresented = false
             }
@@ -207,7 +227,7 @@ private struct ReportSheetModifier: ViewModifier {
 extension View {
     /// The report form for `profile`. `onDone` gets whether they were blocked too, and what to tell the user.
     func reportSheet(_ profile: Profile, isPresented: Binding<Bool>, candidates: [ChatMessage]? = nil,
-                     onDismiss: @escaping () -> Void = {}, onDone: @escaping (Bool, String) -> Void) -> some View {
-        modifier(ReportSheetModifier(profile: profile, isPresented: isPresented, candidates: candidates, onDismiss: onDismiss, onDone: onDone))
+                     onEarlier: (() -> Void)? = nil, loadingEarlier: Bool = false, onDismiss: @escaping () -> Void = {}, onDone: @escaping (Bool, String) -> Void) -> some View {
+        modifier(ReportSheetModifier(profile: profile, isPresented: isPresented, candidates: candidates, onEarlier: onEarlier, loadingEarlier: loadingEarlier, onDismiss: onDismiss, onDone: onDone))
     }
 }

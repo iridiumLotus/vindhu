@@ -36,6 +36,7 @@ import kotlinx.coroutines.launch
 import org.vindhu.app.data.ChatMessage
 import org.vindhu.app.data.Profile
 import org.vindhu.app.data.ReportReason
+import org.vindhu.app.data.evidenceIsCut
 import org.vindhu.app.data.userMessage
 import org.vindhu.app.ui.LocalContainer
 
@@ -52,10 +53,10 @@ private fun ChatMessage.pick() = "$timestamp $isOwn ${body.hashCode()}"
 
 /**
  * Reports [profile], and blocks them too if ticked. With [messages] (from a chat), some of them can
- * be added. [onDone] gets whether they were blocked, and what to tell the user.
+ * be added; [onEarlier] loads more of them. [onDone] gets whether they were blocked, and what to tell the user.
  */
 @Composable
-fun ReportDialog(profile: Profile, messages: List<ChatMessage>? = null, onDismiss: () -> Unit, onDone: (blocked: Boolean, message: String) -> Unit) {
+fun ReportDialog(profile: Profile, messages: List<ChatMessage>? = null, onEarlier: (() -> Unit)? = null, loadingEarlier: Boolean = false, onDismiss: () -> Unit, onDone: (blocked: Boolean, message: String) -> Unit) {
     val repo = LocalContainer.current.repository
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
@@ -138,6 +139,12 @@ fun ReportDialog(profile: Profile, messages: List<ChatMessage>? = null, onDismis
                     if (messages.isEmpty()) {
                         Text("No messages to share.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
                     }
+                    if (evidenceIsCut(messages.filter { it.pick() in picked })) {
+                        Text(
+                            "These are too long to send whole, so the longest lose their ends. Pick fewer, and send the others in a second report.",
+                            style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp),
+                        )
+                    }
                     if (picked.size >= MESSAGES_PICKED_MAX) {
                         Text("You can share up to $MESSAGES_PICKED_MAX messages.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
                     }
@@ -160,8 +167,12 @@ fun ReportDialog(profile: Profile, messages: List<ChatMessage>? = null, onDismis
                             }
                         }
                     }
-                    if (messages.size > offered) {
-                        TextButton({ offered += MESSAGES_OFFERED }) { Text("Show earlier messages") }
+                    if (messages.size > offered || onEarlier != null) {
+                        TextButton({
+                            // The list grows by itself once they're loaded.
+                            if (messages.size < offered + MESSAGES_OFFERED) onEarlier?.invoke()
+                            offered += MESSAGES_OFFERED
+                        }, enabled = !loadingEarlier) { Text(if (loadingEarlier) "Loading…" else "Show earlier messages") }
                     }
                 }
                 error?.let {

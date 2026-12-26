@@ -201,6 +201,7 @@ struct MeView: View {
 
 /// Deleting the account on its own screen: what goes, and typing DELETE before the button works.
 struct DeleteAccountView: View {
+    @Environment(AppModel.self) private var model
     var onDelete: () -> Void
     @State private var typed = ""
     @Environment(\.dismiss) private var dismiss
@@ -244,7 +245,7 @@ struct DeleteAccountView: View {
                 Button(role: .destructive) {
                     onDelete()
                 } label: {
-                    Label("Delete my account", systemImage: "trash")
+                    Label(model.deleting ? "Deleting your account…" : "Delete my account", systemImage: "trash")
                         .font(.headline)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 8)
@@ -253,7 +254,7 @@ struct DeleteAccountView: View {
                 .buttonBorderShape(.capsule)
                 .controlSize(.large)
                 .tint(.red)
-                .disabled(!ready)
+                .disabled(!ready || model.deleting)
 
                 Button { dismiss() } label: {
                     Text("Cancel").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 8)
@@ -266,6 +267,8 @@ struct DeleteAccountView: View {
         }
         .appBackground()
         .navigationTitle("Delete account")
+        .navigationBarBackButtonHidden(model.deleting)
+        .disabled(model.deleting)
     }
 }
 

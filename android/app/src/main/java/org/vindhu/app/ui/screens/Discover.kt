@@ -71,7 +71,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -83,7 +86,12 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.Placeable
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.launch
@@ -181,6 +189,7 @@ fun DiscoverScreen(
 ) {
     val repo = LocalContainer.current.repository
     val screenScope = rememberCoroutineScope()
+    val online by LocalContainer.current.connectivity.online.collectAsState()
     val prefs = LocalContext.current.let { remember { it.getSharedPreferences("discover", Context.MODE_PRIVATE) } }
     // Kept across tab switches and restarts.
     var filter by remember { mutableStateOf(loadFilter(prefs)) }
@@ -191,6 +200,8 @@ fun DiscoverScreen(
         System.currentTimeMillis()
     }
     var loadingMore by remember { mutableStateOf(false) }
+    /** The next page didn't load: said on its own page, with Try again. */
+    var moreError by remember(filter, memory.nextCursor) { mutableStateOf<String?>(null) }
     var showFilter by remember { mutableStateOf(false) }
     /** Whether they've found out that the next person is further down. */
     var swiped by remember { mutableStateOf(prefs.getBoolean("swiped", false)) }
@@ -201,6 +212,10 @@ fun DiscoverScreen(
         showFilter = false
     }
     var openId by remember { mutableStateOf<String?>(null) }
+    // Back in the app after a while (or with nobody left to show): look again, but not under an open profile.
+    LifecycleEventEffect(Lifecycle.Event.ON_START) {
+        if (loader.value != null && openId == null && !memory.has(filter)) loader.retry()
+    }
     var reporting by rememberSaveable(stateSaver = ProfileSaver) { mutableStateOf<Profile?>(null) }
 
     LaunchedEffect(loader.value) {
@@ -218,6 +233,8 @@ fun DiscoverScreen(
                 if (memory.nextCursor != cursor || filter != f) return@onSuccess
                 profiles.addAll(page.profiles.filter { p -> profiles.none { it.id == p.id } })
                 memory.nextCursor = page.nextCursor
+            }.onFailure {
+                if (memory.nextCursor == cursor && filter == f) moreError = it.userMessage("Couldn't load more people. Check your connection and try again.")
             }
             loadingMore = false
         }
@@ -303,8 +320,9 @@ fun DiscoverScreen(
                         )
                         if (filtering) ActionButton("Clear filters", { applyFilter(DiscoverFilter()) })
                     }
+                profiles.isEmpty() && moreError != null -> ErrorRetry(moreError.orEmpty(), onRetry = ::loadMore)
                 else -> {
-                    val pager = rememberPagerState(memory.page) { profiles.size }
+                    val pager = rememberPagerState(memory.page) { profiles.size + if (moreError != null) 1 else 0 }
                     LaunchedEffect(pager.currentPage) {
                         memory.page = pager.currentPage
                         if (pager.currentPage > 0 && !swiped) {
@@ -317,7 +335,7 @@ fun DiscoverScreen(
                         memory.showCard = null
                     }
                     // On the last card (or none left here), fetch the next page.
-                    LaunchedEffect(pager.currentPage, profiles.size, memory.nextCursor) {
+                    LaunchedEffect(pager.currentPage, profiles.size, memory.nextCursor, online) {
                         if (pager.currentPage >= profiles.lastIndex) loadMore()
                     }
                     VerticalPager(
@@ -326,9 +344,13 @@ fun DiscoverScreen(
                         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = underTabBar(84.dp)),
                         // Wide enough that the next card starts below the screen instead of under the tab bar.
                         pageSpacing = 120.dp,
-                        key = { profiles[it].id },
+                        key = { profiles.getOrNull(it)?.id ?: "more" },
                     ) { page ->
-                        val p = profiles[page]
+                        val p = profiles.getOrNull(page)
+                        if (p == null) {
+                            ErrorRetry(moreError.orEmpty(), onRetry = ::loadMore)
+                            return@VerticalPager
+                        }
                         ProfileCard(
                             profile = p,
                             onInterest = { interest(p) },
@@ -549,10 +571,11 @@ fun ProfileCard(
             ProfileArt(profile.id, profile.art, profile.artHue, Modifier.fillMaxSize())
         }
         CompositionLocalProvider(LocalHazeState provides cardHaze, LocalPalette provides DarkPalette) {
-            Column(Modifier.fillMaxSize()) {
+            // On a small screen the words can reach up under the menu button: their fade starts there.
+            Box(Modifier.fillMaxSize()) {
                 if (onBlock != null && onReport != null) {
                     var menu by remember { mutableStateOf(false) }
-                    Box(Modifier.align(Alignment.End).padding(12.dp)) {
+                    Box(Modifier.align(Alignment.TopEnd).padding(12.dp)) {
                         GlassIconButton(Icons.Rounded.MoreHoriz, "More", { menu = true }, onArt = true)
                         DropdownMenu(menu, { menu = false }) {
                             if (onHide != null) DropdownMenuItem(text = { Text("Not for me") }, onClick = { menu = false; onHide() })
@@ -561,10 +584,9 @@ fun ProfileCard(
                         }
                     }
                 }
-                Spacer(Modifier.weight(1f))
                 // The dark area starts above the words and grows with them, so large text never sits on bright art.
-                Column(
-                    Modifier.fillMaxWidth().drawBehind {
+                CardWords(
+                    Modifier.align(Alignment.BottomCenter).fillMaxWidth().drawBehind {
                         val fade = CardFade.toPx().coerceAtMost(size.height)
                         val dark = Color.Black.copy(alpha = 0.6f)
                         drawRect(Brush.verticalGradient(listOf(Color.Transparent, dark), 0f, fade), size = Size(size.width, fade))
@@ -573,8 +595,7 @@ fun ProfileCard(
                             topLeft = Offset(0f, fade), size = Size(size.width, size.height - fade),
                         )
                     }.padding(start = 20.dp, end = 20.dp, top = CardFade, bottom = 20.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
-                ) {
+                    name = {
                     Row(verticalAlignment = Alignment.Bottom) {
                         Text(
                             profile.displayName,
@@ -592,7 +613,9 @@ fun ProfileCard(
                             modifier = Modifier.padding(bottom = 2.dp),
                         )
                     }
-                    FactFlow(profile)
+                    },
+                    facts = { FactFlow(profile) },
+                    about = {
                     if (profile.about.isNotBlank()) {
                         BioRow(profile.about) {
                             var cut by remember(profile.about) { mutableStateOf(false) }
@@ -618,6 +641,8 @@ fun ProfileCard(
                             }
                         }
                     }
+                    },
+                    buttons = {
                     if (onInterest != null || onFavorite != null) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             if (onInterest != null) {
@@ -638,11 +663,53 @@ fun ProfileCard(
                             }
                         }
                     }
-                }
+                    },
+                )
             }
         }
     }
 }
+
+/**
+ * The words and buttons on a card, one under the other. When they don't all fit (a small phone, large
+ * text), the buttons and the name keep their place, the last facts go first and [about] is left out:
+ * the full profile, one tap away, has them all.
+ */
+@Composable
+private fun CardWords(
+    modifier: Modifier,
+    name: @Composable () -> Unit,
+    facts: @Composable () -> Unit,
+    about: @Composable () -> Unit,
+    buttons: @Composable () -> Unit,
+) {
+    Layout(contents = listOf(buttons, name, facts, about), modifier = modifier) { (buttonRow, nameRow, factRows, aboutRow), constraints ->
+        val gap = 16.dp.roundToPx()
+        val width = constraints.maxWidth
+        val high = if (constraints.hasBoundedHeight) constraints.maxHeight else Int.MAX_VALUE / 2
+        var used = 0
+        fun List<Measurable>.fit(least: Int): List<Placeable> = mapNotNull {
+            val room = high - used - if (used > 0) gap else 0
+            // Never a piece of a line.
+            if (room < least) return@mapNotNull null
+            it.measure(Constraints(maxWidth = width, maxHeight = room)).also { p -> if (p.height > 0) used = high - room + p.height }
+        }
+        val bottom = buttonRow.fit(0)
+        val top = nameRow.fit(0)
+        val middle = factRows.fit(FactLine.roundToPx())
+        val last = aboutRow.fit(aboutRow.maxOfOrNull { it.maxIntrinsicHeight(width) } ?: 0)
+        layout(width, used.coerceIn(constraints.minHeight, high)) {
+            var y = 0
+            (top + middle + last + bottom).forEach {
+                it.place(0, y)
+                if (it.height > 0) y += it.height + gap
+            }
+        }
+    }
+}
+
+/** One row of facts. */
+private val FactLine = 20.sp
 
 /** How far above the words the card's dark area starts to show. */
 private val CardFade = 88.dp

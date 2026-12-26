@@ -30,6 +30,8 @@ struct DiscoverView: View {
     /// Where the next page starts; nil when everyone has been loaded.
     @State private var nextCursor: String?
     @State private var loadingMore = false
+    /// The next page couldn't be loaded.
+    @State private var moreError: String?
     @State private var loading = true
     @State private var loadError: String?
     @State private var attempt = 0
@@ -61,6 +63,10 @@ struct DiscoverView: View {
                 ProgressView()
             } else if let loadError {
                 ErrorRetryView(message: loadError, onRetry: { attempt += 1 })
+            } else if profiles.isEmpty, let moreError {
+                ErrorRetryView(message: moreError, onRetry: { Task { await loadMore() } })
+            } else if profiles.isEmpty, loadingMore {
+                ProgressView()
             } else if profiles.isEmpty {
                 ContentUnavailableView {
                     Label("That's everyone for now", systemImage: "sparkles")
@@ -84,6 +90,10 @@ struct DiscoverView: View {
                             )
                             .containerRelativeFrame(.vertical) { h, _ in h - 16 }
                             .onAppear { if p.id == profiles.last?.id { Task { await loadMore() } } }
+                        }
+                        if let moreError {
+                            ErrorRetryView(message: moreError, onRetry: { Task { await loadMore() } })
+                                .containerRelativeFrame(.vertical) { h, _ in h - 16 }
                         }
                     }
                     .scrollTargetLayout()
@@ -136,6 +146,8 @@ struct DiscoverView: View {
             }
         }
         .task(id: key) { await load() }
+        // Not under an open profile: it would close.
+        .onReturn { if openId == nil { await load() } }
         .onChange(of: answered) { old, new in
             let gone = Set(new.dropFirst(old.count))
             profiles.removeAll { gone.contains($0.id) }
@@ -146,6 +158,7 @@ struct DiscoverView: View {
         }
         .onChange(of: NetworkMonitor.shared.isOnline) { _, online in
             if online && loadError != nil { attempt += 1 }
+            if online && moreError != nil { Task { await loadMore() } }
         }
     }
 
@@ -190,6 +203,7 @@ struct DiscoverView: View {
             let page = try await model.repository.discover(filter, cursor: nil)
             profiles = page.profiles
             nextCursor = page.nextCursor
+            moreError = nil
             loadError = nil
             loadedKey = key
             shownFilter = key.filter
@@ -200,6 +214,7 @@ struct DiscoverView: View {
             // A failed refresh keeps the cards already shown, but they may not match the filter's cursor.
             if Task.isCancelled { return }
             nextCursor = nil
+            moreError = nil
             loadedKey = nil
             // People from another filter would look like the answer to this one.
             if shownFilter != key.filter { profiles = [] }
@@ -214,8 +229,15 @@ struct DiscoverView: View {
         defer { loadingMore = false }
         let f = filter
         // Dropped if a refresh or filter change happened meanwhile.
-        guard let page = try? await model.repository.discover(f, cursor: cursor),
-              f == filter, cursor == nextCursor else { return }
+        let page: DiscoverPage
+        do {
+            page = try await model.repository.discover(f, cursor: cursor)
+        } catch {
+            if f == filter, cursor == nextCursor { moreError = friendlyMessage(error, fallback: "Couldn't load more people. Try again.") }
+            return
+        }
+        guard f == filter, cursor == nextCursor else { return }
+        moreError = nil
         let shown = Set(profiles.map(\.id))
         profiles += page.profiles.filter { !shown.contains($0.id) }
         nextCursor = page.nextCursor
@@ -393,9 +415,10 @@ struct ProfileCard: View {
             ProfileArt(seed: profile.id, art: profile.art, hue: profile.artHue)
             // On a small phone or with large text, the least important words go first; the profile has them all.
             ViewThatFits(in: .vertical) {
-                details(facts: true, about: true)
-                details(facts: true, about: false)
-                details(facts: false, about: false)
+                details(.all, about: true)
+                details(.all, about: false)
+                details(.main, about: false)
+                details(.none, about: false)
             }
             .frame(maxHeight: .infinity, alignment: .bottom)
             VStack(spacing: 0) {
@@ -436,7 +459,10 @@ struct ProfileCard: View {
     /// How far the dark area reaches above the words.
     private static let fade: CGFloat = 88
 
-    private func details(facts: Bool, about: Bool) -> some View {
+    /// `main`: whether they're verified, and where they live.
+    private enum Facts { case none, main, all }
+
+    private func details(_ facts: Facts, about: Bool) -> some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(profile.displayName)
@@ -448,15 +474,17 @@ struct ProfileCard: View {
                     .monospacedDigit()
                     .foregroundStyle(Palette.muted)
             }
-            if facts { ChipFlow(spacing: 8) {
+            if facts != .none, facts == .all || profile.idChecked == true || !profile.place.isEmpty { ChipFlow(spacing: 8) {
                 if profile.idChecked == true { FactChip(icon: "checkmark.seal", text: "Verified", strong: true) }
-                if profile.nameHidden { FactChip(icon: "eye.slash", text: "Name hidden") }
                 if !profile.place.isEmpty { FactChip(icon: "mappin", text: profile.place) }
-                if let cm = profile.heightCm { FactChip(icon: "ruler", text: "\(cm) cm") }
-                if !profile.job.isBlank { FactChip(icon: "briefcase", text: profile.job) }
-                if !profile.education.isBlank { FactChip(icon: "graduationcap", text: profile.education) }
-                FactChip(icon: "person", text: profile.maritalLabel)
-                FactChip(icon: "heart", text: seekingPhrase(profile.lookingFor))
+                if facts == .all {
+                    if profile.nameHidden { FactChip(icon: "eye.slash", text: "Name hidden") }
+                    if let cm = profile.heightCm { FactChip(icon: "ruler", text: "\(cm) cm") }
+                    if !profile.job.isBlank { FactChip(icon: "briefcase", text: profile.job) }
+                    if !profile.education.isBlank { FactChip(icon: "graduationcap", text: profile.education) }
+                    FactChip(icon: "person", text: profile.maritalLabel)
+                    FactChip(icon: "heart", text: seekingPhrase(profile.lookingFor))
+                }
             } }
             if about, !profile.about.isBlank {
                 VStack(alignment: .leading, spacing: 4) {
@@ -510,6 +538,8 @@ struct ProfileCard: View {
                         .accessibilityLabel(fav ? "Remove favourite" : "Add favourite")
                     }
                 }
+                // Larger than this the words don't fit the button any more.
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             }
         }
         .padding([.horizontal, .bottom], 20)

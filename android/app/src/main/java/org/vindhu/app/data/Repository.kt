@@ -87,9 +87,18 @@ internal fun evidencePieces(messages: List<ChatMessage>): List<ApiClient.Evidenc
     var most = pieces.maxOfOrNull { it.second.size } ?: 0
     while (most > 1 && pieces.sumOf { minOf(it.second.size, most) } > EVIDENCE_MAX) most--
     return pieces.flatMap { (m, parts) ->
-        parts.take(most).map { ApiClient.Evidence(if (m.isOwn) "me" else "them", it, m.timestamp, true.takeIf { _ -> m.edited }) }
+        parts.take(most).mapIndexed { i, part ->
+            // Who reads the report should know that there was more.
+            val text = if (i == most - 1 && parts.size > most) part.inPieces(EVIDENCE_BODY_MAX - EVIDENCE_CUT.length).first() + EVIDENCE_CUT else part
+            ApiClient.Evidence(if (m.isOwn) "me" else "them", text, m.timestamp, true.takeIf { _ -> m.edited })
+        }
     }
 }
+
+private const val EVIDENCE_CUT = "… [the message goes on, the app cut it here]"
+
+/** Whether a report with [messages] would leave out the ends of long ones. */
+internal fun evidenceIsCut(messages: List<ChatMessage>) = messages.sumOf { it.body.inPieces(EVIDENCE_BODY_MAX).size } > EVIDENCE_MAX
 
 /** Never cut in the middle of an emoji. An empty text is one empty piece. */
 private fun String.inPieces(size: Int): List<String> = buildList {

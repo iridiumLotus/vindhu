@@ -171,7 +171,7 @@ struct ProfileEditView: View {
                         Text(name).padding(.horizontal, 6).padding(.top, 8)
                         Text("It matches your ID card, so it can't be changed.").font(.caption2).foregroundStyle(Palette.muted)
                     } else {
-                        TextField("Your first name", text: $name).textInputAutocapitalization(.words).fieldStyle().accessibilityLabel("Name")
+                        TextField("Your first name", text: $name).limited($name, to: 40).textInputAutocapitalization(.words).fieldStyle().accessibilityLabel("Name")
                     }
                     if let fullName = existing?.fullName {
                         Text("The name others see. It can be any part of your full name, \(fullName). Only you see your full name, and it can't be changed because it matches your ID card.")
@@ -241,9 +241,9 @@ struct ProfileEditView: View {
                     }
                     .accessibilityLabel("Atoll, \(atoll.isEmpty ? "not set" : atoll)")
                 }
-                field("Island (optional)", Dv.island) { TextField("e.g. Malé, Hithadhoo", text: $island).textInputAutocapitalization(.words).fieldStyle().accessibilityLabel("Island") }
-                field("Job (optional)", Dv.job) { TextField("e.g. Teacher", text: $job).fieldStyle().accessibilityLabel("Job") }
-                field("Education (optional)", Dv.education) { TextField("e.g. Degree", text: $education).fieldStyle().accessibilityLabel("Education") }
+                field("Island (optional)", Dv.island) { TextField("e.g. Malé, Hithadhoo", text: $island).limited($island, to: 60).textInputAutocapitalization(.words).fieldStyle().accessibilityLabel("Island") }
+                field("Job (optional)", Dv.job) { TextField("e.g. Teacher", text: $job).limited($job, to: 60).fieldStyle().accessibilityLabel("Job") }
+                field("Education (optional)", Dv.education) { TextField("e.g. Degree", text: $education).limited($education, to: 60).fieldStyle().accessibilityLabel("Education") }
                 field("Height (optional)", Dv.height) {
                     VStack(alignment: .leading) {
                         HStack {
@@ -275,9 +275,13 @@ struct ProfileEditView: View {
                 field("Looking for", Dv.lookingFor) { Choices(options: lookingForOptions(gender: gender), selection: $lookingFor) }
                 field("About you (optional)", Dv.about) {
                     TextField("What matters to you? What are you looking for?", text: $about, axis: .vertical)
+                        .limited($about, to: 500)
                         .lineLimit(4...8)
                         .fieldStyle()
                         .accessibilityLabel("About you")
+                    if about.utf16.count > 400 {
+                        Text("\(500 - about.utf16.count) left").font(.caption2).foregroundStyle(Palette.muted)
+                    }
                 }
                 // Sign-up stays short: these are offered once the profile exists, with no nagging to finish them.
                 if existing != nil {
@@ -411,7 +415,7 @@ struct ProfileEditView: View {
         } catch let e as APIError where e.code == "name_not_in_full_name" {
             error = "Your name has to be part of your full name. Nothing was saved."
         } catch let e as APIError where e.status == 400 {
-            error = "Check your details. You must be 18 or older."
+            error = "Something here wasn't accepted. Check your birth date (you must be 18 or older) and what you wrote."
         } catch {
             self.error = "Couldn't save. Try again."
         }

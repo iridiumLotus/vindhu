@@ -3,6 +3,7 @@ import SwiftUI
 struct InterestsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.dynamicTypeSize) private var textSize
     /// Accepted: goes to Chats.
     var onMatched: () -> Void
     /// Someone answered, asked or blocked here, who no longer belongs in Discover.
@@ -20,6 +21,8 @@ struct InterestsView: View {
     @State private var rows: [Profile] = []
     @State private var loading = true
     @State private var loadError: String?
+    /// The list that's on screen: coming back to it from a profile or another tab keeps it there while it loads again.
+    @State private var loadedTab: String?
     @State private var openId: String?
     @State private var accepting: Profile?
 
@@ -54,7 +57,7 @@ struct InterestsView: View {
         .navigationDestination(item: $openId) { id in
             if let p = rows.first(where: { $0.id == id }) { detail(p) }
         }
-        .task(id: tab) { await load() }
+        .task(id: tab) { await load(quietly: loadedTab == tab) }
         .onReturn { await load(quietly: true) }
         .onChange(of: NetworkMonitor.shared.isOnline) { _, online in
             if online && loadError != nil { Task { await load() } }
@@ -225,7 +228,9 @@ struct InterestsView: View {
 
     private func row(_ p: Profile) -> some View {
         CardRow {
-            HStack(spacing: 12) {
+            // With very large text the buttons go under the words.
+            let layout = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12)) : AnyLayout(HStackLayout(spacing: 12))
+            layout {
                 Avatar(seed: p.id, art: p.art, hue: p.artHue)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(p.displayName).font(.headline).environment(\.layoutDirection, p.displayName.contentDirection)
@@ -234,9 +239,9 @@ struct InterestsView: View {
                         Text(statusLine(p)).font(.caption).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
                     }
                     if let line = p.contactLine { Text(line).font(.caption).foregroundStyle(Palette.of(scheme).accent) }
-                    if !p.job.isEmpty { Text(p.job).font(.caption).foregroundStyle(Palette.muted).lineLimit(1) }
+                    if !p.job.isEmpty { Text(p.job).font(.caption).foregroundStyle(Palette.muted).lineLimit(2) }
                 }
-                Spacer()
+                Spacer(minLength: 0)
                 if tab != "received" {
                     Image(systemName: "chevron.right").foregroundStyle(.tertiary)
                 }
@@ -293,10 +298,14 @@ struct InterestsView: View {
             }
             guard list == tab else { return }
             rows = people
+            loadedTab = list
+            // Withdrawn or gone while their profile was open.
+            if let id = openId, !people.contains(where: { $0.id == id }) { openId = nil }
             if list == "received" { onWaiting(people.count) }
             loadError = nil
         } catch {
             if quietly || list != tab || Task.isCancelled { return }
+            loadedTab = nil
             rows = []
             loadError = friendlyMessage(error, fallback: "Couldn't load this list. Try again.")
         }

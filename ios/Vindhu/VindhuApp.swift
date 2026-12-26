@@ -46,6 +46,8 @@ final class AppModel {
     var error: String?
     /// Set when signed-out screens should open straight on the email step (see `signInAgain`).
     var openSignIn = false
+    /// The account is being deleted: the answer can take a few seconds.
+    private(set) var deleting = false
     /// Asks "Sign out?" before signing out (see `signOut`).
     var confirmingSignOut = false
     private(set) var demoStart: DemoStart?
@@ -233,7 +235,10 @@ final class AppModel {
     }
 
     func deleteAccount() {
+        guard !deleting else { return }
+        deleting = true
         Task {
+            defer { deleting = false }
             do {
                 try await repository.deleteAccount()
                 await signOutQuietly()

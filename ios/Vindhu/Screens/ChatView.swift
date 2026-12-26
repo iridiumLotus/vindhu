@@ -57,6 +57,11 @@ struct ChatView: View {
     @State private var myPhotos: [String: ChatPhoto] = [:]
     /// What could be added to the report when it was opened: taking a message back now doesn't take it out.
     @State private var reportable: [ChatMessage] = []
+    @State private var loadingEarlier = false
+    /// Where to stay when earlier messages come in above: the message that was the first.
+    @State private var stayAt: String?
+    /// Scrolled to the newest message.
+    @State private var atEnd = true
 
     private var current: Match { live ?? match }
     private var sharedByMe: Bool { current.nameSharedByMe || sharedNow }
@@ -112,9 +117,56 @@ struct ChatView: View {
             }
     }
 
+    private var hasEarlier: Bool { model.chat.activity.earlier.contains(match.id) }
+
+    private func loadEarlier() {
+        guard !loadingEarlier else { return }
+        loadingEarlier = true
+        let first = messages.first?.id
+        Task {
+            do {
+                try await model.chat.loadEarlier(match)
+                // They reach the list a moment later.
+                try? await Task.sleep(for: .milliseconds(150))
+                if messages.first?.id != first { stayAt = first }
+            } catch {
+                self.error = friendlyMessage(error, fallback: "Couldn't load earlier messages. Check your connection and try again.")
+            }
+            loadingEarlier = false
+        }
+    }
+
+    private var earlierButton: some View {
+        Button(loadingEarlier ? "Loading earlier messages…" : "Show earlier messages", action: loadEarlier)
+            .font(.footnote.weight(.medium))
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .disabled(loadingEarlier)
+    }
+
+    /// Marks the end of the list, to scroll to.
+    private static let listEnd = "end"
+
     private var scaffold: some View {
+        ScrollViewReader { scroller in
+            messageList
+                .onChange(of: stayAt) { _, id in
+                    guard let id else { return }
+                    scroller.scrollTo(id, anchor: .top)
+                    stayAt = nil
+                }
+                // My own message always comes into view, theirs unless I'm reading earlier ones.
+                .onChange(of: messages.last?.id) { old, new in
+                    guard new != nil, old == nil || atEnd || messages.last?.isOwn == true else { return }
+                    withAnimation(old == nil ? nil : .snappy) { scroller.scrollTo(Self.listEnd, anchor: .bottom) }
+                }
+        }
+    }
+
+    private var messageList: some View {
         ScrollView {
-            LazyVStack(spacing: 8) {
+            // Not a lazy stack: that one, anchored to the end, could lay itself out forever after a message was
+            // sent, and didn't open at the newest message. Only what's loaded is in it (see `loadEarlier`).
+            VStack(spacing: 8) {
                 VStack(spacing: 6) {
                     if !ended { safetyNote }
                     EncryptedBadge(text: "Messages are end-to-end encrypted. Vindhu can't read them.")
@@ -135,6 +187,7 @@ struct ChatView: View {
                 }
                 .multilineTextAlignment(.center)
                 .padding(.bottom, 12)
+                if hasEarlier { earlierButton }
                 ForEach(Array(messages.enumerated()), id: \.element.id) { i, m in
                     // One note under each run of restored messages, not one per message.
                     let nextRestored = i + 1 < messages.count && messages[i + 1].fromBackup
@@ -148,9 +201,13 @@ struct ChatView: View {
                         .foregroundStyle(Palette.muted)
                         .frame(maxWidth: .infinity, alignment: .trailing)
                 }
+                Color.clear.frame(height: 1).id(Self.listEnd)
             }
             .padding(.horizontal, 16)
             .padding(.top, 8)
+        }
+        .onScrollGeometryChange(for: Bool.self) { $0.visibleRect.maxY >= $0.contentSize.height - 60 } action: { _, end in
+            atEnd = end
         }
         .defaultScrollAnchor(.bottom)
         .scrollDismissesKeyboard(.interactively)
@@ -303,8 +360,9 @@ struct ChatView: View {
             if let photo = m.photo {
                 PhotoMemory.seen(photo, m, in: match)
                 if m.isOwn { mine[m.id] = photo }
-            } else if m.removed, let photo = PhotoMemory.takenBack(m, in: match) {
-                if viewing == photo { viewing = nil }
+            } else if m.removed {
+                let photos = PhotoMemory.takenBack(m, in: match)
+                if let open = viewing, photos.contains(open) { viewing = nil }
             }
         }
         let current = Set(mine.values)
@@ -354,8 +412,10 @@ struct ChatView: View {
     }
 
     private var reportCandidates: [ChatMessage] {
-        if reportOpen && !reportable.isEmpty { return reportable }
-        return messages.filter { !$0.pending && !$0.failed && !$0.undecryptable && !$0.identityChanged && !$0.removed }
+        let readable = messages.filter { !$0.pending && !$0.failed && !$0.undecryptable && !$0.identityChanged && !$0.removed }
+        guard reportOpen, let first = reportable.first else { return readable }
+        // Earlier ones join them as they're loaded.
+        return readable.filter { $0.timestamp < first.timestamp } + reportable
     }
 
     /// Questions before an action: moving chats, signing in again, unmatching, blocking.
@@ -442,6 +502,7 @@ struct ChatView: View {
         } message: { Text(error ?? "") }
         // Only real, readable messages can be shared, and nothing is shared unless picked.
         .reportSheet(match.profile, isPresented: $reporting, candidates: reportCandidates,
+                     onEarlier: hasEarlier ? { loadEarlier() } : nil, loadingEarlier: loadingEarlier,
                      onDismiss: {
                          reportOpen = false
                          if untrusted && reportThanks == nil { untrustedShown = true }
@@ -555,6 +616,8 @@ struct ChatView: View {
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
+        // Otherwise it leaves no room for the chat, or for a word in the message box.
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
     }
 
     private func dayHeading(_ day: Date) -> some View {
@@ -628,7 +691,7 @@ struct ChatView: View {
                 PhotoBubble(message: m, photo: photo, status: sendStatus(m), spoken: spoken(m)) {
                     if m.failed { retry(m) } else { viewing = photo }
                 }
-                .modifier(Unsendable(own: m.isOwn) { unsending = m })
+                .modifier(Unsendable(own: m.isOwn, unsent: isUnsent(m)) { unsending = m })
             } else if m.isOwn {
                 VStack(alignment: .trailing, spacing: 2) {
                     Text(text)
@@ -649,7 +712,7 @@ struct ChatView: View {
                     .onTapGesture { if m.failed { retry(m) } }
                     .accessibilityAddTraits(m.failed ? .isButton : [])
                     .accessibilityHint(m.failed ? "Tries sending again" : "")
-                    .modifier(Unsendable(own: true) { unsending = m })
+                    .modifier(Unsendable(own: true, unsent: isUnsent(m)) { unsending = m })
             } else {
                 Text(text)
                     .italic(m.undecryptable)
@@ -768,14 +831,16 @@ struct ChatView: View {
 /// Holding down one of my messages offers to take it back. VoiceOver gets the same as an action.
 private struct Unsendable: ViewModifier {
     var own: Bool
+    /// Never went out: then it's only deleted here.
+    var unsent = false
     var onUnsend: () -> Void
 
     func body(content: Content) -> some View {
         if own {
             content
                 .contentShape(.contextMenuPreview, .rect(cornerRadius: 18))
-                .contextMenu { Button("Unsend", systemImage: "arrow.uturn.backward", role: .destructive, action: onUnsend) }
-                .accessibilityAction(named: "Unsend", onUnsend)
+                .contextMenu { Button(unsent ? "Delete" : "Unsend", systemImage: unsent ? "trash" : "arrow.uturn.backward", role: .destructive, action: onUnsend) }
+                .accessibilityAction(named: unsent ? "Delete" : "Unsend", onUnsend)
         } else {
             content
         }
@@ -877,6 +942,9 @@ private struct ChatPhotoImage: View {
     var contentMode: ContentMode
     /// Shown while loading; the viewer puts the thumbnail underneath instead.
     var showsProgress = true
+    /// Goes up to try again.
+    var attempt = 0
+    var onFailed: (Bool) -> Void = { _ in }
     @State private var image: UIImage?
     @State private var failed = false
 
@@ -887,19 +955,29 @@ private struct ChatPhotoImage: View {
             if let image {
                 Image(uiImage: image).resizable().aspectRatio(contentMode: contentMode)
             } else if failed {
-                Image(systemName: "photo.badge.exclamationmark")
-                    .font(.title2)
-                    .foregroundStyle(Palette.muted)
-                    .accessibilityLabel("Photo couldn't be opened")
+                VStack(spacing: 6) {
+                    Image(systemName: "photo.badge.exclamationmark").font(.title2)
+                    Text("Tap to try again").font(.footnote)
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Photo couldn't be opened")
             } else if showsProgress {
                 ProgressView()
             }
         }
-        .task(id: key) {
+        .task(id: "\(key) \(attempt)") {
             if let cached = PhotoMemory.get(key) { image = cached; return }
+            failed = false
+            onFailed(false)
             guard let data = try? await model.chat.photoData(photo, thumbnail: thumbnail),
                   let decoded = await PhotoOpener.shared.open(data)
-            else { failed = true; return }
+            else {
+                // Scrolled away while loading isn't a failure.
+                guard !Task.isCancelled else { return }
+                failed = true
+                onFailed(true)
+                return
+            }
             // Taken back meanwhile: it isn't kept.
             guard !Task.isCancelled else { return }
             PhotoMemory.set(key, decoded)
@@ -916,6 +994,8 @@ private struct PhotoBubble: View {
     /// Who sent it and when, for VoiceOver.
     var spoken: String
     var onTap: () -> Void
+    @State private var attempt = 0
+    @State private var failed = false
 
     private var shape: UnevenRoundedRectangle {
         message.isOwn
@@ -924,10 +1004,13 @@ private struct PhotoBubble: View {
     }
 
     var body: some View {
-        Button(action: onTap) {
+        Button { if failed && !message.failed { attempt += 1 } else { onTap() } } label: {
             Color.clear
                 .frame(width: 240, height: 240 / photo.bubbleRatio)
-                .overlay { ChatPhotoImage(photo: photo, thumbnail: true, contentMode: .fill) }
+                .overlay { 
+                    ChatPhotoImage(photo: photo, thumbnail: true, contentMode: .fill, attempt: attempt, onFailed: { failed = $0 })
+                        .foregroundStyle(message.isOwn ? Palette.of(scheme).onAccent : Palette.muted)
+                }
                 .background(message.isOwn ? Palette.of(scheme).accent : Palette.of(scheme).raised)
                 .clipShape(shape)
                 .overlay(alignment: .bottomTrailing) {
@@ -944,34 +1027,66 @@ private struct PhotoBubble: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(spoken)
-        .accessibilityHint(message.failed ? "Tries sending again" : "Opens the photo")
+        .accessibilityHint(message.failed ? "Tries sending again" : failed ? "Tries to load it again" : "Opens the photo")
     }
 }
 
-/// A photo full screen, pinch to zoom. There's deliberately no save or share.
+/// A photo full screen, pinch to zoom and drag to look around. There's deliberately no save or share.
 private struct PhotoViewer: View {
     @Environment(\.dismiss) private var dismiss
     var photo: ChatPhoto
     @State private var scale: CGFloat = 1
     @State private var lastScale: CGFloat = 1
+    @State private var offset: CGSize = .zero
+    @State private var lastOffset: CGSize = .zero
+    @State private var attempt = 0
+    @State private var failed = false
+
+    /// Not further than the photo's edges.
+    private func within(_ o: CGSize, _ size: CGSize) -> CGSize {
+        let x = size.width * (scale - 1) / 2, y = size.height * (scale - 1) / 2
+        return CGSize(width: min(max(o.width, -x), x), height: min(max(o.height, -y), y))
+    }
+
+    private func zoom(_ size: CGSize) -> some Gesture {
+        MagnifyGesture()
+            .onChanged {
+                scale = min(max(lastScale * $0.magnification, 1), 5)
+                offset = within(lastOffset, size)
+            }
+            .onEnded { _ in
+                lastScale = scale
+                lastOffset = offset
+            }
+    }
+
+    private func move(_ size: CGSize) -> some Gesture {
+        DragGesture()
+            .onChanged { offset = within(CGSize(width: lastOffset.width + $0.translation.width, height: lastOffset.height + $0.translation.height), size) }
+            .onEnded { _ in lastOffset = offset }
+    }
 
     var body: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
+        GeometryReader { geo in
             ZStack {
                 ChatPhotoImage(photo: photo, thumbnail: true, contentMode: .fit, showsProgress: false)
-                ChatPhotoImage(photo: photo, thumbnail: false, contentMode: .fit)
+                    .opacity(failed ? 0 : 1)
+                ChatPhotoImage(photo: photo, thumbnail: false, contentMode: .fit, attempt: attempt, onFailed: { failed = $0 })
+                    .foregroundStyle(.white)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .scaleEffect(scale)
-            .gesture(
-                MagnifyGesture()
-                    .onChanged { scale = min(max(lastScale * $0.magnification, 1), 5) }
-                    .onEnded { _ in lastScale = scale }
-            )
+            .offset(offset)
+            .contentShape(.rect)
+            .gesture(zoom(geo.size).simultaneously(with: move(geo.size)))
             .onTapGesture(count: 2) {
-                withAnimation(.snappy) { scale = 1; lastScale = 1 }
+                withAnimation(.snappy) { scale = 1; offset = .zero }
+                lastScale = 1
+                lastOffset = .zero
             }
+            .onTapGesture { if failed { attempt += 1 } }
         }
+        .background(Color.black.ignoresSafeArea())
         .overlay(alignment: .topTrailing) {
             Button { dismiss() } label: {
                 Image(systemName: "xmark").font(.headline).frame(width: 44, height: 44)

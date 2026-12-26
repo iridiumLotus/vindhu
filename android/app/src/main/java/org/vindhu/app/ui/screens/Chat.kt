@@ -40,6 +40,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.onLongClick
@@ -235,6 +236,8 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
     LaunchedEffect(Unit) { myNameHidden = runCatching { container.repository.me().profile?.nameHidden == true }.getOrDefault(false) }
     var nameShared by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
+    // New messages scroll into view, unless you're reading earlier ones.
+    var following by remember { mutableStateOf(true) }
     // The system photo picker: Vindhu sees only the one photo picked, and needs no storage permission.
     val context = LocalContext.current
     var preparingPhoto by remember { mutableStateOf(false) }
@@ -252,12 +255,13 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
         // A photo that was taken back is forgotten here too, also when it's open.
         messages.forEach { m ->
             if (m.photo != null) PhotoMemory.seen(match, m)
-            else if (m.removed) PhotoMemory.takenBack(match, m)?.let { if (viewing == it) viewing = null }
+            else if (m.removed && viewing in PhotoMemory.takenBack(match, m)) viewing = null
         }
     }
     val pickPhoto = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         preparingPhoto = true
+        following = true
         scope.launch {
             // "Preparing" covers only the resize: once sending starts, the photo shows in the chat as "Sending…".
             val prepared = runCatching { preparePhoto(context, uri) }
@@ -280,7 +284,44 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
     val topPad = if (headerPx == 0) 84.dp else with(density) { headerPx.toDp() } + 20.dp
     val bottomPad = if (composerPx == 0) 110.dp else with(density) { composerPx.toDp() } + 8.dp
 
-    LaunchedEffect(messages.size, composerPx) { if (messages.isNotEmpty()) listState.animateScrollToItem(messages.size) }
+    var scrolling by remember { mutableIntStateOf(0) }
+    LaunchedEffect(listState) {
+        var total = 0
+        snapshotFlow {
+            val shown = listState.layoutInfo
+            Triple((shown.visibleItemsInfo.lastOrNull()?.index ?: 0) >= shown.totalItemsCount - 1, shown.totalItemsCount, scrolling > 0)
+        }.collect { (atEnd, count, byApp) ->
+            // A message that just came is below the screen for a moment: that isn't scrolling away.
+            if (atEnd) following = true else if (count == total && !byApp) following = false
+            total = count
+        }
+    }
+    // The earlier messages, if there are any, start with a button.
+    val hasEarlier by container.chat.hasEarlier.collectAsState()
+    val above = if (match.id in hasEarlier) 2 else 1
+    LaunchedEffect(messages.size, messages.lastOrNull()?.id, composerPx) {
+        if (messages.isEmpty() || !following) return@LaunchedEffect
+        scrolling++
+        try {
+            listState.animateScrollToItem(messages.size - 1 + above)
+        } finally {
+            scrolling--
+        }
+    }
+    var loadingEarlier by remember { mutableStateOf(false) }
+    fun loadEarlier() {
+        if (loadingEarlier) return
+        loadingEarlier = true
+        following = false
+        val first = messages.firstOrNull()?.id
+        scope.launch {
+            runCatching { container.chat.loadEarlier(match) }
+                .onFailure { error = it.userMessage("Couldn't load earlier messages. Check your connection and try again.") }
+            loadingEarlier = false
+            // Stays where you were: the message that was the first.
+            if (!reporting) messages.indexOfFirst { it.id == first }.takeIf { it > 0 }?.let { listState.scrollToItem(it + above) }
+        }
+    }
 
     Box(Modifier.fillMaxSize()) {
         AppBackground(Modifier.fillMaxSize().hazeSource(bubbleHaze).hazeSource(chromeHaze, zIndex = 0f))
@@ -313,6 +354,15 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
                                 color = palette.textMuted,
                                 modifier = Modifier.padding(top = 6.dp, start = 24.dp, end = 24.dp),
                             )
+                        }
+                    }
+                }
+                if (match.id in hasEarlier) {
+                    item(key = "earlier") {
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            TextButton(::loadEarlier, enabled = !loadingEarlier) {
+                                Text(if (loadingEarlier) "Loading earlier messages…" else "Show earlier messages")
+                            }
                         }
                     }
                 }
@@ -476,6 +526,7 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
                             error = notReady
                         } else if (text.isNotEmpty() && length <= MESSAGE_MAX && theyHaveChat == true && !keyHold && !ended) {
                             draft = ""
+                            following = true
                             scope.launch {
                                 // Finished even if the chat is closed meanwhile, so the text is either sent or given back.
                                 runCatching { withContext(NonCancellable) { container.chat.send(match, text) } }.onFailure {
@@ -673,15 +724,22 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
     if (reporting) {
         // As they were when the report was opened: taking one back now doesn't take it out of the report,
         // not even once the phone was turned.
-        val shareable = remember(messages.isEmpty()) {
-            PhotoMemory.reportable?.takeIf { it.first == match.id }?.second
-                // Only real, readable messages can be shared, and nothing is shared unless picked.
-                ?: messages.filter { !it.pending && !it.failed && !it.undecryptable && !it.identityChanged && !it.removed }
-                    .also { if (it.isNotEmpty()) PhotoMemory.reportable = match.id to it }
+        // Only real, readable messages can be shared, and nothing is shared unless picked.
+        fun readable() = messages.filter { !it.pending && !it.failed && !it.undecryptable && !it.identityChanged && !it.removed }
+        var shareable by remember(messages.isEmpty()) {
+            mutableStateOf(PhotoMemory.reportable?.takeIf { it.first == match.id }?.second ?: readable())
+        }
+        // Earlier ones join them as they're loaded.
+        LaunchedEffect(messages) {
+            val first = shareable.firstOrNull()?.timestamp ?: Long.MAX_VALUE
+            shareable = readable().filter { it.timestamp < first } + shareable
+            if (shareable.isNotEmpty()) PhotoMemory.reportable = match.id to shareable
         }
         ReportDialog(
             match.profile,
             messages = shareable,
+            onEarlier = ::loadEarlier.takeIf { match.id in hasEarlier },
+            loadingEarlier = loadingEarlier,
             onDismiss = { reporting = false },
         ) { blocked, message ->
             reporting = false
@@ -855,7 +913,7 @@ private fun BubbleBody(match: Match, m: ChatMessage, shown: String, onOpenPhoto:
         val style = MaterialTheme.typography.bodyLarge.let { if (m.undecryptable) it.copy(fontStyle = FontStyle.Italic) else it }
         if (m.isOwn) {
             // A failed message is tapped to try again.
-            val taps = if (m.failed) Modifier.bubbleTaps("Try sending again", Role.Button, onRetry, onUnsend) else Modifier.bubbleHold(onUnsend)
+            val taps = if (m.failed) Modifier.bubbleTaps("Try sending again", Role.Button, onRetry, onUnsend, "Delete") else Modifier.bubbleHold(onUnsend)
             Box(
                 Modifier.widthIn(max = 290.dp).clip(shape)
                     .background(palette.accent)
@@ -881,8 +939,8 @@ private fun BubbleBody(match: Match, m: ChatMessage, shown: String, onOpenPhoto:
 }
 
 /** Tapped, or (with [onHold]) held down to take it back. Screen readers offer both by name. */
-private fun Modifier.bubbleTaps(label: String, role: Role, onClick: () -> Unit, onHold: (() -> Unit)?) =
-    combinedClickable(role = role, onClickLabel = label, onLongClickLabel = "Unsend".takeIf { onHold != null }, onLongClick = onHold, onClick = onClick)
+private fun Modifier.bubbleTaps(label: String, role: Role, onClick: () -> Unit, onHold: (() -> Unit)?, holdLabel: String = "Unsend") =
+    combinedClickable(role = role, onClickLabel = label, onLongClickLabel = holdLabel.takeIf { onHold != null }, onLongClick = onHold, onClick = onClick)
 
 /** Only held down: a plain message does nothing when it's tapped, so it isn't announced as a button. */
 @Composable
@@ -941,14 +999,18 @@ internal object PhotoMemory {
     fun isShown(match: Match, m: ChatMessage) = m.photo != null && key(match, m) to m.photo in shown
     fun show(match: Match, m: ChatMessage) { m.photo?.let { shown[key(match, m) to it] = Unit } }
 
-    /** Which photo each message had, also once its chat is closed: a message that was taken back doesn't say. */
-    private val byMessage = HashMap<String, ChatPhoto>()
+    /**
+     * Which photos each message had (a modified app can change one), also once its chat is closed: a message
+     * that was taken back doesn't say.
+     */
+    private val byMessage = HashMap<String, Set<ChatPhoto>>()
     private fun key(match: Match, m: ChatMessage) = "${match.id} ${m.isOwn} ${m.timestamp}"
 
-    fun seen(match: Match, m: ChatMessage) { m.photo?.let { byMessage[key(match, m)] = it } }
+    fun seen(match: Match, m: ChatMessage) { m.photo?.let { byMessage[key(match, m)] = byMessage[key(match, m)].orEmpty() + it } }
 
-    /** The photo [m] had, now forgotten. */
-    fun takenBack(match: Match, m: ChatMessage): ChatPhoto? = byMessage.remove(key(match, m))?.also { gone += it.source; forget(it) }
+    /** The photos [m] had, now forgotten. */
+    fun takenBack(match: Match, m: ChatMessage): Set<ChatPhoto> =
+        byMessage.remove(key(match, m)).orEmpty().onEach { gone += it.source; forget(it) }
 
     /** Taken back, maybe while it was still being decrypted: these aren't kept any more. */
     private val gone = HashSet<String>()
@@ -973,13 +1035,15 @@ internal object PhotoMemory {
 
 /** Loads a chat photo (or its thumbnail), decrypting it on the phone. Null while loading; [failed] if it can't be. */
 @Composable
-private fun rememberChatPhoto(photo: ChatPhoto, thumbnail: Boolean): Pair<ImageBitmap?, Boolean> {
+private fun rememberChatPhoto(photo: ChatPhoto, thumbnail: Boolean): LoadedPhoto {
     val container = LocalContainer.current
     val key = if (thumbnail) photo.thumbnail ?: photo.source else photo.source
     var image by remember(key) { mutableStateOf(PhotoMemory[key]) }
     var failed by remember(key) { mutableStateOf(false) }
-    LaunchedEffect(key) {
+    var attempt by remember(key) { mutableIntStateOf(0) }
+    LaunchedEffect(key, attempt) {
         if (image != null) return@LaunchedEffect
+        failed = false
         val decoded = runCatching {
             val bytes = container.chat.photoBytes(photo, thumbnail)
             // One at a time: several large ones at once could need too much memory.
@@ -992,8 +1056,10 @@ private fun rememberChatPhoto(photo: ChatPhoto, thumbnail: Boolean): Pair<ImageB
             failed = true
         }
     }
-    return image to failed
+    return LoadedPhoto(image, failed) { attempt++ }
 }
+
+private data class LoadedPhoto(val image: ImageBitmap?, val failed: Boolean, val retry: () -> Unit)
 
 /** Longest side a received photo is decoded at: a full-size one from another app could need over 100 MB. */
 private const val PHOTO_DECODE_MAX_PX = 2048
@@ -1054,9 +1120,10 @@ private fun CoveredPhoto(photo: ChatPhoto, shape: RoundedCornerShape, onShow: ()
 @Composable
 private fun PhotoBubble(m: ChatMessage, photo: ChatPhoto, shape: RoundedCornerShape, onOpen: () -> Unit, onUnsend: () -> Unit, onRetry: () -> Unit) {
     val palette = LocalPalette.current
-    val (image, failed) = rememberChatPhoto(photo, thumbnail = true)
+    val (image, failed, loadAgain) = rememberChatPhoto(photo, thumbnail = true)
     val tap = when {
-        m.isOwn && m.failed -> Modifier.bubbleTaps("Try sending again", Role.Button, onRetry, onUnsend)
+        m.isOwn && m.failed -> Modifier.bubbleTaps("Try sending again", Role.Button, onRetry, onUnsend, "Delete")
+        image == null && failed -> Modifier.bubbleTaps("Try again", Role.Button, loadAgain, onUnsend.takeIf { m.isOwn })
         image != null -> Modifier.bubbleTaps("Open photo", Role.Image, onOpen, onUnsend.takeIf { m.isOwn })
         m.isOwn -> Modifier.bubbleHold(onUnsend)
         else -> Modifier
@@ -1069,7 +1136,11 @@ private fun PhotoBubble(m: ChatMessage, photo: ChatPhoto, shape: RoundedCornerSh
     ) {
         when {
             image != null -> Image(image, "Photo", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-            failed -> Icon(Icons.Rounded.BrokenImage, "Photo couldn't be opened", tint = palette.textMuted)
+            failed -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                val tint = if (m.isOwn) palette.onAccent else palette.textMuted
+                Icon(Icons.Rounded.BrokenImage, "Photo couldn't be opened", tint = tint)
+                Text("Tap to try again", color = tint, style = MaterialTheme.typography.bodySmall)
+            }
             else -> Loading()
         }
         val status = sendStatus(m)

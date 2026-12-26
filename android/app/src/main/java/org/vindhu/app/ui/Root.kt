@@ -61,6 +61,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
@@ -98,6 +99,10 @@ import kotlinx.coroutines.delay
 import org.vindhu.app.ui.screens.BackupPrompts
 import org.vindhu.app.ui.screens.BlockedScreen
 import org.vindhu.app.ui.screens.DiscoverMemory
+import androidx.compose.ui.window.Dialog
+import androidx.compose.material3.CircularProgressIndicator
+import org.vindhu.app.ui.glass.Panel
+import androidx.compose.foundation.layout.Spacer
 import org.vindhu.app.data.Profile
 import org.vindhu.app.data.InterestBox
 import androidx.compose.runtime.key
@@ -172,6 +177,19 @@ fun VindhuRoot(vm: AppViewModel) {
                 exit = fadeOut(tween(300)) + scaleOut(tween(300), targetScale = 1.12f),
             ) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { AnimatedLogo() }
+            }
+
+            // The answer can take a few seconds, and nothing else should be tapped meanwhile.
+            if (vm.deleting) {
+                Dialog(onDismissRequest = {}) {
+                    Panel {
+                        Row(Modifier.padding(24.dp), verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.5.dp)
+                            Spacer(Modifier.width(16.dp))
+                            Text("Deleting your account…", color = LocalPalette.current.text)
+                        }
+                    }
+                }
             }
 
             vm.error?.let { msg ->
@@ -419,7 +437,8 @@ private val OverlaySaver = Saver<Overlay?, String>(
 @Composable
 private fun TabBar(selected: Tab, onSelect: (Tab) -> Unit, dots: Map<Tab, String>, modifier: Modifier = Modifier) {
     val palette = LocalPalette.current
-    val itemWidth = 82.dp
+    // Narrower on a very small screen, so the last tab isn't squeezed.
+    val itemWidth = ((LocalConfiguration.current.screenWidthDp.dp - 34.dp) / Tab.entries.size).coerceAtMost(82.dp)
     // The tabs have a fixed width: with very large text the labels stop growing before they're cut off.
     val density = LocalDensity.current
     val labelDensity = Density(density.density, density.fontScale.coerceAtMost(1.3f))

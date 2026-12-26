@@ -267,6 +267,8 @@ struct ProfileDetailView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
+        // Larger than this the words don't fit a button any more, and cover the profile.
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 
     private func wide(_ title: String, _ icon: String) -> some View {

@@ -8,6 +8,8 @@ import MatrixRustSDK
 /// One chat per match. Messages are end-to-end encrypted by the Matrix SDK on this device.
 protocol ChatService: AnyObject {
     func messages(for match: Match) -> AsyncThrowingStream<[ChatMessage], Error>
+    /// Adds earlier messages to an open chat's `messages`, when there are more (see `ChatActivity.earlier`).
+    func loadEarlier(_ match: Match) async throws
     func send(_ text: String, to match: Match) async throws
     /// Sends a photo, encrypted like a message. Returns once it's uploaded (it shows as "Sending…" until then).
     func sendPhoto(_ photo: PreparedPhoto, to match: Match) async throws
@@ -80,6 +82,8 @@ final class ChatActivity {
     private(set) var waiting: Set<String> = []
     /// A message that hasn't been seen on this phone.
     private(set) var unread: Set<String> = []
+    /// Open chats that have earlier messages than the ones shown so far.
+    private(set) var earlier: Set<String> = []
     /// Text typed but not sent. Only in memory, until signing out. Only use it on the main thread.
     @ObservationIgnored var drafts: [String: String] = [:]
 
@@ -88,6 +92,13 @@ final class ChatActivity {
         DispatchQueue.main.async {
             if self.waiting != waiting { self.waiting = waiting }
             if self.unread != unread { self.unread = unread }
+        }
+    }
+
+    func set(earlier: Bool, for matchId: String) {
+        DispatchQueue.main.async {
+            if self.earlier.contains(matchId) == earlier { return }
+            if earlier { self.earlier.insert(matchId) } else { self.earlier.remove(matchId) }
         }
     }
 
@@ -161,6 +172,8 @@ final class DemoChatService: ChatService {
             c.yield(conversations[match.id] ?? [])
         }
     }
+
+    func loadEarlier(_ match: Match) async throws {}
 
     func send(_ text: String, to match: Match) async throws {
         let msg = ChatMessage(id: UUID().uuidString, body: text, isOwn: true, timestamp: .now)
@@ -272,6 +285,8 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
     private var syncService: SyncService?
     // Per-match state below is written from several tasks: only touch it inside `clientLock`.
     private var timelines: [String: Timeline] = [:]
+    /// The page of an old chat that's being loaded.
+    private var paging: Task<Void, Never>?
     private var listenerHandles: [String: TaskHandle] = [:]
     private var roomInfoHandles: [String: TaskHandle] = [:]
     /// See `keyChanges`; mirrored there for the UI.
@@ -1489,6 +1504,29 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         return (present, gone)
     }
 
+    /// Loads up to 50 more events of an open chat, one page at a time. False once its start is reached.
+    private func earlierPage(_ timeline: Timeline, of match: Match) async throws -> Bool {
+        let before = clientLock.withLockUnchecked { paging }
+        let page = Task {
+            _ = await before?.value
+            return try await !timeline.paginateBackwards(numEvents: 50)
+        }
+        clientLock.withLockUnchecked { paging = Task { _ = try? await page.value } }
+        let more = try await page.value
+        if clientLock.withLockUnchecked({ timelines[match.id] === timeline }) { activity.set(earlier: more, for: match.id) }
+        return more
+    }
+
+    func loadEarlier(_ match: Match) async throws {
+        let (timeline, collector) = clientLock.withLockUnchecked { (timelines[match.id], collectors[match.id]) }
+        guard let timeline, let collector else { return }
+        let before = collector.count
+        // Goes on past what the chat doesn't show, up to a point: asked again, it continues from there.
+        for _ in 0..<40 {
+            guard try await earlierPage(timeline, of: match), collector.count < before + 20 else { return }
+        }
+    }
+
     func messages(for match: Match) -> AsyncThrowingStream<[ChatMessage], Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
@@ -1541,7 +1579,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
                         var rounds = 0
                         while rounds < 40, listener.count < 50, !Task.isCancelled {
                             do {
-                                if try await timeline.paginateBackwards(numEvents: 50) { break }
+                                if try await !self.earlierPage(timeline, of: match) { break }
                                 rounds += 1
                             } catch {
                                 // No connection: tried again while the chat is open.
@@ -1563,6 +1601,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
                             self.roomInfoHandles.removeValue(forKey: match.id)]
                 }
                 handles.forEach { $0?.cancel() }
+                self.activity.set(earlier: false, for: match.id)
             }
         }
     }
@@ -2097,7 +2136,7 @@ private final class TimelineCollector: TimelineListener, @unchecked Sendable {
         }
         held = nowHeld
         own = nowOwn
-        shown = messages.count
+        shown = messages.count(where: { !$0.removed })
         lock.unlock()
         onChange(messages)
         let startedOver = diff.contains { d in
@@ -2110,7 +2149,7 @@ private final class TimelineCollector: TimelineListener, @unchecked Sendable {
     }
 
     /// How many of the loaded messages the chat shows. Others (stickers, unencrypted photos, unknown kinds) can
-    /// be sent by a modified app, and mustn't take the place of the messages before them.
+    /// be sent by a modified app, and mustn't take the place of the messages before them. Nor may ones taken back.
     var count: Int {
         lock.lock()
         defer { lock.unlock() }

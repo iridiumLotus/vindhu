@@ -7,6 +7,7 @@ private let notWho = "This doesn't confirm who someone is."
 struct VerificationOverlay: View {
     @Environment(AppModel.self) private var model
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
         let chat = model.chat
@@ -15,8 +16,11 @@ struct VerificationOverlay: View {
             ZStack {
                 Color.black.opacity(0.45).ignoresSafeArea()
                     .onTapGesture {} // swallow taps behind the card
-                card(state, chat: chat)
-                    .padding(22)
+                // Scrolls when large text doesn't fit: nobody should answer a question they can't read.
+                ViewThatFits(in: .vertical) {
+                    card(state, chat: chat).padding(22)
+                    ScrollView { card(state, chat: chat).padding(22) }
+                }
                     .frame(maxWidth: .infinity)
                     .surface(28)
                     .overlay(alignment: .topTrailing) {
@@ -131,9 +135,10 @@ struct VerificationOverlay: View {
         .buttonBorderShape(.capsule)
     }
 
-    /// 7 emoji as 4 + 3, each with its name so people can read them out on a call.
+    /// 7 emoji as 4 + 3 (in pairs with very large text), each with its name so people can read them out on a call.
     private func emojiGrid(_ emoji: [VerificationEmoji]) -> some View {
-        let rows = stride(from: 0, to: emoji.count, by: 4).map { Array(emoji[$0..<min($0 + 4, emoji.count)]) }
+        let across = textSize.isAccessibilitySize ? 2 : 4
+        let rows = stride(from: 0, to: emoji.count, by: across).map { Array(emoji[$0..<min($0 + across, emoji.count)]) }
         return VStack(spacing: 12) {
             ForEach(rows.indices, id: \.self) { r in
                 HStack(spacing: 4) {
@@ -141,7 +146,7 @@ struct VerificationOverlay: View {
                         VStack(spacing: 2) {
                             Text(e.symbol).font(.system(size: 38))
                             if !e.description.isEmpty {
-                                Text(e.description).font(.caption.weight(.medium)).foregroundStyle(Palette.muted).lineLimit(1)
+                                Text(e.description).font(.caption.weight(.medium)).foregroundStyle(Palette.muted).lineLimit(1).minimumScaleFactor(0.5)
                             }
                         }
                         .frame(maxWidth: .infinity)

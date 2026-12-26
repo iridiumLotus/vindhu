@@ -367,3 +367,12 @@ private struct OnReturn: ViewModifier {
 extension View {
     func onReturn(_ work: @escaping () async -> Void) -> some View { modifier(OnReturn(work: work)) }
 }
+
+extension View {
+    /// Keeps a field to what the server takes, counted the same way (UTF-16).
+    func limited(_ text: Binding<String>, to max: Int) -> some View {
+        onChange(of: text.wrappedValue) { _, new in
+            if new.utf16.count > max { text.wrappedValue = new.pieces(max)[0] }
+        }
+    }
+}

@@ -122,6 +122,10 @@ import org.vindhu.app.data.isConnectionProblem
 /** One chat per match. Messages are end-to-end encrypted by the Matrix SDK on this device. */
 interface ChatService {
     fun messages(match: Match): Flow<List<ChatMessage>>
+    /** Open chats, by match id, that have earlier messages than the ones shown so far (see [loadEarlier]). */
+    val hasEarlier: StateFlow<Set<String>>
+    /** Adds earlier messages to an open chat's [messages]. */
+    suspend fun loadEarlier(match: Match)
     suspend fun send(match: Match, text: String)
     /** Sends a photo, encrypted like messages (only the two phones can open it). */
     suspend fun sendPhoto(match: Match, photo: PreparedPhoto)
@@ -224,6 +228,8 @@ class DemoChatService : ChatService {
         conversations.getOrPut(id) { MutableStateFlow(DemoData.conversations[id].orEmpty()) }
 
     override fun messages(match: Match): Flow<List<ChatMessage>> = flowFor(match.id)
+    override val hasEarlier: StateFlow<Set<String>> = MutableStateFlow(emptySet())
+    override suspend fun loadEarlier(match: Match) = Unit
 
     override suspend fun send(match: Match, text: String) {
         val flow = flowFor(match.id)
@@ -342,6 +348,12 @@ class MatrixChatService(
     private var client: Client? = null
     private var sync: SyncService? = null
     private val timelines = ConcurrentHashMap<String, Timeline>()
+    private val earlier = MutableStateFlow<Set<String>>(emptySet())
+    override val hasEarlier: StateFlow<Set<String>> = earlier
+    /** How many messages each open chat shows, without the ones that were taken back. */
+    private val shownIn = ConcurrentHashMap<String, Int>()
+    /** One page of an old chat at a time. */
+    private val paging = Mutex()
     /** Room ids found or created this run, by match id ([Match.roomId] stays null in screens' copies). */
     private val roomIds = ConcurrentHashMap<String, String>()
     /** Messages held because the match's security key changed, by match id, resent by [trustNewIdentity]. */
@@ -1344,6 +1356,22 @@ class MatrixChatService(
         return present to gone
     }
 
+    /** Loads up to 50 more events of an open chat. False once its start is reached. */
+    private suspend fun earlierPage(match: Match, timeline: Timeline): Boolean = paging.withLock {
+        val more = !timeline.paginateBackwards(50u)
+        earlier.update { if (more) it + match.id else it - match.id }
+        more
+    }
+
+    override suspend fun loadEarlier(match: Match) {
+        val timeline = timelines[match.id] ?: return
+        val before = shownIn[match.id] ?: 0
+        // Goes on past what the chat doesn't show, up to a point: asked again, it continues from there.
+        repeat(40) {
+            if (!earlierPage(match, timeline) || (shownIn[match.id] ?: 0) >= before + 20) return
+        }
+    }
+
     override fun messages(match: Match): Flow<List<ChatMessage>> = callbackFlow {
         val room = roomFor(match)
         watch(room, match)
@@ -1353,8 +1381,8 @@ class MatrixChatService(
         timelines[match.id] = timeline
         val items = mutableListOf<TimelineItem>()
         // How many of them the chat shows. Others (stickers, unencrypted photos, unknown kinds) can be sent by
-        // a modified app, and mustn't take the place of the messages before them.
-        var shown = 0
+        // a modified app, and mustn't take the place of the messages before them. Nor may ones taken back.
+        shownIn[match.id] = 0
         // When several messages came while the app was away, the SDK starts the list over with only the
         // newest: what came before is loaded again.
         val refill = Channel<Unit>(Channel.CONFLATED)
@@ -1373,7 +1401,7 @@ class MatrixChatService(
                             if (m.identityChanged) item.asEvent()?.let { held += it.eventOrTransactionId }
                         }
                     }
-                    shown = messages.size
+                    shownIn[match.id] = messages.count { !it.removed }
                     trySend(messages)
                     heldSends[match.id] = held
                     ownSends[match.id] = own
@@ -1406,9 +1434,9 @@ class MatrixChatService(
         launch {
             for (again in refill) {
                 var rounds = 0
-                while (rounds < 40 && synchronized(items) { shown } < 50) {
+                while (rounds < 40 && (shownIn[match.id] ?: 0) < 50) {
                     try {
-                        if (timeline.paginateBackwards(50u)) break
+                        if (!earlierPage(match, timeline)) break
                         rounds++
                     } catch (e: Exception) {
                         if (e is kotlinx.coroutines.CancellationException) throw e
@@ -1422,6 +1450,8 @@ class MatrixChatService(
             handle.cancel()
             infoHandle.cancel()
             timelines.remove(match.id)
+            shownIn.remove(match.id)
+            earlier.update { it - match.id }
             ownSends.remove(match.id)
         }
     }

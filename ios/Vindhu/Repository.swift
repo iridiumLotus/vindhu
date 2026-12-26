@@ -76,9 +76,12 @@ final class RemoteRepository: VindhuRepository {
         let pieces = evidence.map { ($0, $0.body.pieces(4000)) }
         var most = pieces.map { $0.1.count }.max() ?? 0
         while most > 1, pieces.reduce(0, { $0 + min($1.1.count, most) }) > 50 { most -= 1 }
+        // Who reads the report should know that there was more.
+        let cut = "… [the message goes on, the app cut it here]"
         let ev = pieces.flatMap { m, parts in
-            parts.prefix(most).map {
-                APIClient.Evidence(sender: m.isOwn ? "me" : "them", body: $0,
+            parts.prefix(most).enumerated().map { i, part in
+                APIClient.Evidence(sender: m.isOwn ? "me" : "them",
+                                   body: i == most - 1 && parts.count > most ? part.pieces(4000 - cut.utf16.count)[0] + cut : part,
                                    timestamp: Int64(m.timestamp.timeIntervalSince1970 * 1000), edited: m.edited ? true : nil)
             }
         }
