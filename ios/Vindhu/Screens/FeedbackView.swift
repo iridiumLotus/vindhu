@@ -86,7 +86,7 @@ struct FeedbackView: View {
         } catch let e as APIError where e.code == "email_invalid" {
             error = "Check the email address, or leave it empty."
         } catch let e as APIError where e.status == 429 {
-            error = "You've sent a lot of feedback today. You can send more tomorrow, or write to feedback@vindhu.date."
+            error = "That's all the feedback we can take today. Try again tomorrow, or write to feedback@vindhu.date."
         } catch {
             self.error = friendlyMessage(error, fallback: "Couldn't send it. You can also write to feedback@vindhu.date.")
         }

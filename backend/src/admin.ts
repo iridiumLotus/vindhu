@@ -596,7 +596,7 @@ ${evidenceHtml(r, whole)}${closed}${actions}
 ${f.done_at ? `<p class="small muted">Done ${esc(when(f.done_at))} by ${esc(f.done_by ?? "")}</p>` : `<div class="actions"><form method="post" action="/admin/feedback/${esc(f.id)}/done"><button type="submit">Done</button></form></div>`}
 </article>`;
       const title = done ? "Feedback that's done" : "Feedback";
-      const other = done ? `<a href="/admin/feedback">New feedback</a>` : `<a href="/admin/feedback?status=done">Done</a>`;
+      const other = done ? `<a href="/admin/feedback">New feedback</a>` : `<a href="/admin/feedback?status=done">Already done</a>`;
       return send(reply, 200, adminPage(title, `<h1>${title} <span class="muted">(${total > rows.length ? `${rows.length} of ${total}` : total})</span></h1><p class="small">${other}</p>${
         rows.length === 0 ? `<p class="card muted">${done ? "Nothing here yet." : "No new feedback."}</p>` : rows.map(card).join("\n")}`, who));
     }),
@@ -749,6 +749,7 @@ export async function changeBan(
     const cards = `SELECT left_card FROM (
          SELECT left_card FROM reports WHERE reported = $1 OR left_hash = $2 UNION ALL SELECT left_card FROM left_blocks WHERE given_to = $1 OR left_hash = $2
          UNION ALL SELECT left_card FROM left_people WHERE back_as = $1 OR left_hash = $2
+         UNION ALL SELECT card_hash FROM users WHERE id = $1
        ) c WHERE left_card IS NOT NULL`;
     const known = [id, rows[0].email && leftHash ? leftHash(rows[0].email) : null];
     // Back under their old address while another account had their ID card, and that one is gone now:
@@ -760,12 +761,17 @@ export async function changeBan(
       known,
       // Taken by another account at this very moment: then that one has it. Not logged: the error has the hash.
     ).catch((e: { code?: string }) => { if (e.code !== "23505") throw e; });
-    // Or that one is still there. It isn't banned along, but a moderator hears of it. The report goes with the card
+    // Or that one is still there, or this is the one with the card and the other came back without it. It isn't
+    // banned along, but a moderator hears of it. The report goes with the card
     // when that account is deleted and the card turns up on a new one.
     const others = await db.query(
       `INSERT INTO reports (reported, reason, details, from_id_check)
-       SELECT h.id, 'other', 'This account has the ID card of an account that was banned, so it''s most likely the same person: /admin/users/' || $1::uuid || '. This account is still open: ban it if that ban should count here too.', true
-       FROM users h WHERE h.card_hash IN (${cards}) AND NOT h.banned AND h.id <> $1
+       SELECT h.id, 'other', 'This account goes with the ID card of an account that was banned, so it''s most likely the same person: /admin/users/' || $1::uuid || '. This account is still open: ban it if that ban should count here too.', true
+       FROM users h, (SELECT array_agg(left_card) AS cards FROM (${cards}) k) known
+       WHERE (h.card_hash = ANY(known.cards) OR h.id IN (
+           SELECT reported FROM reports WHERE left_card = ANY(known.cards) UNION ALL SELECT given_to FROM left_blocks WHERE left_card = ANY(known.cards)
+           UNION ALL SELECT back_as FROM left_people WHERE left_card = ANY(known.cards)
+         )) AND NOT h.banned AND h.id <> $1
          AND NOT EXISTS (SELECT 1 FROM reports r WHERE r.reported = h.id AND r.from_id_check AND r.reason = 'other' AND r.status = 'open')
        RETURNING 1`,
       known,

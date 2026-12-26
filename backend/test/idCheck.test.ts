@@ -776,6 +776,27 @@ describe("the badge", () => {
       await vi.waitFor(async () => expect(await about()).toEqual([{ reported: three.id, status: "open" }]));
     });
 
+    it("also tells of the account without the card when the one that has it is banned", async () => {
+      const { old } = await met("F8b");
+      const side = await checked(await person("male"), "F8b");
+      const two = await back(old);
+      expect(await changeBan({ db, config, matrix, log: () => {} }, side.id, true)).toBeNull();
+      expect(await db.query("SELECT reported, status FROM reports WHERE from_id_check AND details LIKE $1", [`%/admin/users/${side.id}.%`])).toEqual([{ reported: two.id, status: "open" }]);
+      expect(await db.query("SELECT banned FROM users WHERE id = $1", [two.id])).toEqual([{ banned: false }]);
+    });
+
+    it("keeps a card that was checked on a later account with the people met on the first one", async () => {
+      const her = await person("female");
+      const one = await person("male");
+      await call("POST", `/v1/interests/${her.id}`, one.token);
+      await leave(one);
+      const two = await checked(await back(one), "F9b");
+      await leave(two);
+      await call("POST", `/v1/blocks/${one.id}`, her.token);
+      const three = await checked(await person("male"), "F9b");
+      expect(await blockedBy(her)).toContain(three.id);
+    });
+
     it("opens a report again that was closed with a ban, once the card turns up elsewhere", async () => {
       const { old, act } = await met("G8");
       const side = await checked(await person("male"), "G8");

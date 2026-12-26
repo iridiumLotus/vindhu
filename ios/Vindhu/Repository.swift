@@ -75,7 +75,7 @@ final class RemoteRepository: VindhuRepository {
     func report(_ userId: String, reason: ReportReason, details: String, evidence: [ChatMessage]) async throws {
         // The server keeps 4,000 characters of a message, and 50 messages. A longer one goes in pieces, so nothing
         // that can be read in the chat is missing. If that makes too many, the longest lose their ends first.
-        let pieces = evidence.map { ($0, $0.body.pieces(4000)) }
+        let pieces = evidence.suffix(50).map { ($0, $0.body.pieces(4000)) }
         var most = pieces.map { $0.1.count }.max() ?? 0
         while most > 1, pieces.reduce(0, { $0 + min($1.1.count, most) }) > 50 { most -= 1 }
         // Who reads the report should know that there was more.

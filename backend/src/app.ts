@@ -1264,9 +1264,11 @@ export async function buildApp(deps: AppDeps) {
          WHERE $2::text IS NOT NULL GROUP BY m.other
          ON CONFLICT DO NOTHING
        ), again AS (
-         -- Came back before, and leaves again: a "Not for me" that came with them waits for the next time.
-         UPDATE left_people l SET hidden_at = h.created_at FROM hides h
-         WHERE l.back_as = $1 AND l.user_id <> $1 AND h.user_id = l.user_id AND h.target_id = $1
+         -- Came back before, and leaves again: a "Not for me" that came with them waits for the next time, and
+         -- a card that was checked in between counts for the people from before too.
+         UPDATE left_people l SET left_card = COALESCE(l.left_card, $4),
+           hidden_at = COALESCE((SELECT h.created_at FROM hides h WHERE h.user_id = l.user_id AND h.target_id = $1), l.hidden_at)
+         WHERE l.back_as = $1 AND l.user_id <> $1
        ), mine AS (
          DELETE FROM left_people WHERE user_id = $1
        ), chats AS (

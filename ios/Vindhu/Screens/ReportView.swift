@@ -108,7 +108,7 @@ private struct ReportSheet: View {
         if messages.isEmpty {
             Text("No messages to share.").font(.footnote).foregroundStyle(Palette.muted)
         }
-        if picked.count >= reportMessagesMax {
+        if messages.filter({ picked.contains($0.pick) }).count >= reportMessagesMax {
             Text("You can share up to \(reportMessagesMax) messages.").font(.footnote)
         }
         if cutShort(messages) {
@@ -133,10 +133,16 @@ private struct ReportSheet: View {
         messages.filter { picked.contains($0.pick) }.reduce(0) { $0 + $1.body.pieces(4000).count } > reportMessagesMax
     }
 
+    /// Whether one more can go along. Two messages with the same text and time are ticked together, so
+    /// messages are counted, not ticks.
+    private func fits(_ m: ChatMessage) -> Bool {
+        (candidates ?? []).filter { picked.contains($0.pick) || $0.pick == m.pick }.count <= reportMessagesMax
+    }
+
     private func messageRow(_ m: ChatMessage) -> some View {
         let on = picked.contains(m.pick)
         return Button {
-            if on { picked.remove(m.pick) } else if picked.count < reportMessagesMax { picked.insert(m.pick) }
+            if on { picked.remove(m.pick) } else if fits(m) { picked.insert(m.pick) }
         } label: {
             HStack(alignment: .top, spacing: 12) {
                 tick(on, on: "checkmark.circle.fill")

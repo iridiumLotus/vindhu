@@ -108,7 +108,7 @@ fun FeedbackScreen(onBack: () -> Unit) {
             style = MaterialTheme.typography.bodySmall, color = palette.textMuted, modifier = Modifier.padding(horizontal = 6.dp, vertical = 12.dp),
         )
         error?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = palette.danger, modifier = Modifier.padding(start = 6.dp, end = 6.dp, bottom = 12.dp)) }
-        ActionButton(if (busy) "Sending…" else "Send", ::send, Modifier.fillMaxWidth(), enabled = !busy && message.isNotBlank())
+        ActionButton(if (busy) "Sending…" else "Send", ::send, Modifier.fillMaxWidth(), prominent = true, enabled = !busy && message.isNotBlank())
         Spacer(Modifier.height(24.dp))
     }
 }
@@ -120,7 +120,7 @@ private fun Label(text: String) = Text(
 
 private fun Throwable.feedbackMessage(): String = when {
     this is ApiException && code == "email_invalid" -> "Check the email address, or leave it empty."
-    this is ApiException && status == 429 -> "You've sent a lot of feedback today. You can send more tomorrow, or write to feedback@vindhu.date."
+    this is ApiException && status == 429 -> "That's all the feedback we can take today. Try again tomorrow, or write to feedback@vindhu.date."
     isConnectionProblem -> userMessage()
     else -> userMessage("Couldn't send it. You can also write to feedback@vindhu.date.")
 }
