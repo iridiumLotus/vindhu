@@ -336,6 +336,19 @@ CREATE TABLE IF NOT EXISTS left_people (
   PRIMARY KEY (left_id, user_id)
 );
 CREATE INDEX IF NOT EXISTS left_people_hash ON left_people (left_hash);
+-- Resolved while the account was gone, so there was nothing more to do: opens again if they come back.
+ALTER TABLE reports ADD COLUMN IF NOT EXISTS closed_gone boolean NOT NULL DEFAULT false;
+
+-- Everything about someone is also looked up from the other side, and when their account is deleted.
+CREATE INDEX IF NOT EXISTS interests_to ON interests (to_user);
+CREATE INDEX IF NOT EXISTS matches_b ON matches (user_b);
+CREATE INDEX IF NOT EXISTS blocks_blocked ON blocks (blocked);
+CREATE INDEX IF NOT EXISTS favorites_target ON favorites (target_id);
+CREATE INDEX IF NOT EXISTS hides_target ON hides (target_id);
+CREATE INDEX IF NOT EXISTS name_shares_to ON name_shares (to_user);
+CREATE INDEX IF NOT EXISTS reports_reported ON reports (reported);
+CREATE INDEX IF NOT EXISTS reports_reporter ON reports (reporter);
+
 -- The automatic report about someone under 18. Only the ID check sets this: anyone can write the same words.
 ALTER TABLE reports ADD COLUMN IF NOT EXISTS from_id_check boolean NOT NULL DEFAULT false;
 

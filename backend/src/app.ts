@@ -13,7 +13,7 @@ import { signInEmail } from "./emails.js";
 import { acceptsProvider, inboxKey } from "./emailProviders.js";
 import { isPrivateAddress, notifyModerators, registerAdmin } from "./admin.js";
 import { createNotifier, SIGN_IN_DAYS, type PushSenders } from "./push.js";
-import { createIdChecks, nameFits, type IdChecker } from "./idCheck.js";
+import { createIdChecks, isDate, nameFits, type IdChecker } from "./idCheck.js";
 import { cleanAbout, createWordFilter, englishLetters, STAND_INS } from "./wordFilter.js";
 
 declare module "@fastify/jwt" {
@@ -142,7 +142,7 @@ const profileInput = z.object({
   birthDate: z
     .string()
     .regex(/^\d{4}-\d{2}-\d{2}$/)
-    .refine((s) => !Number.isNaN(Date.parse(s)), "invalid date")
+    .refine(isDate, "invalid date")
     .refine((s) => ageOn(new Date(s)) >= 18, "you must be 18 or older")
     .refine((s) => ageOn(new Date(s)) <= 100, "invalid date"),
   // Everything below birth date is optional.
@@ -373,6 +373,8 @@ export async function buildApp(deps: AppDeps) {
     if (err instanceof z.ZodError) {
       return reply.code(400).send({ error: "invalid_request", issues: err.issues.map((i) => i.message) });
     }
+    // The other person deleted their account between the check and the write.
+    if ((err as { code?: string }).code === "23503") return reply.code(404).send({ error: "not_found" });
     const status = (err as { statusCode?: number }).statusCode ?? 500;
     if (status >= 500) app.log.error(err);
     return reply.code(status).send({ error: status >= 500 ? "server_error" : (err as Error).message });
@@ -683,6 +685,7 @@ export async function buildApp(deps: AppDeps) {
   app.addHook("onClose", async () => clearInterval(sweepTimer));
   app.decorate("sweepRoomDeletions", sweepRoomDeletions);
 
+  /** `a` is the one who said yes just now. */
   async function createMatch(a: string, b: string): Promise<string> {
     const [lo, hi] = a < b ? [a, b] : [b, a];
     const rows = await db.query<{ id: string }>(
@@ -690,6 +693,13 @@ export async function buildApp(deps: AppDeps) {
        ON CONFLICT (user_a, user_b) DO UPDATE SET user_a = EXCLUDED.user_a RETURNING id`,
       [lo, hi],
     );
+    // Now it's a yes both ways: an earlier no, or a "Not for me" by the one who just said yes, doesn't come back.
+    await db.query(
+      `UPDATE interests SET status = 'accepted', declined_at = NULL
+       WHERE ((from_user = $1 AND to_user = $2) OR (from_user = $2 AND to_user = $1)) AND status <> 'accepted'`,
+      [a, b],
+    );
+    await db.query("DELETE FROM hides WHERE user_id = $1 AND target_id = $2", [a, b]);
     // Whoever has a public name has shown it to this match already: record that as shared, so
     // hiding it later doesn't take it back (see PUT /v1/me/profile).
     await db.query(
@@ -725,7 +735,16 @@ export async function buildApp(deps: AppDeps) {
 
   app.get("/health", async () => ({ ok: true }));
 
-  registerAdmin(app, { db, config, mailer, matrix, inTurn });
+  registerAdmin(app, { db, config, mailer, matrix, inTurn, leftHash: (email) => leftHash(email) });
+
+  /** For an UPDATE of `reports r`: opens the report again if [what] holds. */
+  const reopenIf = (what: string) => `status = CASE WHEN ${what} THEN 'open' ELSE r.status END, closed_gone = r.closed_gone AND NOT ${what},
+         closed_at = CASE WHEN ${what} THEN NULL ELSE r.closed_at END, closed_by = CASE WHEN ${what} THEN NULL ELSE r.closed_by END`;
+  /** About a report that opened again. */
+  function tellModerators() {
+    const log = (e: unknown) => app.log.error({ err: e }, "telling the moderators about a reopened report failed");
+    void notifyModerators({ db, config, mailer, log }).catch(log);
+  }
 
   // ---- Auth ---------------------------------------------------------------
 
@@ -950,7 +969,7 @@ export async function buildApp(deps: AppDeps) {
         // (not listed to the blocker: that would tell them who came back, and which account is theirs now),
         // and has the card that came with them. If another account has that card by now, it's the same
         // person's: then it meets them as well (see meetAgain).
-        const signUp = () => db.query<{ id: string; banned: boolean }>(
+        const signUp = () => db.query<{ id: string; banned: boolean; reopened: boolean }>(
           `WITH u AS (
              INSERT INTO users (email, email_key, card_hash)
              SELECT $1, $2, max(left_card) FROM (
@@ -966,8 +985,9 @@ export async function buildApp(deps: AppDeps) {
              INSERT INTO blocks (blocker, blocked, listed, created_at)
              SELECT back.blocker, u.id, false, back.created_at FROM back CROSS JOIN u ON CONFLICT DO NOTHING
            ), reported AS (
-             UPDATE reports SET reported = u.id, left_hash = NULL, left_card = NULL, returned_at = now() FROM u
-             WHERE left_hash = $3 AND NOT EXISTS (SELECT 1 FROM users h WHERE h.card_hash = reports.left_card)
+             UPDATE reports r SET reported = u.id, left_hash = NULL, left_card = NULL, returned_at = now(), ${reopenIf("was.reopen")}
+             FROM u CROSS JOIN (SELECT id, closed_gone AS reopen FROM reports WHERE left_hash = $3) was
+             WHERE was.id = r.id AND NOT EXISTS (SELECT 1 FROM users h WHERE h.card_hash = r.left_card) RETURNING was.reopen
            ), met AS (
              SELECT l.user_id, bool_or(l.declined) AS declined, max(l.hidden_at) AS hidden_at FROM left_people l JOIN users x ON x.id = l.user_id
              WHERE l.left_hash = $3 AND l.left_at > now() - make_interval(days => $4) GROUP BY l.user_id
@@ -979,7 +999,7 @@ export async function buildApp(deps: AppDeps) {
              -- From here on the new account has the answers, and they may change.
              UPDATE left_people SET back_as = u.id, declined = false, hidden_at = NULL FROM u WHERE left_hash = $3
            )
-           SELECT id, banned FROM u`,
+           SELECT id, banned, EXISTS (SELECT 1 FROM reported WHERE reopen) AS reopened FROM u`,
           [email, inbox, leftHash(email), LEFT_DAYS],
         );
         // The card can go to another account at this very moment. The error isn't logged: it has the hash.
@@ -987,6 +1007,7 @@ export async function buildApp(deps: AppDeps) {
           if (e.code !== "23505") throw e;
           return signUp();
         });
+        if ((users[0] as { reopened?: boolean }).reopened) tellModerators();
       }
       const user = users[0];
       if (user.banned) return reply.code(403).send({ error: "banned" });
@@ -1212,13 +1233,13 @@ export async function buildApp(deps: AppDeps) {
     // something to do with can still do both (see left_people).
     const [me] = await db.query<{ email: string | null; card: string | null }>(
       "SELECT email, card_hash AS card FROM users WHERE id = $1", [req.uid]);
-    await db.query(
+    const erase = () => db.query(
       `WITH kept AS (
          INSERT INTO left_blocks (blocker, left_hash, left_card, listed, created_at)
          SELECT blocker, $2, $4, listed, created_at FROM blocks WHERE blocked = $1 AND $2::text IS NOT NULL
          ON CONFLICT (blocker, left_hash) DO UPDATE SET left_card = COALESCE(left_blocks.left_card, EXCLUDED.left_card)
        ), reported AS (
-         UPDATE reports SET left_hash = $2, left_card = COALESCE($4, left_card) WHERE reported = $1
+         UPDATE reports SET left_hash = $2, left_card = COALESCE(left_card, $4) WHERE reported = $1
        ), withdrawn AS (
          DELETE FROM withdrawn_interests WHERE from_user = $1 OR to_user = $1 RETURNING from_user, to_user, withdrawn_at
        ), met AS (
@@ -1233,6 +1254,10 @@ export async function buildApp(deps: AppDeps) {
          ) m LEFT JOIN hides h ON h.user_id = m.other AND h.target_id = $1
          WHERE $2::text IS NOT NULL GROUP BY m.other
          ON CONFLICT DO NOTHING
+       ), again AS (
+         -- Came back before, and leaves again: a "Not for me" that came with them waits for the next time.
+         UPDATE left_people l SET hidden_at = h.created_at FROM hides h
+         WHERE l.back_as = $1 AND l.user_id <> $1 AND h.user_id = l.user_id AND h.target_id = $1
        ), mine AS (
          DELETE FROM left_people WHERE user_id = $1
        ), chats AS (
@@ -1246,6 +1271,11 @@ export async function buildApp(deps: AppDeps) {
        DELETE FROM users WHERE id = $1`,
       [req.uid, me?.email ? leftHash(me.email) : null, rooms, me?.card ?? null, ENDED_MATCH_DAYS],
     );
+    // Two people who leave at the same moment can wait for each other: then the database stops one of them.
+    await erase().catch((e: { code?: string }) => {
+      if (e.code !== "40P01") throw e;
+      return erase();
+    });
     for (const room of rooms) await endRoom(room);
     return { deleted: true };
   }));
@@ -1323,7 +1353,7 @@ export async function buildApp(deps: AppDeps) {
       .object({
         minAge: z.coerce.number().int().min(18).default(18),
         maxAge: z.coerce.number().int().max(100).default(100),
-        atoll: z.string().optional(),
+        atoll: line(40).optional(),
         maritalStatus: oneOrMore(MARITAL_STATUS),
         lookingFor: oneOrMore(LOOKING_FOR),
         limit: z.coerce.number().int().min(1).max(50).default(20),
@@ -1428,6 +1458,8 @@ export async function buildApp(deps: AppDeps) {
         "INSERT INTO interests (from_user, to_user) VALUES ($1, $2) ON CONFLICT (from_user, to_user) DO NOTHING RETURNING 1",
         [req.uid, target],
       );
+      // Declined them just before, and asks them now instead: then declining can't be undone any more.
+      await db.query("UPDATE interests SET declined_at = NULL WHERE from_user = $1 AND to_user = $2 AND status = 'declined'", [target, req.uid]);
       // Once a day for the same two people: withdrawing (or deleting the account) and sending again must not buzz their phone again.
       if (added.length > 0 && interestNews.take(`${req.person}|${target}`)) notifier.news(target, req.uid);
       return { status: "sent" };
@@ -1732,23 +1764,19 @@ export async function buildApp(deps: AppDeps) {
    * the blocks and reports they left behind count again. They may have met since, so that ends too.
    * A report can be waiting for the card while it's about the account that has the old address. If that one was
    * banned, the report was closed for it: it opens again, so that a moderator looks at the other account.
+   * So does one that was resolved while there was no account to look at. One that was dismissed stays closed.
    */
   async function meetAgain() {
-    const moved = await db.query<{ banned: boolean }>(
+    const moved = await db.query<{ reopen: boolean }>(
       `WITH due AS (
-         SELECT r.id, u.id AS now_about, COALESCE(before.banned, false) AND NOT u.banned AS banned
+         SELECT r.id, u.id AS now_about, NOT u.banned AND (r.closed_gone OR (r.status = 'resolved' AND COALESCE(before.banned, false))) AS reopen
          FROM reports r JOIN users u ON u.card_hash = r.left_card LEFT JOIN users before ON before.id = r.reported
          WHERE r.reported IS DISTINCT FROM u.id
        )
-       UPDATE reports r SET reported = due.now_about, left_hash = NULL, left_card = NULL, returned_at = now(),
-         status = CASE WHEN due.banned THEN 'open' ELSE r.status END,
-         closed_at = CASE WHEN due.banned THEN NULL ELSE r.closed_at END, closed_by = CASE WHEN due.banned THEN NULL ELSE r.closed_by END
-       FROM due WHERE r.id = due.id RETURNING due.banned`,
+       UPDATE reports r SET reported = due.now_about, left_hash = NULL, left_card = NULL, returned_at = now(), ${reopenIf("due.reopen")}
+       FROM due WHERE r.id = due.id RETURNING due.reopen`,
     );
-    if (moved.some((r) => r.banned)) {
-      const log = (e: unknown) => app.log.error({ err: e }, "telling the moderators about a reopened report failed");
-      void notifyModerators({ db, config, mailer, log }).catch(log);
-    }
+    if (moved.some((r) => r.reopen)) tellModerators();
     const back = await db.query<{ blocker: string; blocked: string; card: string }>(
       "SELECT l.blocker, u.id AS blocked, l.left_card AS card FROM left_blocks l JOIN users u ON u.card_hash = l.left_card WHERE l.given_to IS DISTINCT FROM u.id",
     );
@@ -1873,7 +1901,7 @@ export async function buildApp(deps: AppDeps) {
         // Messages the reporter's own app decrypted and chose to include.
         evidence: z
           .array(z.object({
-            sender: z.string().max(255),
+            sender: line(255),
             body: z.string().transform((s) => reportText(s, 4000)),
             timestamp: z.number(),
             /** Changed after it was sent; only a changed app can do that. */

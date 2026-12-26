@@ -221,9 +221,11 @@ export function registerAdmin(
     matrix: MatrixAdmin;
     /** Runs one account's chat account changes one after another. */
     inTurn: <T>(uid: string, work: () => Promise<T>) => Promise<T>;
+    /** What's kept of the address of someone who deletes their account. */
+    leftHash: (email: string) => string;
   },
 ) {
-  const { db, config, mailer, matrix, inTurn } = deps;
+  const { db, config, mailer, matrix, inTurn, leftHash } = deps;
   const codesByIp = windowLimiter(ADMIN_CODES_PER_HOUR_PER_IP, 60 * 60_000);
   const admins = config.adminEmails;
   const secret = config.jwtSecret;
@@ -548,7 +550,7 @@ ${evidenceHtml(r, whole)}${closed}${actions}
       const id = z.string().uuid().parse((req.params as { id: string }).id);
       const { action } = z.object({ action: z.enum(["resolved", "dismissed"]) }).parse(req.body);
       await db.query(
-        "UPDATE reports SET status = $2, closed_at = now(), closed_by = $3 WHERE id = $1 AND status = 'open'",
+        "UPDATE reports SET status = $2, closed_at = now(), closed_by = $3, closed_gone = $2 = 'resolved' AND reported IS NULL WHERE id = $1 AND status = 'open'",
         [id, action, who],
       );
       return reply.redirect("/admin", 303);
@@ -576,7 +578,7 @@ ${evidenceHtml(r, whole)}${closed}${actions}
 
   // In turn with chat setup: one under way would otherwise make an unlocked chat account after this.
   const setBanned = (id: string, banned: boolean) =>
-    inTurn(id, () => changeBan({ db, config, matrix, log: (e) => app.log.warn({ err: e, id }, "matrix lock change failed") }, id, banned));
+    inTurn(id, () => changeBan({ db, config, matrix, leftHash, log: (e) => app.log.warn({ err: e, id }, "matrix lock change failed") }, id, banned));
 
   app.post(
     "/admin/users/:id/ban",
@@ -671,12 +673,12 @@ ${against.map((r) => reportCard(r, true)).join("\n") || `<p class="muted">None.<
  */
 /** Bans or unbans someone. Call it in turn with their chat setup. Returns what went wrong, for a moderator to read. */
 export async function changeBan(
-  { db, config, matrix, log }: { db: Db; config: Config; matrix: MatrixAdmin; log: (e: unknown) => void },
+  { db, config, matrix, log, leftHash }: { db: Db; config: Config; matrix: MatrixAdmin; log: (e: unknown) => void; leftHash?: (email: string) => string },
   id: string,
   banned: boolean,
 ): Promise<string | null> {
-  const rows = await db.query(
-    `UPDATE users SET banned = $2, banned_at = CASE WHEN $2 THEN now() ELSE NULL END WHERE id = $1 RETURNING 1`,
+  const rows = await db.query<{ email: string | null }>(
+    `UPDATE users SET banned = $2, banned_at = CASE WHEN $2 THEN now() ELSE NULL END WHERE id = $1 RETURNING email`,
     [id, banned],
   );
   if (rows.length === 0) return "That account no longer exists.";
@@ -688,10 +690,10 @@ export async function changeBan(
       `UPDATE users SET card_hash = known.left_card FROM (
          SELECT left_card FROM (
            SELECT left_card FROM reports WHERE reported = $1 UNION ALL SELECT left_card FROM left_blocks WHERE given_to = $1
-           UNION ALL SELECT left_card FROM left_people WHERE back_as = $1
+           UNION ALL SELECT left_card FROM left_people WHERE back_as = $1 UNION ALL SELECT left_card FROM left_blocks WHERE left_hash = $2
          ) c WHERE left_card IS NOT NULL AND NOT EXISTS (SELECT 1 FROM users h WHERE h.card_hash = c.left_card) LIMIT 1
        ) known WHERE id = $1 AND card_hash IS NULL`,
-      [id],
+      [id, rows[0].email && leftHash ? leftHash(rows[0].email) : null],
       // Taken by another account at this very moment: then that one has it. Not logged: the error has the hash.
     ).catch((e: { code?: string }) => { if (e.code !== "23505") throw e; });
   }

@@ -1522,3 +1522,92 @@ describe("the old waitlist", () => {
     expect((await app.inject({ method: "GET", url: "/privacy" })).body).not.toMatch(/Turnstile|when the app opens/);
   });
 });
+
+describe("two people who change their minds", () => {
+  const ask = (a: { token: string }, b: { id: string }) => call("POST", `/v1/interests/${b.id}`, a.token);
+  const decline = (a: { token: string }, b: { id: string }) => call("POST", `/v1/interests/${b.id}/decline`, a.token);
+  const undo = (a: { token: string }, b: { id: string }) => call("DELETE", `/v1/interests/${b.id}/decline`, a.token);
+  const accept = (a: { token: string }, b: { id: string }) => call("POST", `/v1/interests/${b.id}/accept`, a.token);
+  const received = async (u: { token: string }) => (await call("GET", "/v1/interests", u.token)).body.interests.length;
+
+  it("can't undo a no once they've asked instead", async () => {
+    const [a, b] = [await person("Mindsa", "male"), await person("Mindsb", "female")];
+    await ask(a, b);
+    await decline(b, a);
+    expect((await ask(b, a)).body.status).toBe("sent");
+    expect((await undo(b, a)).status).toBe(404);
+    expect(await received(b)).toBe(0);
+    expect((await accept(a, b)).body).toMatchObject({ status: "matched" });
+    expect((await undo(b, a)).status).toBe(404);
+    expect(await received(a) + await received(b)).toBe(0);
+    expect(await db.query("SELECT DISTINCT status FROM interests WHERE from_user IN ($1, $2)", [a.id, b.id])).toEqual([{ status: "accepted" }]);
+  });
+
+  it("keeps no earlier no or Not for me of whoever said yes, also after an account is deleted", async () => {
+    const [a, b] = [await person("Laterc", "male"), await person("Laterd", "female")];
+    await ask(a, b);
+    await decline(b, a);
+    await ask(b, a);
+    await call("POST", `/v1/hides/${b.id}`, a.token);
+    await accept(a, b);
+    expect(await db.query("SELECT 1 FROM hides WHERE user_id = $1", [a.id])).toEqual([]);
+    expect((await call("DELETE", "/v1/me", a.token)).status).toBe(200);
+    expect(await db.query("SELECT matched, declined FROM left_people WHERE left_id = $1", [a.id])).toEqual([{ matched: true, declined: false }]);
+    const again = await person("Laterc", "male");
+    await ask(again, b);
+    expect(await received(b)).toBe(1);
+  });
+
+  it("stays hidden from someone who pressed Not for me, however often they sign up again", async () => {
+    const [a, b] = [await person("Oftene", "male"), await person("Oftenf", "female")];
+    await ask(a, b);
+    await call("DELETE", `/v1/interests/${b.id}`, a.token);
+    await call("POST", `/v1/hides/${a.id}`, b.token);
+    let now = a;
+    for (let i = 0; i < 3; i++) {
+      expect((await call("DELETE", "/v1/me", now.token)).status).toBe(200);
+      now = await person("Oftene", "male");
+      expect(await db.query("SELECT user_id FROM hides WHERE target_id = $1", [now.id])).toEqual([{ user_id: b.id }]);
+    }
+  });
+});
+
+describe("a report closed while the account was gone", () => {
+  it("opens again when they come back, unless it was dismissed", async () => {
+    const her = await person("Closedg", "female");
+    const [one, two] = [await person("Closedh", "male"), await person("Closedi", "male")];
+    for (const p of [one, two]) {
+      await call("POST", "/v1/reports", her.token, { userId: p.id, reason: "scam" });
+      await call("DELETE", "/v1/me", p.token);
+    }
+    await db.query("UPDATE reports SET status = 'resolved', closed_at = now(), closed_by = 'm', closed_gone = true WHERE reported IS NULL AND created_at = (SELECT min(created_at) FROM reports WHERE reporter = $1)", [her.id]);
+    await db.query("UPDATE reports SET status = 'dismissed', closed_at = now(), closed_by = 'm' WHERE reporter = $1 AND status = 'open'", [her.id]);
+    const back = [await person("Closedh", "male"), await person("Closedi", "male")];
+    const now = async (p: { id: string }) => (await db.query("SELECT status, closed_by, closed_gone FROM reports WHERE reported = $1", [p.id]))[0];
+    expect(await now(back[0])).toEqual({ status: "open", closed_by: null, closed_gone: false });
+    expect(await now(back[1])).toEqual({ status: "dismissed", closed_by: "m", closed_gone: false });
+  });
+});
+
+describe("odd input", () => {
+  it("is refused as the sender's mistake, not a server error", async () => {
+    const [a, b] = [await person("Oddj", "male"), await person("Oddk", "female")];
+    expect((await call("PUT", "/v1/me/profile", a.token, { ...a.profile, birthDate: "1995-02-30" })).status).toBe(400);
+    expect((await call("GET", "/v1/discover?atoll=%00", a.token)).status).toBe(200);
+    expect((await call("POST", "/v1/reports", a.token, { userId: b.id, reason: "other", evidence: [{ sender: "th\u0000em", body: "x", timestamp: 1 }] })).status).toBe(200);
+  });
+
+  it("an account that goes while someone acts on it isn't a server error", async () => {
+    const [a, b] = [await person("Gonel", "male"), await person("Gonem", "female")];
+    const real = db.query;
+    db.query = (async (sql: string, params?: unknown[]) => {
+      if (/^\s*INSERT INTO favorites/.test(sql)) throw Object.assign(new Error("violates foreign key constraint"), { code: "23503" });
+      return real(sql, params);
+    }) as typeof db.query;
+    try {
+      expect(await call("PUT", `/v1/favorites/${b.id}`, a.token)).toMatchObject({ status: 404, body: { error: "not_found" } });
+    } finally {
+      db.query = real;
+    }
+  });
+});

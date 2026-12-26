@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { PGlite } from "@electric-sql/pglite";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { changeBan } from "../src/admin.js";
+import { changeBan, makeSession } from "../src/admin.js";
 import { buildApp } from "../src/app.js";
 import type { Config } from "../src/config.js";
 import { migrate, type Db } from "../src/db.js";
@@ -15,7 +15,7 @@ const config: Config = {
   port: 0, databaseUrl: "", jwtSecret: "test-secret", devOtp: true, otpPepper: "pepper", hashKey: Buffer.alloc(32, 7),
   matrix: { internalUrl: "http://synapse", publicUrl: "https://api.vindhu.test", serverName: "vindhu.test", registrationSharedSecret: "s", passwordPepper: "p" },
   internalToken: "internal", contactEmail: "privacy@vindhu.test", siteUrl: "https://vindhu.test", smtpUrl: null,
-  mailFrom: "Vindhu <privacy@vindhu.test>", reviewEmail: null, reviewCode: null, testEmails: [], adminEmails: [],
+  mailFrom: "Vindhu <privacy@vindhu.test>", reviewEmail: null, reviewCode: null, testEmails: [], adminEmails: ["mod@test.vindhu"],
   idCheck: { apiKey: "k", workflowId: "w", country: "UTO", cardName: "Utopian ID card", monthly: 6 },
 };
 
@@ -521,6 +521,33 @@ describe("the badge", () => {
     const four = await back(one);
     expect(await db.query("SELECT card_hash FROM users WHERE id = $1", [four.id])).toEqual([{ card_hash: null }]);
     expect((await blockedBy(her)).sort()).toEqual([three.id, four.id].sort());
+  });
+
+  it("finds the card for a ban by the old address, also when only a block had it", async () => {
+    const her = await person("female");
+    const one = await checked(await person("male"), "F1");
+    await call("POST", `/v1/blocks/${one.id}`, her.token);
+    await leave(one);
+    const other = await checked(await person("male"), "F1");
+    const two = await back(one);
+    await leave(other);
+    expect(await db.query("SELECT card_hash FROM users WHERE id = $1", [two.id])).toEqual([{ card_hash: null }]);
+    const cookie = `vindhu_admin=${makeSession(config.jwtSecret, "mod@test.vindhu")}`;
+    const res = await app.inject({ method: "POST", url: `/admin/users/${two.id}/ban`, headers: { cookie, host: "api.vindhu.test", origin: "https://api.vindhu.test" } });
+    expect(res.statusCode).toBe(303);
+    const four = await person("male");
+    await start(four);
+    says(card("F1", "male"));
+    expect(await state(four)).toEqual({ state: "failed" });
+  });
+
+  it("a report keeps the card it had when the account leaves with another", async () => {
+    const her = await person("female");
+    const one = await checked(await person("male"), "G1");
+    await call("POST", "/v1/reports", her.token, { userId: one.id, reason: "scam" });
+    await db.query("UPDATE reports SET left_card = 'the first card'");
+    await leave(one);
+    expect(await db.query("SELECT left_card FROM reports")).toEqual([{ left_card: "the first card" }]);
   });
 
   it("blocks both when the old address and the card come back at once", async () => {
