@@ -133,7 +133,7 @@ export class DiditChecker implements IdChecker {
       case "not started":
         return { state: "open", unused: true };
       case "expired":
-        return { state: "over", unused: true };
+        return { state: "over", unused: this.unused(json, true) };
       case "in progress": case "awaiting user": case "resubmitted":
         return { state: "open", unused: this.unused(json) };
       case "abandoned": case "kyc expired":
@@ -178,13 +178,14 @@ export class DiditChecker implements IdChecker {
 
   /**
    * Whether the page was opened, but no part of the check was finished: only those are charged for. It has to say so
-   * for each part it lists. Anything else, no parts at all included, counts as used.
+   * for each part it lists. Anything else counts as used, no parts at all included, unless `never`: it says itself
+   * that nobody began.
    */
-  private unused(json: Json): boolean {
-    const parts = [json.id_verifications, json.liveness_checks, json.face_matches];
+  private unused(json: Json, never = false): boolean {
+    const parts = [json.id_verifications, json.liveness_checks, json.face_matches].filter((part) => !never || (part !== undefined && part !== null));
     const listed = parts.flatMap(list);
     return parts.every((part) => Array.isArray(part) && list(part).length === part.length)
-      && listed.length > 0 && listed.every((part) => ["not finished", "not started"].includes(status(part)));
+      && (never || listed.length > 0) && listed.every((part) => ["not finished", "not started"].includes(status(part)));
   }
 
   /** The person and all their checks: deleting only a check leaves a person behind at Didit. */
@@ -488,10 +489,14 @@ export function createIdChecks(deps: {
    * Afterwards nobody can say any more whether anything was checked, so that's asked right before, both times. No answer
    * means it was. Only when they no longer have it, since it was deleted already, does the first answer stand.
    */
-  async function forget(token: string): Promise<void> {
+  const forget = (token: string): Promise<void> => inTurn(`forget ${token}`, async () => {
     if (!checker) return;
     try {
-      const [dropped] = await db.query<{ session_id: string | null }>("SELECT session_id FROM id_checks WHERE token = $1 AND result = 'dropped'", [token]);
+      // The sweep can come along while a check that just ended is being deleted: once is enough, and one outage is one try.
+      const [due] = await db.query<{ result: string; session_id: string | null }>(
+        "SELECT result, session_id FROM id_checks WHERE token = $1 AND result IS NOT NULL AND delete_at <= now()", [token]);
+      if (!due) return;
+      const dropped = due.result === "dropped" ? due : undefined;
       const seen = dropped?.session_id ? await checker.look(dropped.session_id, token).catch(() => null) : null;
       const same = !dropped?.session_id || (seen?.state === "over" && seen.unused === undefined);
       const unused = same ? null : seen !== null && "unused" in seen && seen.unused === true;
@@ -511,7 +516,7 @@ export function createIdChecks(deps: {
       // A key that may start checks but not delete them would otherwise go unnoticed.
       if (tried?.[0]?.n === STUCK_AFTER) alarm("ID checks can't be deleted, so no new ones are started until that works. May the key delete people?");
     }
-  }
+  });
 
   async function state(uid: string): Promise<IdCheckState> {
     const [p] = await db.query<{ checked: boolean; full_name: string | null }>("SELECT id_checked_at IS NOT NULL AS checked, full_name FROM profiles WHERE user_id = $1", [uid]);
@@ -562,7 +567,8 @@ export function createIdChecks(deps: {
           `WITH c AS (SELECT *, (user_id = $1 OR inbox = $3) AND started_at > now() - interval '30 days' AS mine FROM id_checks)
            SELECT count(*) FILTER (WHERE mine AND result IN ('failed', 'mismatch'))::int AS noes,
              count(*) FILTER (WHERE mine AND result IS DISTINCT FROM 'not_started')::int AS mine,
-             count(*) FILTER (WHERE result IS DISTINCT FROM 'not_started' AND NOT unused AND started_at >= date_trunc('month', now()))::int AS month,
+             -- One that wasn't used is free again once its page can't be used any more, and until then it keeps its session.
+             count(*) FILTER (WHERE result IS DISTINCT FROM 'not_started' AND (NOT unused OR session_id IS NOT NULL) AND started_at >= date_trunc('month', now()))::int AS month,
              COALESCE(bool_or(delete_at IS NOT NULL AND delete_tries >= $2), false) AS stuck
            FROM c`,
           [uid, STUCK_AFTER, inbox],

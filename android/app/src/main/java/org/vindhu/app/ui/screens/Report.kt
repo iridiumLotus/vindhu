@@ -39,6 +39,7 @@ import org.vindhu.app.data.ReportReason
 import org.vindhu.app.data.evidenceIsCut
 import org.vindhu.app.data.userMessage
 import org.vindhu.app.ui.LocalContainer
+import java.security.MessageDigest
 
 /** Longest report description the API accepts. */
 private const val REPORT_DETAILS_MAX = 2000
@@ -48,8 +49,9 @@ private const val MESSAGES_OFFERED = 20
 /** The most messages the API takes with a report. */
 private const val MESSAGES_PICKED_MAX = 50
 
-/** What a ticked message is remembered by. */
-internal fun ChatMessage.pick() = "$timestamp $isOwn ${body.hashCode()}"
+/** What a ticked message is remembered by. Not `hashCode`: another text can be made to have the same one. */
+internal fun ChatMessage.pick() =
+    "$timestamp $isOwn ${MessageDigest.getInstance("SHA-256").digest(body.toByteArray()).take(16).joinToString("") { "%02x".format(it) }}"
 
 /**
  * Reports [profile], and blocks them too if ticked. With [messages] (from a chat), some of them can

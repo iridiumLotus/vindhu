@@ -978,14 +978,14 @@ export async function buildApp(deps: AppDeps) {
         // (not listed to the blocker: that would tell them who came back, and which account is theirs now),
         // and has the card that came with them. If another account has that card by now, it's the same
         // person's: then it meets them as well (see meetAgain).
-        const signUp = () => db.query<{ id: string; banned: boolean; reopened: boolean }>(
+        const signUp = () => db.query<{ id: string; banned: boolean; reopened: boolean; has_card: boolean }>(
           `WITH u AS (
              INSERT INTO users (email, email_key, card_hash)
              SELECT $1, $2, max(left_card) FROM (
                SELECT left_card FROM left_blocks WHERE left_hash = $3 UNION ALL SELECT left_card FROM reports WHERE left_hash = $3
                UNION ALL SELECT left_card FROM left_people WHERE left_hash = $3 AND left_at > now() - make_interval(days => $4)
              ) AS known WHERE NOT EXISTS (SELECT 1 FROM users h WHERE h.card_hash = known.left_card)
-             ON CONFLICT (email) DO UPDATE SET email = EXCLUDED.email RETURNING id, banned
+             ON CONFLICT (email) DO UPDATE SET email = EXCLUDED.email RETURNING id, banned, card_hash IS NOT NULL AS has_card
            ), back AS (
              SELECT blocker, created_at FROM left_blocks WHERE left_hash = $3
            ), gone AS (
@@ -1008,15 +1008,18 @@ export async function buildApp(deps: AppDeps) {
              -- From here on the new account has the answers, and they may change.
              UPDATE left_people SET back_as = u.id, declined = false, hidden_at = NULL FROM u WHERE left_hash = $3
            )
-           SELECT id, banned, EXISTS (SELECT 1 FROM reported WHERE reopen) AS reopened FROM u`,
+           SELECT id, banned, has_card, EXISTS (SELECT 1 FROM reported WHERE reopen) AS reopened FROM u`,
           [email, inbox, leftHash(email), LEFT_DAYS],
         );
         // The card can go to another account at this very moment. The error isn't logged: it has the hash.
-        users = await signUp().catch((e: { code?: string }) => {
+        const back = await signUp().catch((e: { code?: string }) => {
           if (e.code !== "23505") throw e;
           return signUp();
         });
-        if ((users[0] as { reopened?: boolean }).reopened) tellModerators();
+        users = back;
+        if (back[0]!.reopened) tellModerators();
+        // The card came back with them: whoever blocked it on another account of theirs is kept apart from the first moment.
+        if (back[0]!.has_card) await meetAgain().catch((e: unknown) => app.log.warn({ err: e }, "blocks by ID card failed; the sweep will do them"));
       }
       const user = users[0];
       if (user.banned) return reply.code(403).send({ error: "banned" });

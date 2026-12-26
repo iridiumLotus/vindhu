@@ -426,6 +426,22 @@ describe("the badge", () => {
       await sweep();
       await vi.waitFor(async () => expect(await unused()).toEqual([true, true, false, true, false, false]));
       expect(company.forgotten.slice().sort()).toEqual(company.started.slice(0, 4).sort());
+      // Their pages may still be open, so they keep their places until those have run out.
+      expect((await start(await person("male"))).status).toBe(503);
+      await db.query("UPDATE id_checks SET expires_at = now(), delete_at = now() WHERE delete_at IS NOT NULL AND result IS NOT NULL");
+      await sweep();
+      await vi.waitFor(async () => expect((await start(await person("male"))).status).toBe(200));
+    });
+
+    it("is deleted once when the sweep comes along while that's under way", async () => {
+      await start(await person("male"));
+      says({ state: "over", unused: true });
+      company.keeps = true;
+      await later();
+      await sweep();
+      await vi.waitFor(async () => expect(await db.query("SELECT delete_tries FROM id_checks")).toEqual([{ delete_tries: 1 }]));
+      await new Promise((r) => setTimeout(r, 100));
+      expect(await db.query("SELECT delete_tries FROM id_checks")).toEqual([{ delete_tries: 1 }]);
     });
 
     it("is asked about once: a second no answer doesn't make it count", async () => {
@@ -785,6 +801,19 @@ describe("the badge", () => {
       expect(await db.query("SELECT banned FROM users WHERE id = $1", [two.id])).toEqual([{ banned: false }]);
     });
 
+    it("keeps someone who comes back with their card apart from whoever blocked it on another account, at once", async () => {
+      const { old } = await met("F7b");
+      const first = await person("female");
+      await call("POST", `/v1/reports`, first.token, { userId: old.id, reason: "scam" });
+      const her = await person("female");
+      const side = await checked(await person("male"), "F7b");
+      await call("POST", `/v1/interests/${her.id}`, side.token);
+      await call("POST", `/v1/blocks/${side.id}`, her.token);
+      await leave(side);
+      const two = await back(old);
+      expect(await blockedBy(her)).toContain(two.id);
+    });
+
     it("keeps a card that was checked on a later account with the people met on the first one", async () => {
       const her = await person("female");
       const one = await person("male");
@@ -1079,7 +1108,10 @@ describe("Didit, through the relay", () => {
     // Without the full name the two halves do, and the same card may be read a letter apart.
     expect(await look(decision({ id_verifications: [{ ...card, full_name: null, first_name: "TEST", last_name: "PERSON" }, { ...card, full_name: "TEST PERSOM" }] }))).toEqual(yes);
     expect(await look(decision({ status: "Not Started" }))).toEqual({ state: "open", unused: true });
-    expect(await look(decision({ status: "Expired" }))).toEqual({ state: "over", unused: true });
+    for (const none of [null, undefined, []]) expect(await look(decision({ status: "Expired", id_verifications: none, liveness_checks: none, face_matches: none }))).toEqual({ state: "over", unused: true });
+    expect(await look(decision({ status: "Expired" }))).toEqual({ state: "over", unused: false });
+    expect(await look(decision({ status: "Expired", id_verifications: [{ status: "Approved" }] }))).toEqual({ state: "over", unused: false });
+    expect(await look(decision({ status: "Expired", id_verifications: [{ status: "Not Finished" }], liveness_checks: null, face_matches: [] }))).toEqual({ state: "over", unused: true });
     // Opened, but no part of it finished. Without the parts it counts as used.
     const parts = (id: object[], live: object[] = [], face: object[] = []) => ({ id_verifications: id, liveness_checks: live, face_matches: face });
     for (const [status, state] of [["In Progress", "open"], ["Abandoned", "over"]] as const) {

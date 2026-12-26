@@ -754,13 +754,14 @@ export async function changeBan(
     const known = [id, rows[0].email && leftHash ? leftHash(rows[0].email) : null];
     // Back under their old address while another account had their ID card, and that one is gone now:
     // the card goes with the ban, or it could be checked again on a new account.
-    await db.query(
+    const takeCard = () => db.query(
       `UPDATE users SET card_hash = known.left_card FROM (
          ${cards} AND NOT EXISTS (SELECT 1 FROM users h WHERE h.card_hash = c.left_card) LIMIT 1
        ) known WHERE id = $1 AND card_hash IS NULL`,
       known,
       // Taken by another account at this very moment: then that one has it. Not logged: the error has the hash.
     ).catch((e: { code?: string }) => { if (e.code !== "23505") throw e; });
+    await takeCard();
     // Or that one is still there, or this is the one with the card and the other came back without it. It isn't
     // banned along, but a moderator hears of it. The report goes with the card
     // when that account is deleted and the card turns up on a new one.
@@ -778,6 +779,8 @@ export async function changeBan(
       // The ban and the lock below matter more.
     ).catch((e: unknown) => { log(e); return []; });
     if (others.length > 0) told?.();
+    // Deleted in between the two: then the card is free after all.
+    else await takeCard();
   }
   try {
     // Locking stops a banned person chatting in rooms they're already in.
