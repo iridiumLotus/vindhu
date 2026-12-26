@@ -1506,15 +1506,24 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
 
     /// Loads up to 50 more events of an open chat, one page at a time. False once its start is reached.
     private func earlierPage(_ timeline: Timeline, of match: Match) async throws -> Bool {
-        let before = clientLock.withLockUnchecked { paging }
-        let page = Task {
-            _ = await before?.value
-            return try await !timeline.paginateBackwards(numEvents: 50)
+        let page = clientLock.withLockUnchecked { () -> Task<Bool, Error> in
+            let before = paging
+            let page = Task { () -> Bool in
+                _ = await before?.value
+                // Closed meanwhile: other chats don't wait for it.
+                guard self.isOpen(timeline, of: match) else { throw CancellationError() }
+                return try await !timeline.paginateBackwards(numEvents: 50)
+            }
+            paging = Task { _ = try? await page.value }
+            return page
         }
-        clientLock.withLockUnchecked { paging = Task { _ = try? await page.value } }
         let more = try await page.value
-        if clientLock.withLockUnchecked({ timelines[match.id] === timeline }) { activity.set(earlier: more, for: match.id) }
+        if isOpen(timeline, of: match) { activity.set(earlier: more, for: match.id) }
         return more
+    }
+
+    private func isOpen(_ timeline: Timeline, of match: Match) -> Bool {
+        clientLock.withLockUnchecked { timelines[match.id] === timeline }
     }
 
     func loadEarlier(_ match: Match) async throws {
@@ -1577,7 +1586,8 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
                     self.clientLock.withLockUnchecked { self.roomInfoHandles[match.id] = roomInfoHandle }
                     for await _ in refills {
                         var rounds = 0
-                        while rounds < 40, listener.count < 50, !Task.isCancelled {
+                        // Always one: it tells whether there are earlier messages, also when the phone already had 50.
+                        while rounds < 40, rounds == 0 || listener.count < 50, !Task.isCancelled {
                             do {
                                 if try await !self.earlierPage(timeline, of: match) { break }
                                 rounds += 1

@@ -1359,7 +1359,8 @@ class MatrixChatService(
     /** Loads up to 50 more events of an open chat. False once its start is reached. */
     private suspend fun earlierPage(match: Match, timeline: Timeline): Boolean = paging.withLock {
         val more = !timeline.paginateBackwards(50u)
-        earlier.update { if (more) it + match.id else it - match.id }
+        // Closed meanwhile: then there's no button either.
+        if (timelines[match.id] === timeline) earlier.update { if (more) it + match.id else it - match.id }
         more
     }
 
@@ -1434,7 +1435,8 @@ class MatrixChatService(
         launch {
             for (again in refill) {
                 var rounds = 0
-                while (rounds < 40 && (shownIn[match.id] ?: 0) < 50) {
+                // Always one: it tells whether there are earlier messages, also when the phone already had 50.
+                while (rounds < 40 && (rounds == 0 || (shownIn[match.id] ?: 0) < 50)) {
                     try {
                         if (!earlierPage(match, timeline)) break
                         rounds++

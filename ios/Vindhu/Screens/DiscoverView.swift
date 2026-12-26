@@ -147,7 +147,7 @@ struct DiscoverView: View {
         }
         .task(id: key) { await load() }
         // Not under an open profile: it would close.
-        .onReturn { if openId == nil { await load() } }
+        .onReturn { if openId == nil { await load(quietly: true) } }
         .onChange(of: answered) { old, new in
             let gone = Set(new.dropFirst(old.count))
             profiles.removeAll { gone.contains($0.id) }
@@ -191,16 +191,19 @@ struct DiscoverView: View {
         return profiles.count == 1 ? "1 person matches your filters" : "\(profiles.count) people match your filters"
     }
 
-    private func load() async {
+    /// `quietly`: back in the app, so nothing changes under a profile that's opened meanwhile.
+    private func load(quietly: Bool = false) async {
         let key = self.key
         // Back from another tab or a profile: the same people, at the same place.
         if key == loadedKey, !profiles.isEmpty, Date.now.timeIntervalSince(loadedAt) < 15 * 60 { return }
         loading = profiles.isEmpty
         // Cancelled by a newer load: that one is still busy.
-        defer { if !Task.isCancelled { loading = false } }
+        defer { if !Task.isCancelled, key == self.key { loading = false } }
         do {
             // A filter change or refresh starts from the top.
             let page = try await model.repository.discover(filter, cursor: nil)
+            guard key == self.key else { return }
+            if quietly, openId != nil, !profiles.isEmpty { return }
             profiles = page.profiles
             nextCursor = page.nextCursor
             moreError = nil
@@ -211,13 +214,15 @@ struct DiscoverView: View {
             atEnd = false
             if openFirst && openId == nil { openId = profiles.first?.id }
         } catch {
-            // A failed refresh keeps the cards already shown, but they may not match the filter's cursor.
-            if Task.isCancelled { return }
-            nextCursor = nil
-            moreError = nil
+            if Task.isCancelled || key != self.key { return }
             loadedKey = nil
-            // People from another filter would look like the answer to this one.
-            if shownFilter != key.filter { profiles = [] }
+            // A failed refresh keeps the cards already shown, and where they go on. But people from another
+            // filter would look like the answer to this one.
+            if shownFilter != key.filter {
+                profiles = []
+                nextCursor = nil
+                moreError = nil
+            }
             if profiles.isEmpty { loadError = friendlyMessage(error, fallback: "Couldn't load people. Try again.") }
         }
     }

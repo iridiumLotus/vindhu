@@ -149,6 +149,8 @@ class DiscoverMemory {
         profiles.addAll(people)
         nextCursor = cursor
         page = 0
+        // The cards on screen would otherwise stay where they were.
+        showCard = 0
         loadedFor = filter
         loadedAt = System.currentTimeMillis()
     }
@@ -194,9 +196,13 @@ fun DiscoverScreen(
     // Kept across tab switches and restarts.
     var filter by remember { mutableStateOf(loadFilter(prefs)) }
     val profiles = memory.profiles
+    var openId by remember { mutableStateOf<String?>(null) }
     // Remembered before the cards are drawn, so a new list starts at its first card.
     val loader = rememberLoader(filter) {
-        if (!memory.has(filter)) repo.discover(filter).let { memory.loaded(filter, it.profiles, it.nextCursor) }
+        if (!memory.has(filter)) repo.discover(filter).let {
+            // Not under a profile that was opened meanwhile: it would close. Next time, then.
+            if (openId == null || profiles.isEmpty()) memory.loaded(filter, it.profiles, it.nextCursor)
+        }
         System.currentTimeMillis()
     }
     var loadingMore by remember { mutableStateOf(false) }
@@ -211,7 +217,6 @@ fun DiscoverScreen(
         saveFilter(prefs, f)
         showFilter = false
     }
-    var openId by remember { mutableStateOf<String?>(null) }
     // Back in the app after a while (or with nobody left to show): look again, but not under an open profile.
     LifecycleEventEffect(Lifecycle.Event.ON_START) {
         if (loader.value != null && openId == null && !memory.has(filter)) loader.retry()

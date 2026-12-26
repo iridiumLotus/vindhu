@@ -79,9 +79,10 @@ final class RemoteRepository: VindhuRepository {
         // Who reads the report should know that there was more.
         let cut = "… [the message goes on, the app cut it here]"
         let ev = pieces.flatMap { m, parts in
-            parts.prefix(most).enumerated().map { i, part in
-                APIClient.Evidence(sender: m.isOwn ? "me" : "them",
-                                   body: i == most - 1 && parts.count > most ? part.pieces(4000 - cut.utf16.count)[0] + cut : part,
+            parts.prefix(most).enumerated().map { i, part -> APIClient.Evidence in
+                let wasCut = i == most - 1 && parts.count > most
+                let body: String = wasCut ? part.pieces(4000 - cut.utf16.count)[0] + cut : part
+                return APIClient.Evidence(sender: m.isOwn ? "me" : "them", body: body,
                                    timestamp: Int64(m.timestamp.timeIntervalSince1970 * 1000), edited: m.edited ? true : nil)
             }
         }

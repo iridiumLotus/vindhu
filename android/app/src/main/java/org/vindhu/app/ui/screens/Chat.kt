@@ -86,6 +86,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -308,17 +310,27 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
         }
     }
     var loadingEarlier by remember { mutableStateOf(false) }
+    /** Couldn't load them, said on the open report. */
+    var earlierError by remember { mutableStateOf<String?>(null) }
     fun loadEarlier() {
         if (loadingEarlier) return
         loadingEarlier = true
+        earlierError = null
         following = false
         val first = messages.firstOrNull()?.id
         scope.launch {
             runCatching { container.chat.loadEarlier(match) }
-                .onFailure { error = it.userMessage("Couldn't load earlier messages. Check your connection and try again.") }
+                .onFailure {
+                    val why = it.userMessage("Couldn't load earlier messages. Check your connection and try again.")
+                    if (reporting) earlierError = why else error = why
+                }
+            // They reach the list a moment later. A few may have come before it failed.
+            withTimeoutOrNull(1000) { snapshotFlow { messages.firstOrNull()?.id }.first { it != first } }
             loadingEarlier = false
             // Stays where you were: the message that was the first.
-            if (!reporting) messages.indexOfFirst { it.id == first }.takeIf { it > 0 }?.let { listState.scrollToItem(it + above) }
+            if (!reporting) messages.indexOfFirst { it.id == first }.takeIf { it > 0 }
+                ?.let { listState.scrollToItem(it + if (match.id in container.chat.hasEarlier.value) 2 else 1) }
+            if (!listState.canScrollForward) following = true
         }
     }
 
@@ -728,10 +740,12 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
         var shareable by remember(messages.isEmpty()) {
             mutableStateOf(PhotoMemory.reportable?.takeIf { it.first == match.id }?.second ?: readable())
         }
-        // Earlier ones join them as they're loaded.
+        // Earlier ones join them as they're loaded, or once they can be read.
+        val before = rememberSaveable { shareable.firstOrNull()?.timestamp ?: Long.MAX_VALUE }
         LaunchedEffect(messages) {
-            val first = shareable.firstOrNull()?.timestamp ?: Long.MAX_VALUE
-            shareable = readable().filter { it.timestamp < first } + shareable
+            val known = shareable.mapTo(HashSet()) { it.pick() }
+            val more = readable().filter { it.timestamp < before && it.pick() !in known }
+            if (more.isNotEmpty()) shareable = (more + shareable).sortedBy { it.timestamp }
             if (shareable.isNotEmpty()) PhotoMemory.reportable = match.id to shareable
         }
         ReportDialog(
@@ -739,6 +753,7 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
             messages = shareable,
             onEarlier = ::loadEarlier.takeIf { match.id in hasEarlier },
             loadingEarlier = loadingEarlier,
+            earlierError = earlierError,
             onDismiss = { reporting = false },
         ) { blocked, message ->
             reporting = false

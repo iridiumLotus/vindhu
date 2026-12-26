@@ -49,14 +49,14 @@ private const val MESSAGES_OFFERED = 20
 private const val MESSAGES_PICKED_MAX = 50
 
 /** What a ticked message is remembered by. */
-private fun ChatMessage.pick() = "$timestamp $isOwn ${body.hashCode()}"
+internal fun ChatMessage.pick() = "$timestamp $isOwn ${body.hashCode()}"
 
 /**
  * Reports [profile], and blocks them too if ticked. With [messages] (from a chat), some of them can
  * be added; [onEarlier] loads more of them. [onDone] gets whether they were blocked, and what to tell the user.
  */
 @Composable
-fun ReportDialog(profile: Profile, messages: List<ChatMessage>? = null, onEarlier: (() -> Unit)? = null, loadingEarlier: Boolean = false, onDismiss: () -> Unit, onDone: (blocked: Boolean, message: String) -> Unit) {
+fun ReportDialog(profile: Profile, messages: List<ChatMessage>? = null, onEarlier: (() -> Unit)? = null, loadingEarlier: Boolean = false, earlierError: String? = null, onDismiss: () -> Unit, onDone: (blocked: Boolean, message: String) -> Unit) {
     val repo = LocalContainer.current.repository
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
@@ -174,6 +174,7 @@ fun ReportDialog(profile: Profile, messages: List<ChatMessage>? = null, onEarlie
                             offered += MESSAGES_OFFERED
                         }, enabled = !loadingEarlier) { Text(if (loadingEarlier) "Loading…" else "Show earlier messages") }
                     }
+                    earlierError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
                 }
                 error?.let {
                     Spacer(Modifier.height(10.dp))

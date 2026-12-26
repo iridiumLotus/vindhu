@@ -57,7 +57,11 @@ struct ChatView: View {
     @State private var myPhotos: [String: ChatPhoto] = [:]
     /// What could be added to the report when it was opened: taking a message back now doesn't take it out.
     @State private var reportable: [ChatMessage] = []
+    /// Messages from before this moment join the open report (see `addToReport`).
+    @State private var reportBefore = Date.distantFuture
     @State private var loadingEarlier = false
+    /// Couldn't load them, said on the open report.
+    @State private var earlierError: String?
     /// Where to stay when earlier messages come in above: the message that was the first.
     @State private var stayAt: String?
     /// Scrolled to the newest message.
@@ -124,16 +128,19 @@ struct ChatView: View {
     private func loadEarlier() {
         guard !loadingEarlier else { return }
         loadingEarlier = true
+        earlierError = nil
         let first = messages.first?.id
         Task {
             do {
                 try await model.chat.loadEarlier(match)
-                // They reach the list a moment later.
-                try? await Task.sleep(for: .milliseconds(150))
-                if messages.first?.id != first { stayAt = first }
             } catch {
-                self.error = friendlyMessage(error, fallback: "Couldn't load earlier messages. Check your connection and try again.")
+                let why = friendlyMessage(error, fallback: "Couldn't load earlier messages. Check your connection and try again.")
+                // An alert here would be under the open report.
+                if reporting { earlierError = why } else { self.error = why }
             }
+            // They reach the list a moment later. A few may have come before it failed.
+            for _ in 0..<20 where messages.first?.id == first { try? await Task.sleep(for: .milliseconds(50)) }
+            if messages.first?.id != first { stayAt = first }
             loadingEarlier = false
         }
     }
@@ -420,11 +427,16 @@ struct ChatView: View {
         Binding(get: { reportThanks != nil }, set: { if !$0 { reportThanks = nil } })
     }
 
-    private var reportCandidates: [ChatMessage] {
-        let readable = messages.filter { !$0.pending && !$0.failed && !$0.undecryptable && !$0.identityChanged && !$0.removed }
-        guard reportOpen, let first = reportable.first else { return readable }
-        // Earlier ones join them as they're loaded.
-        return readable.filter { $0.timestamp < first.timestamp } + reportable
+    private var readable: [ChatMessage] {
+        messages.filter { !$0.pending && !$0.failed && !$0.undecryptable && !$0.identityChanged && !$0.removed }
+    }
+
+    /// Earlier messages join the open report as they're loaded, or once they can be read. What's in it stays,
+    /// also when it's taken back now.
+    private func addToReport() {
+        let known = Set(reportable.map(\.pick))
+        let more = readable.filter { $0.timestamp < reportBefore && !known.contains($0.pick) }
+        if !more.isEmpty { reportable = (more + reportable).sorted { $0.timestamp < $1.timestamp } }
     }
 
     /// Questions before an action: moving chats, signing in again, unmatching, blocking.
@@ -510,8 +522,8 @@ struct ChatView: View {
             Button("OK") { error = nil }
         } message: { Text(error ?? "") }
         // Only real, readable messages can be shared, and nothing is shared unless picked.
-        .reportSheet(match.profile, isPresented: $reporting, candidates: reportCandidates,
-                     onEarlier: hasEarlier ? { loadEarlier() } : nil, loadingEarlier: loadingEarlier,
+        .reportSheet(match.profile, isPresented: $reporting, candidates: reportable,
+                     onEarlier: hasEarlier ? { loadEarlier() } : nil, loadingEarlier: loadingEarlier, earlierError: earlierError,
                      onDismiss: {
                          reportOpen = false
                          if untrusted && reportThanks == nil { untrustedShown = true }
@@ -524,10 +536,12 @@ struct ChatView: View {
         }
         .onChange(of: reporting) { _, open in
             guard open else { return }
-            reportable = []
-            reportable = reportCandidates
+            reportable = readable
+            reportBefore = reportable.first?.timestamp ?? .distantFuture
+            earlierError = nil
             reportOpen = true
         }
+        .onChange(of: messages) { if reportOpen { addToReport() } }
         .sheet(isPresented: $aboutCheck) {
             VerifyInfoSheet().presentationDetents([.medium, .large])
         }
@@ -975,9 +989,9 @@ private struct ChatPhotoImage: View {
             }
         }
         .task(id: "\(key) \(attempt)") {
-            if let cached = PhotoMemory.get(key) { image = cached; return }
             failed = false
             onFailed(false)
+            if let cached = PhotoMemory.get(key) { image = cached; return }
             guard let data = try? await model.chat.photoData(photo, thumbnail: thumbnail),
                   let decoded = await PhotoOpener.shared.open(data)
             else {
