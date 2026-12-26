@@ -109,15 +109,16 @@ enum PhotoMemory {
 }
 
 /// Photos from the other person that were tapped to be seen, while the app runs. Until then each
-/// one is covered; see `CoveredPhoto`.
+/// one is covered; see `CoveredPhoto`. The preview counts as well: it's a file of its own, so a
+/// new one could come with a photo that was already seen.
 @MainActor
 @Observable
 final class ShownPhotos {
     static let shared = ShownPhotos()
-    private var sources: Set<String> = []
+    private var shown: Set<ChatPhoto> = []
 
-    func contains(_ photo: ChatPhoto) -> Bool { sources.contains(photo.source) }
-    func show(_ photo: ChatPhoto) { sources.insert(photo.source) }
-    func forget(_ photo: ChatPhoto) { sources.remove(photo.source) }
-    func clear() { sources = [] }
+    func contains(_ photo: ChatPhoto) -> Bool { shown.contains(photo) }
+    func show(_ photo: ChatPhoto) { shown.insert(photo) }
+    func forget(_ photo: ChatPhoto) { shown.remove(photo) }
+    func clear() { shown = [] }
 }

@@ -877,11 +877,14 @@ internal object PhotoMemory {
         override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4 / 1024
     }
 
-    /** Photos from the other person that were tapped to be seen. Until then each one is covered; see [CoveredPhoto]. */
-    private val shown = mutableStateMapOf<String, Unit>()
+    /**
+     * Photos from the other person that were tapped to be seen. Until then each one is covered; see [CoveredPhoto].
+     * The preview counts as well: it's a file of its own, so a new one could come with a photo that was already seen.
+     */
+    private val shown = mutableStateMapOf<ChatPhoto, Unit>()
 
-    fun isShown(photo: ChatPhoto) = photo.source in shown
-    fun show(photo: ChatPhoto) { shown[photo.source] = Unit }
+    fun isShown(photo: ChatPhoto) = photo in shown
+    fun show(photo: ChatPhoto) { shown[photo] = Unit }
 
     /** Which photo each message had, also once its chat is closed: a message that was taken back doesn't say. */
     private val byMessage = HashMap<String, ChatPhoto>()
@@ -893,7 +896,7 @@ internal object PhotoMemory {
     fun takenBack(match: Match, m: ChatMessage): ChatPhoto? = byMessage.remove(key(match, m))?.also(::forget)
 
     fun forget(photo: ChatPhoto) {
-        shown.remove(photo.source)
+        shown.remove(photo)
         listOfNotNull(photo.source, photo.thumbnail).forEach { cache.remove(it); cache.remove("$it#t") }
     }
 
