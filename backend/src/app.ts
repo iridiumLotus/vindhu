@@ -621,6 +621,7 @@ export async function buildApp(deps: AppDeps) {
     await sweepPairCleanups();
     await forgetEndedMatches();
     await db.query("DELETE FROM left_people WHERE left_at <= now() - make_interval(days => $1)", [LEFT_DAYS]);
+    await db.query("DELETE FROM withdrawn_interests WHERE withdrawn_at <= now() - make_interval(days => $1)", [ENDED_MATCH_DAYS]);
   }
 
   /** Leaves out what an account deletion is taking away right now: waiting for it could hold up both. */
@@ -1215,19 +1216,22 @@ export async function buildApp(deps: AppDeps) {
       `WITH kept AS (
          INSERT INTO left_blocks (blocker, left_hash, left_card, listed, created_at)
          SELECT blocker, $2, $4, listed, created_at FROM blocks WHERE blocked = $1 AND $2::text IS NOT NULL
-         ON CONFLICT DO NOTHING
+         ON CONFLICT (blocker, left_hash) DO UPDATE SET left_card = COALESCE(left_blocks.left_card, EXCLUDED.left_card)
        ), reported AS (
          UPDATE reports SET left_hash = $2, left_card = COALESCE($4, left_card) WHERE reported = $1
+       ), withdrawn AS (
+         DELETE FROM withdrawn_interests WHERE from_user = $1 OR to_user = $1 RETURNING from_user, to_user, withdrawn_at
        ), met AS (
-         INSERT INTO left_people (left_id, user_id, left_hash, left_card, matched, contacted, declined, hidden_at)
-         SELECT $1, m.other, $2, $4, bool_or(m.matched), bool_or(m.contacted), bool_or(m.declined), max(m.hidden_at) FROM (
-           SELECT CASE WHEN user_a = $1 THEN user_b ELSE user_a END AS other, true AS matched, true AS contacted, false AS declined, NULL::timestamptz AS hidden_at
+         INSERT INTO left_people (left_id, user_id, left_hash, left_card, matched, declined, hidden_at)
+         SELECT $1, m.other, $2, $4, bool_or(m.matched), bool_or(m.declined), max(h.created_at) FROM (
+           SELECT CASE WHEN user_a = $1 THEN user_b ELSE user_a END AS other, true AS matched, false AS declined
              FROM matches WHERE user_a = $1 OR user_b = $1
-           UNION ALL SELECT CASE WHEN user_a = $1 THEN user_b ELSE user_a END, true, true, false, NULL
+           UNION ALL SELECT CASE WHEN user_a = $1 THEN user_b ELSE user_a END, true, false
              FROM ended_matches WHERE (user_a = $1 OR user_b = $1) AND ended_at > now() - make_interval(days => $5)
-           UNION ALL SELECT to_user, false, true, status = 'declined', NULL FROM interests WHERE from_user = $1
-           UNION ALL SELECT user_id, false, false, false, created_at FROM hides WHERE target_id = $1
-         ) m WHERE $2::text IS NOT NULL GROUP BY m.other
+           UNION ALL SELECT to_user, false, status = 'declined' FROM interests WHERE from_user = $1
+           UNION ALL SELECT to_user, false, false FROM withdrawn WHERE from_user = $1 AND withdrawn_at > now() - make_interval(days => $5)
+         ) m LEFT JOIN hides h ON h.user_id = m.other AND h.target_id = $1
+         WHERE $2::text IS NOT NULL GROUP BY m.other
          ON CONFLICT DO NOTHING
        ), mine AS (
          DELETE FROM left_people WHERE user_id = $1
@@ -1381,6 +1385,10 @@ export async function buildApp(deps: AppDeps) {
 
   // ---- Interests ------------------------------------------------------------
 
+  /** Notes the interests in `gone` that were taken back before an answer (see withdrawn_interests in db.ts). */
+  const NOTE_WITHDRAWN = `INSERT INTO withdrawn_interests (from_user, to_user) SELECT from_user, to_user FROM gone
+    ON CONFLICT (from_user, to_user) DO UPDATE SET withdrawn_at = EXCLUDED.withdrawn_at`;
+
   const interestNews = windowLimiter(1, 24 * 60 * 60_000);
 
   // Interests are the only way to reach a stranger, so one account can't spray them at everyone.
@@ -1397,6 +1405,8 @@ export async function buildApp(deps: AppDeps) {
       // The store review account only reaches our own test accounts once REVIEW_CONTACTS is set.
       if (!(await reviewerMayReach(req.uid, target)) || !(await reviewerMayReach(target, req.uid))) return { status: "sent" };
       if ((await outOfSight(req.uid, target)) || (await keptApart(req.uid, target))) return reply.code(404).send({ error: "not_found" });
+      const [already] = await db.query<{ id: string }>("SELECT id FROM matches WHERE user_a = LEAST($1::uuid, $2::uuid) AND user_b = GREATEST($1::uuid, $2::uuid)", [req.uid, target]);
+      if (already) return { status: "matched", matchId: already.id };
       // Changed their mind about someone they hid or declined.
       await db.query("DELETE FROM hides WHERE user_id = $1 AND target_id = $2", [req.uid, target]);
       const reverse = await db.query(
@@ -1424,14 +1434,17 @@ export async function buildApp(deps: AppDeps) {
     });
   });
 
-  /** Withdraws an interest I sent that hasn't been answered yet. */
+  /** Withdraws an interest I sent that hasn't been answered yet. The other person has seen it, so it's noted for a few days. */
   app.delete("/v1/interests/:id", { preHandler: authenticate }, async (req, reply) => {
     const target = uuid.parse((req.params as { id: string }).id);
     // Someone banned looks the same as someone who left, here and below.
     if (await isBanned(target)) return reply.code(404).send({ error: "not_found" });
     const rows = await pairTurn(req.uid, target, async () => {
       const deleted = await db.query(
-        "DELETE FROM interests WHERE from_user = $1 AND to_user = $2 AND status = 'pending' RETURNING 1",
+        `WITH gone AS (
+           DELETE FROM interests WHERE from_user = $1 AND to_user = $2 AND status = 'pending' RETURNING from_user, to_user
+         ), noted AS (${NOTE_WITHDRAWN})
+         SELECT 1 FROM gone`,
         [req.uid, target],
       );
       // Just declined: then that can't be undone any more, since I don't want it either.
@@ -1563,7 +1576,9 @@ export async function buildApp(deps: AppDeps) {
          -- same while one of us only wants verified people and the other isn't.
          AND ((NOT p.paused AND NOT EXISTS (SELECT 1 FROM profiles me WHERE me.user_id = $1
              AND ((p.checked_only AND me.id_checked_at IS NULL) OR (me.checked_only AND p.id_checked_at IS NULL))))
-           OR EXISTS (SELECT 1 FROM interests i WHERE i.status = 'pending' AND ((i.from_user = $1 AND i.to_user = p.user_id) OR (i.from_user = p.user_id AND i.to_user = $1)))
+           -- Also one I declined just now, as in keptApart: leaving them out would tell.
+           OR EXISTS (SELECT 1 FROM interests i WHERE (i.status = 'pending' AND i.from_user = $1 AND i.to_user = p.user_id)
+             OR (i.from_user = p.user_id AND i.to_user = $1 AND (i.status = 'pending' OR (i.status = 'declined' AND i.declined_at > now() - interval '5 minutes'))))
            OR EXISTS (SELECT 1 FROM matches m WHERE (m.user_a = $1 AND m.user_b = p.user_id) OR (m.user_b = $1 AND m.user_a = p.user_id)))
          AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.blocker = $1 AND b.blocked = p.user_id) OR (b.blocker = p.user_id AND b.blocked = $1))
          AND ($2::text[] IS NULL OR u.email = ANY($2::text[]))
@@ -1693,7 +1708,11 @@ export async function buildApp(deps: AppDeps) {
     // A declined interest stays on record: otherwise blocking and unblocking someone who said no
     // would let the blocker ask them again.
     await db.query(
-      "DELETE FROM interests WHERE ((from_user = $1 AND to_user = $2) OR (from_user = $2 AND to_user = $1)) AND status <> 'declined'",
+      `WITH ended AS (
+         DELETE FROM interests WHERE ((from_user = $1 AND to_user = $2) OR (from_user = $2 AND to_user = $1)) AND status <> 'declined'
+         RETURNING from_user, to_user, status
+       ), gone AS (SELECT * FROM ended WHERE status = 'pending')
+       ${NOTE_WITHDRAWN}`,
       [blocker, blocked],
     );
     // And it can't be undone any more, not even after unblocking.
@@ -1711,13 +1730,25 @@ export async function buildApp(deps: AppDeps) {
   /**
    * People who deleted their account and had the same ID card checked again, with another address:
    * the blocks and reports they left behind count again. They may have met since, so that ends too.
-   * A report can be waiting for the card while it's about the account that has the old address.
+   * A report can be waiting for the card while it's about the account that has the old address. If that one was
+   * banned, the report was closed for it: it opens again, so that a moderator looks at the other account.
    */
   async function meetAgain() {
-    await db.query(
-      `UPDATE reports r SET reported = u.id, left_hash = NULL, left_card = NULL, returned_at = now()
-       FROM users u WHERE r.reported IS DISTINCT FROM u.id AND r.left_card = u.card_hash`,
+    const moved = await db.query<{ banned: boolean }>(
+      `WITH due AS (
+         SELECT r.id, u.id AS now_about, COALESCE(before.banned, false) AND NOT u.banned AS banned
+         FROM reports r JOIN users u ON u.card_hash = r.left_card LEFT JOIN users before ON before.id = r.reported
+         WHERE r.reported IS DISTINCT FROM u.id
+       )
+       UPDATE reports r SET reported = due.now_about, left_hash = NULL, left_card = NULL, returned_at = now(),
+         status = CASE WHEN due.banned THEN 'open' ELSE r.status END,
+         closed_at = CASE WHEN due.banned THEN NULL ELSE r.closed_at END, closed_by = CASE WHEN due.banned THEN NULL ELSE r.closed_by END
+       FROM due WHERE r.id = due.id RETURNING due.banned`,
     );
+    if (moved.some((r) => r.banned)) {
+      const log = (e: unknown) => app.log.error({ err: e }, "telling the moderators about a reopened report failed");
+      void notifyModerators({ db, config, mailer, log }).catch(log);
+    }
     const back = await db.query<{ blocker: string; blocked: string; card: string }>(
       "SELECT l.blocker, u.id AS blocked, l.left_card AS card FROM left_blocks l JOIN users u ON u.card_hash = l.left_card WHERE l.given_to IS DISTINCT FROM u.id",
     );
@@ -1748,7 +1779,7 @@ export async function buildApp(deps: AppDeps) {
     const [left] = await db.query<{ left_hash: string; left_card: string | null; matched: boolean; by_address: string | null; by_card: string | null }>(
       `SELECT l.left_hash, l.left_card, l.matched, b.id AS by_address, c.id AS by_card
        FROM left_people l LEFT JOIN users b ON b.id = l.back_as LEFT JOIN users c ON c.card_hash = l.left_card
-       WHERE l.left_id = $2 AND l.user_id = $1 AND l.contacted AND l.left_at > now() - make_interval(days => $3)`,
+       WHERE l.left_id = $2 AND l.user_id = $1 AND l.left_at > now() - make_interval(days => $3)`,
       [uid, target, LEFT_DAYS],
     );
     return left;
@@ -1785,7 +1816,9 @@ export async function buildApp(deps: AppDeps) {
     if (left && (!left.by_address || (left.left_card && !left.by_card))) {
       await db.query(
         `INSERT INTO left_blocks (blocker, left_hash, left_card, listed, created_at, given_to)
-         VALUES ($1, $2, $3, false, now(), (SELECT id FROM users WHERE id = $4)) ON CONFLICT DO NOTHING`,
+         VALUES ($1, $2, $3, false, now(), (SELECT id FROM users WHERE id = $4))
+         ON CONFLICT (blocker, left_hash) DO UPDATE SET left_card = COALESCE(left_blocks.left_card, EXCLUDED.left_card),
+           given_to = COALESCE(EXCLUDED.given_to, left_blocks.given_to)`,
         [req.uid, left.left_hash, left.left_card, left.by_card ?? left.by_address],
       );
     }

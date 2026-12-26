@@ -1217,9 +1217,10 @@ describe("deleting an account and signing up again", () => {
     const report = (from: { token: string }, id: string) => call("POST", "/v1/reports", from.token, { userId: id, reason: "scam", evidence });
     const reports = (from: { id: string }) => db.query("SELECT reported, matched, evidence, left_hash IS NOT NULL AS waits FROM reports WHERE reporter = $1 ORDER BY created_at", [from.id]);
     const kept = () => db.query<Record<string, unknown>>("SELECT * FROM left_people");
+    type Someone = { token: string; id: string };
     const opens = async (who: { token: string }, whom: { id: string }) => (await call("GET", `/v1/profiles/${whom.id}`, who.token)).status === 200;
     const sweep = () => (app as unknown as { sweepRoomDeletions: () => Promise<void> }).sweepRoomDeletions();
-    beforeEach(() => db.exec("DELETE FROM left_people"));
+    beforeEach(() => db.exec("DELETE FROM left_people; DELETE FROM withdrawn_interests"));
 
     it("doesn't keep them from being reported or blocked, before they're back", async () => {
       const a = await person("Abida", "female");
@@ -1257,6 +1258,8 @@ describe("deleting an account and signing up again", () => {
       expect((await report(a, b.id)).body).toEqual({ reported: true });
       expect((await call("POST", `/v1/blocks/${b.id}`, a.token)).body).toEqual({ blocked: true });
       expect(await opens(a, back)).toBe(true);
+      // Nor by who stays hidden: only a no to someone they had something to do with lasts.
+      expect(await names(a.token)).toContain("Stranger");
       expect(await reports(a)).toEqual([]);
       expect(await db.query("SELECT 1 FROM left_blocks WHERE blocker = $1", [a.id])).toEqual([]);
     });
@@ -1296,13 +1299,16 @@ describe("deleting an account and signing up again", () => {
       const received = async () => (await call("GET", "/v1/interests?box=received", a.token)).body.interests.length;
       await call("POST", `/v1/interests/${a.id}`, b.token);
       await call("POST", `/v1/interests/${b.id}/decline`, a.token);
+      await match(c, b);
+      await call("DELETE", `/v1/matches/${(await call("GET", "/v1/matches", c.token)).body.matches[0].id}`, c.token);
       await call("POST", `/v1/hides/${b.id}`, c.token);
+      await again();
+      expect(await names(c.token)).not.toContain("Asker");
       for (let i = 0; i < 2; i++) {
         await again();
         expect((await call("POST", `/v1/interests/${a.id}`, b.token)).body).toEqual({ status: "sent" });
         expect(await received()).toBe(0);
         expect(await names(a.token)).not.toContain("Asker");
-        expect(await names(c.token)).not.toContain("Asker");
       }
       // She changes her mind about the new account.
       expect((await call("POST", `/v1/interests/${b.id}`, a.token)).body).toEqual({ status: "sent" });
@@ -1311,6 +1317,45 @@ describe("deleting an account and signing up again", () => {
       await again();
       await call("POST", `/v1/interests/${a.id}`, b.token);
       expect(await received()).toBe(1);
+    });
+
+    it.each([
+      ["withdrawing it", (b: Someone, a: Someone) => call("DELETE", `/v1/interests/${a.id}`, b.token)],
+      ["blocking them", (b: Someone, a: Someone) => call("POST", `/v1/blocks/${a.id}`, b.token)],
+      ["being blocked", (b: Someone, a: Someone) => call("POST", `/v1/blocks/${b.id}`, a.token)],
+    ])("an interest taken back by %s still counts", async (how, takeBack) => {
+      const a = await person(`Asiya${how.replace(/ /g, "")}`, "female");
+      const b = await person(`Hit${how.replace(/ /g, "")}`, "male");
+      await call("POST", `/v1/interests/${a.id}`, b.token);
+      expect((await takeBack(b, a)).status).toBe(200);
+      await call("DELETE", "/v1/me", b.token);
+      expect(await kept()).toMatchObject([{ left_id: b.id, user_id: a.id, matched: false, declined: false }]);
+      expect(await db.query("SELECT 1 FROM withdrawn_interests")).toEqual([]);
+      await report(a, b.id);
+      await call("POST", `/v1/blocks/${b.id}`, a.token);
+      expect(await reports(a)).toEqual([{ reported: null, matched: false, evidence: null, waits: true }]);
+      const back = await person(`Hit${how.replace(/ /g, "")}`, "male");
+      expect(await opens(back, a)).toBe(false);
+      expect((await reports(a)).map((r) => (r as { reported: string }).reported)).toEqual([back.id]);
+    });
+
+    it("but not for longer", async () => {
+      const a = await person("Asma", "female");
+      const b = await person("Early", "male");
+      await call("POST", `/v1/interests/${a.id}`, b.token);
+      await call("DELETE", `/v1/interests/${a.id}`, b.token);
+      await sweep();
+      expect(await db.query("SELECT 1 FROM withdrawn_interests")).toHaveLength(1);
+      await db.query("UPDATE withdrawn_interests SET withdrawn_at = now() - interval '7 days'");
+      const c = await person("Later", "male");
+      await call("POST", `/v1/interests/${a.id}`, c.token);
+      await call("DELETE", `/v1/interests/${a.id}`, c.token);
+      await sweep();
+      expect(await db.query("SELECT from_user FROM withdrawn_interests")).toEqual([{ from_user: c.id }]);
+      await call("DELETE", "/v1/me", b.token);
+      expect(await kept()).toEqual([]);
+      await call("DELETE", "/v1/me", a.token);
+      expect(await db.query("SELECT 1 FROM withdrawn_interests")).toEqual([]);
     });
 
     it("and is forgotten after that, or with the other person's account", async () => {

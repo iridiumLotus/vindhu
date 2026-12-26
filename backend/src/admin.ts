@@ -680,7 +680,21 @@ export async function changeBan(
     [id, banned],
   );
   if (rows.length === 0) return "That account no longer exists.";
-  if (banned) await db.query("DELETE FROM push_devices WHERE user_id = $1", [id]);
+  if (banned) {
+    await db.query("DELETE FROM push_devices WHERE user_id = $1", [id]);
+    // Back under their old address while another account had their ID card, and that one is gone now:
+    // the card goes with the ban, or it could be checked again on a new account.
+    await db.query(
+      `UPDATE users SET card_hash = known.left_card FROM (
+         SELECT left_card FROM (
+           SELECT left_card FROM reports WHERE reported = $1 UNION ALL SELECT left_card FROM left_blocks WHERE given_to = $1
+           UNION ALL SELECT left_card FROM left_people WHERE back_as = $1
+         ) c WHERE left_card IS NOT NULL AND NOT EXISTS (SELECT 1 FROM users h WHERE h.card_hash = c.left_card) LIMIT 1
+       ) known WHERE id = $1 AND card_hash IS NULL`,
+      [id],
+      // Taken by another account at this very moment: then that one has it. Not logged: the error has the hash.
+    ).catch((e: { code?: string }) => { if (e.code !== "23505") throw e; });
+  }
   try {
     // Locking stops a banned person chatting in rooms they're already in.
     await matrix.setLocked(matrixUserId(id, config.matrix.serverName), banned);

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { PGlite } from "@electric-sql/pglite";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { changeBan } from "../src/admin.js";
 import { buildApp } from "../src/app.js";
 import type { Config } from "../src/config.js";
 import { migrate, type Db } from "../src/db.js";
@@ -551,6 +552,59 @@ describe("the badge", () => {
       const reported = async () => (await db.query<{ reported: string | null }>("SELECT reported FROM reports WHERE reporter = $1", [her.id])).map((r) => r.reported);
       return { her, old, act, reported };
     };
+
+    it("a ban takes the card along, also when another account had it when they came back", async () => {
+      const { old, act, reported } = await met("F7");
+      const side = await checked(await person("male"), "F7");
+      const two = await back(old);
+      await leave(side);
+      await act();
+      expect(await reported()).toEqual([two.id]);
+      expect(await db.query("SELECT card_hash FROM users WHERE id = $1", [two.id])).toEqual([{ card_hash: null }]);
+      expect(await changeBan({ db, config, matrix, log: () => {} }, two.id, true)).toBeNull();
+      const three = await person("male");
+      await start(three);
+      says(card("F7", "male"));
+      expect(await state(three)).toEqual({ state: "failed" });
+    });
+
+    it("and leaves it to an account that has it", async () => {
+      const { old, act } = await met("F8");
+      const side = await checked(await person("male"), "F8");
+      const two = await back(old);
+      await act();
+      expect(await changeBan({ db, config, matrix, log: () => {} }, two.id, true)).toBeNull();
+      expect(await db.query("SELECT card_hash FROM users WHERE id = $1", [two.id])).toEqual([{ card_hash: null }]);
+      expect(await state(side)).toEqual({ state: "checked" });
+    });
+
+    it("opens a report again that was closed with a ban, once the card turns up elsewhere", async () => {
+      const { old, act } = await met("G8");
+      const side = await checked(await person("male"), "G8");
+      const two = await back(old);
+      await leave(side);
+      await act();
+      // Banned without taking the card along, as before that was done.
+      await db.query("UPDATE users SET banned = true WHERE id = $1", [two.id]);
+      await db.query("UPDATE reports SET status = 'resolved', closed_at = now(), closed_by = 'moderator' WHERE reported = $1", [two.id]);
+      const three = await checked(await person("male"), "G8");
+      expect(await db.query("SELECT status, closed_at, closed_by FROM reports WHERE reported = $1", [three.id])).toEqual([{ status: "open", closed_at: null, closed_by: null }]);
+    });
+
+    it.each([["first", 0], ["last", 1]])("keeps the card on a block when the account without one is blocked %s", async (_when, at) => {
+      const her = await person("female");
+      const one = await person("male");
+      await call("POST", `/v1/interests/${her.id}`, one.token);
+      await leave(one);
+      const two = await checked(await back(one), "F9");
+      await call("POST", `/v1/interests/${her.id}`, two.token);
+      await leave(two);
+      const order = [one.id, two.id];
+      for (const id of at === 0 ? order : order.reverse()) await call("POST", `/v1/blocks/${id}`, her.token);
+      expect(await db.query("SELECT left_card IS NOT NULL AS card FROM left_blocks WHERE blocker = $1", [her.id])).toEqual([{ card: true }]);
+      const three = await checked(await person("male"), "F9");
+      expect(await blockedBy(her)).toContain(three.id);
+    });
 
     it("doesn't lose the card by signing up again with the old address first", async () => {
       const { her, old, act, reported } = await met("F1");
