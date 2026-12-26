@@ -169,6 +169,10 @@ struct ChatView: View {
                     guard new != nil, old == nil || following else { return }
                     withAnimation(old == nil ? nil : .snappy) { scroller.scrollTo(Self.listEnd, anchor: .bottom) }
                 }
+                // Long messages and photos can get their height a moment later, and the keyboard takes some away.
+                .onScrollGeometryChange(for: CGSize.self) { CGSize(width: $0.contentSize.height, height: $0.containerSize.height - $0.contentInsets.bottom) } action: { _, _ in
+                    if following { scroller.scrollTo(Self.listEnd, anchor: .bottom) }
+                }
         }
     }
 
