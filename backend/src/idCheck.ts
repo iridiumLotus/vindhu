@@ -443,7 +443,7 @@ export function createIdChecks(deps: {
       `INSERT INTO reports (reported, reason, details, from_id_check)
        SELECT $1, 'other', 'Their ID card belongs to a banned account, so this is the same person: /admin/users/' || h.id || '. They got no badge. This account is still open: ban it if the first ban should count here too.', true
        FROM users h WHERE h.card_hash = $2 AND h.banned AND h.id <> $1
-         AND NOT EXISTS (SELECT 1 FROM reports WHERE reported = $1 AND from_id_check AND status = 'open')
+         AND NOT EXISTS (SELECT 1 FROM reports WHERE reported = $1 AND from_id_check AND reason = 'other' AND status = 'open')
        RETURNING 1`,
       [uid, hash],
     );
@@ -471,7 +471,7 @@ export function createIdChecks(deps: {
     // The rest of a ban: their chat account and phones.
     const problem = await changeBan({ ...deps, log: (e) => warn(e, "matrix lock change failed") }, uid, true);
     if (problem) {
-      await db.query("UPDATE reports SET details = details || $2 WHERE reported = $1 AND from_id_check AND status = 'open'",
+      await db.query("UPDATE reports SET details = details || $2 WHERE reported = $1 AND from_id_check AND reason = 'underage' AND status = 'open'",
         [uid, " Their chat account couldn't be locked, though: unban them and ban them again."]);
     }
     hearModerators();
@@ -480,19 +480,19 @@ export function createIdChecks(deps: {
   /**
    * Has the company delete a check. Until it has run out someone could still have its page open, so it
    * only counts as gone when it's deleted after that: before then it's asked once more.
-   * Afterwards nobody can say any more whether anything was checked, so that's asked first, once. No answer means it was.
+   * Afterwards nobody can say any more whether anything was checked, so that's asked right before. No answer means it was.
    */
   async function forget(token: string): Promise<void> {
     if (!checker) return;
     try {
       const [dropped] = await db.query<{ session_id: string | null }>("SELECT session_id FROM id_checks WHERE token = $1 AND result = 'dropped'", [token]);
-      if (dropped?.session_id) {
-        const seen = await checker.look(dropped.session_id, token).catch(() => null);
-        const unused = seen !== null && "unused" in seen && seen.unused === true;
-        await db.query("UPDATE id_checks SET session_id = NULL, unused = unused OR $2 WHERE token = $1", [token, unused]);
-      }
+      const seen = dropped?.session_id ? await checker.look(dropped.session_id, token).catch(() => null) : null;
+      const unused = seen !== null && "unused" in seen && seen.unused === true;
       await checker.forget(token);
-      await db.query("UPDATE id_checks SET delete_at = CASE WHEN expires_at > now() THEN expires_at END, delete_tries = 0 WHERE token = $1 AND result IS NOT NULL", [token]);
+      // Only now: until it's deleted the page can still be used, so a next try has to ask again.
+      await db.query(
+        `UPDATE id_checks SET delete_at = CASE WHEN expires_at > now() THEN expires_at END, delete_tries = 0, session_id = NULL, unused = unused OR $2
+         WHERE token = $1 AND result IS NOT NULL`, [token, unused]);
     } catch (e) {
       warn(e, "deleting an ID check failed; will retry");
       const tried = await db.query<{ n: number }>(

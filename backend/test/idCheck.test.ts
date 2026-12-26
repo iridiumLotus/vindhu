@@ -444,12 +444,28 @@ describe("the badge", () => {
       await later();
       company.keeps = true;
       await sweep();
-      expect(await db.query("SELECT result, session_id, unused, delete_tries FROM id_checks")).toEqual([{ result: "dropped", session_id: null, unused: true, delete_tries: 1 }]);
+      expect(await db.query("SELECT result, session_id, unused, delete_tries FROM id_checks")).toEqual([{ result: "dropped", session_id: `s-${company.started[0]}`, unused: false, delete_tries: 1 }]);
       company.keeps = false;
       await db.query("UPDATE id_checks SET delete_at = now()");
       await sweep();
       expect(company.forgotten).toEqual(company.started);
       expect(await unused()).toEqual([true]);
+    });
+
+    it("counts when the page was used after all before it could be deleted", async () => {
+      const p = await person("male");
+      await start(p);
+      says({ state: "open", unused: true });
+      company.keeps = true;
+      expect((await call("DELETE", "/v1/me", p.token)).status).toBe(200);
+      await sweep();
+      expect(company.forgotten).toEqual([]);
+      company.seen.set(company.started[0]!, card("U1", "male"));
+      company.keeps = false;
+      await db.query("UPDATE id_checks SET delete_at = now()");
+      await sweep();
+      expect(company.forgotten).toEqual(company.started);
+      expect(await unused()).toEqual([false]);
     });
 
     it("counts when the company doesn't say", async () => {
@@ -497,13 +513,15 @@ describe("the badge", () => {
     expect(await db.query("SELECT banned, card_hash FROM users WHERE id = $1", [two.id])).toEqual([{ banned: false, card_hash: null }]);
 
     // Also when the profile says something else than the card, and only once while that report is open.
+    // One about their age is about something else.
     const three = await person("female");
+    await db.query("INSERT INTO reports (reported, reason, details, from_id_check, created_at) VALUES ($1, 'underage', 'x', true, now() - interval '1 day')", [three.id]);
     for (let i = 0; i < 2; i++) {
       await start(three);
       says(card("B1", "male"));
       expect(await state(three)).toEqual({ state: "mismatch", wrong: ["sex"] });
     }
-    expect((await reports()).map((r) => (r as { reported: string }).reported)).toEqual([two.id, three.id]);
+    expect((await reports()).map((r) => (r as { reported: string }).reported)).toEqual([three.id, two.id, three.id]);
     expect(JSON.stringify(await reports()) + logs.join()).not.toMatch(/B1|card_hash/);
   });
 
