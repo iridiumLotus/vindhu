@@ -1,6 +1,7 @@
 package org.vindhu.app.ui.screens
 
 import android.graphics.BitmapFactory
+import android.os.SystemClock
 import android.util.LruCache
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -81,6 +82,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -300,8 +302,32 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
     // The earlier messages, if there are any, start with a button.
     val hasEarlier by container.chat.hasEarlier.collectAsState()
     val above = if (match.id in hasEarlier) 2 else 1
+    var opened by remember(match.id) { mutableStateOf(false) }
+    var openingSince by remember(match.id) { mutableLongStateOf(0L) }
+    // How many messages there were, and the newest one, when the list last went to its end.
+    var before by remember(match.id) { mutableStateOf<Pair<Int, String?>?>(null) }
     LaunchedEffect(messages.size, messages.lastOrNull()?.id, composerPx) {
-        if (messages.isEmpty() || !following) return@LaunchedEffect
+        if (messages.isEmpty()) return@LaunchedEffect
+        val last = before
+        before = messages.size to messages.last().id
+        if (!opened) {
+            // Straight to the newest message. They come in more than one go: no swiping until they're all there (at most
+            // a second and a half), that could leave you at the oldest one.
+            val now = SystemClock.elapsedRealtime()
+            if (openingSince == 0L) openingSince = now
+            following = true
+            listState.requestScrollToItem(messages.size - 1 + above)
+            delay((openingSince + 1500 - now).coerceIn(0, 300))
+            opened = true
+            return@LaunchedEffect
+        }
+        if (!following) return@LaunchedEffect
+        val more = messages.size - (last?.first ?: messages.size)
+        if (more > 3 || (more != 0 && last?.second == messages.last().id)) {
+            // Many at once, or earlier ones that came in late: a finger on the list would stop an animation far from the end.
+            listState.requestScrollToItem(messages.size - 1 + above)
+            return@LaunchedEffect
+        }
         scrolling++
         try {
             listState.animateScrollToItem(messages.size - 1 + above)
@@ -339,6 +365,7 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
         CompositionLocalProvider(LocalHazeState provides bubbleHaze) {
             LazyColumn(
                 state = listState,
+                userScrollEnabled = opened || messages.isEmpty(),
                 // Below the status bar, so scrolled messages never show behind it.
                 modifier = Modifier.fillMaxSize().statusBarsPadding().hazeSource(chromeHaze, zIndex = 1f),
                 contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = topPad, bottom = bottomPad),
@@ -1179,6 +1206,8 @@ private fun PhotoViewer(photo: ChatPhoto, onClose: () -> Unit) {
     val (full, failed) = rememberChatPhoto(photo, thumbnail = false)
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
+    val shown = full ?: thumb
+    val picture by rememberUpdatedState(shown)
     Box(
         Modifier.fillMaxSize().background(Color.Black)
             // Swallows taps so nothing behind the viewer reacts.
@@ -1186,12 +1215,16 @@ private fun PhotoViewer(photo: ChatPhoto, onClose: () -> Unit) {
             .pointerInput(Unit) {
                 detectTransformGestures { _, pan, zoom, _ ->
                     scale = (scale * zoom).coerceIn(1f, 5f)
-                    offset = if (scale == 1f) Offset.Zero else offset + pan
+                    // Not further than the photo's own edges, so it can't be dragged off the screen.
+                    val image = picture
+                    val fit = if (image == null) 0f else minOf(size.width / image.width.toFloat(), size.height / image.height.toFloat())
+                    val x = (((image?.width ?: 0) * fit * scale - size.width) / 2).coerceAtLeast(0f)
+                    val y = (((image?.height ?: 0) * fit * scale - size.height) / 2).coerceAtLeast(0f)
+                    offset = Offset((offset.x + pan.x).coerceIn(-x, x), (offset.y + pan.y).coerceIn(-y, y))
                 }
             },
         contentAlignment = Alignment.Center,
     ) {
-        val shown = full ?: thumb
         if (shown != null) {
             Image(
                 shown, "Photo",
