@@ -715,10 +715,10 @@ export function notifyModerators(deps: NoticeDeps) {
     `Someone sent a report. Review it in the moderation dashboard:\n\n${url}\n\n(More reports in the next ${REPORT_NOTICE_MINUTES} minutes won't send another email.)`);
 }
 
-/** Someone was turned away because the month's ID checks are used up. Once a week at most. */
+/** Someone was turned away because the month's ID checks are all used or in use. Once a day at most. */
 export function notifyNoChecksLeft(deps: NoticeDeps, monthly: number) {
-  const text = `All ${monthly} ID checks of this month are used up, so nobody can start one until next month. ID_CHECK_MONTHLY_LIMIT raises the limit.`;
-  return notice(deps, "id-checks-used-up", 7 * 24 * 60, "No ID checks left on Vindhu", text, text);
+  const text = `Someone couldn't start an ID check: all ${monthly} of this month are used or still open. An open one that nobody uses is free again when it runs out. The others only count anew next month. ID_CHECK_MONTHLY_LIMIT sets the limit.`;
+  return notice(deps, "id-checks-used-up", 24 * 60, "No ID checks left on Vindhu", text, text);
 }
 
 /** To Discord if that's set up, or else by email. At most one of each `name` in so many minutes. */

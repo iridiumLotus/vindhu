@@ -534,10 +534,10 @@ describe("moderating reports", () => {
     await notifyNoChecksLeft({ ...deps, mailer }, 30);
     await notifyNoChecksLeft({ ...deps, mailer }, 30);
     expect(left()).toBe(config.adminEmails.length);
-    await db.query("UPDATE notices SET sent_at = now() - interval '6 days'");
+    await db.query("UPDATE notices SET sent_at = now() - interval '23 hours'");
     await notifyNoChecksLeft({ ...deps, mailer }, 30);
     expect(left()).toBe(config.adminEmails.length);
-    await db.query("UPDATE notices SET sent_at = now() - interval '8 days'");
+    await db.query("UPDATE notices SET sent_at = now() - interval '25 hours'");
     await notifyNoChecksLeft({ ...deps, mailer }, 30);
     expect(left()).toBe(2 * config.adminEmails.length);
   });

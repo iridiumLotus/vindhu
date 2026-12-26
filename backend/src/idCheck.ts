@@ -173,10 +173,15 @@ export class DiditChecker implements IdChecker {
     return cards.every(same) ? first : "cards differ";
   }
 
-  /** Whether the page was opened, but no part of the check was finished. They charge for each part that is. */
+  /**
+   * Whether the page was opened, but no part of the check was finished: only those are charged for. It has to say so
+   * for each part it lists. Anything else, no parts at all included, counts as used.
+   */
   private unused(json: Json): boolean {
-    return [json.id_verifications, json.liveness_checks, json.face_matches]
-      .every((part) => Array.isArray(part) && list(part).length === part.length && list(part).every((p) => status(p) === "not finished"));
+    const parts = [json.id_verifications, json.liveness_checks, json.face_matches];
+    const listed = parts.flatMap(list);
+    return parts.every((part) => Array.isArray(part) && list(part).length === part.length)
+      && listed.length > 0 && listed.every((part) => ["not finished", "not started"].includes(status(part)));
   }
 
   /** The person and all their checks: deleting only a check leaves a person behind at Didit. */

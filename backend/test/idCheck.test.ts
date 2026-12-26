@@ -464,7 +464,7 @@ describe("the badge", () => {
       expect(await unused()).toEqual([false]);
     });
 
-    it("tells a moderator when someone is turned away, once a week", async () => {
+    it("tells a moderator when someone is turned away, once a day", async () => {
       const notices = () => db.query("SELECT name FROM notices");
       for (let i = 0; i < 6; i++) await start(await person("male"));
       expect(await notices()).toEqual([]);
@@ -1012,8 +1012,8 @@ describe("Didit, through the relay", () => {
     // Opened, but no part of it finished. Without the parts it counts as used.
     const parts = (id: object[], live: object[] = [], face: object[] = []) => ({ id_verifications: id, liveness_checks: live, face_matches: face });
     for (const [status, state] of [["In Progress", "open"], ["Abandoned", "over"]] as const) {
-      for (const none of [parts([]), parts([{ status: "Not Finished" }], [{ status: "NOT FINISHED" }])]) expect(await look(decision({ status, ...none }))).toEqual({ state, unused: true });
-      for (const some of [parts([{ status: "Declined" }]), parts([{ status: "Approved" }], [{ status: "Not Finished" }]), parts(["?"] as never), { id_verifications: null }]) {
+      for (const none of [parts([{ status: "Not Finished" }]), parts([{ status: "Not Finished" }], [{ status: "NOT FINISHED" }], [{ status: "Not Started" }])]) expect(await look(decision({ status, ...none }))).toEqual({ state, unused: true });
+      for (const some of [parts([{ status: "Declined" }]), parts([{ status: "Approved" }], [{ status: "Not Finished" }]), parts(["?"] as never), parts([]), parts([{}]), { id_verifications: null, liveness_checks: [], face_matches: [] }]) {
         expect(await look(decision({ status, ...some }))).toEqual({ state, unused: false });
       }
     }
