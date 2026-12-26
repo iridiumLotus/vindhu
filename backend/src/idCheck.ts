@@ -348,6 +348,8 @@ export function createIdChecks(deps: {
   warn: (e: unknown, message: string) => void;
   /** A keyed hash of their address, the same when they delete the account and come back. */
   inbox: (uid: string) => Promise<string | null>;
+  /** The hash that blocks and reports about a deleted account are kept under. */
+  leftHash?: (email: string) => string;
   /** Someone's card is known now: blocks and reports from an account they deleted come back. */
   recognised: () => Promise<void>;
   /** Something a person has to look at. */
@@ -483,18 +485,21 @@ export function createIdChecks(deps: {
   /**
    * Has the company delete a check. Until it has run out someone could still have its page open, so it
    * only counts as gone when it's deleted after that: before then it's asked once more.
-   * Afterwards nobody can say any more whether anything was checked, so that's asked right before. No answer means it was.
+   * Afterwards nobody can say any more whether anything was checked, so that's asked right before, both times. No answer
+   * means it was. Only when they no longer have it, since it was deleted already, does the first answer stand.
    */
   async function forget(token: string): Promise<void> {
     if (!checker) return;
     try {
       const [dropped] = await db.query<{ session_id: string | null }>("SELECT session_id FROM id_checks WHERE token = $1 AND result = 'dropped'", [token]);
       const seen = dropped?.session_id ? await checker.look(dropped.session_id, token).catch(() => null) : null;
-      const unused = seen !== null && "unused" in seen && seen.unused === true;
+      const same = !dropped?.session_id || (seen?.state === "over" && seen.unused === undefined);
+      const unused = same ? null : seen !== null && "unused" in seen && seen.unused === true;
       await checker.forget(token);
       // Only now: until it's deleted the page can still be used, so a next try has to ask again.
       await db.query(
-        `UPDATE id_checks SET delete_at = CASE WHEN expires_at > now() THEN expires_at END, delete_tries = 0, session_id = NULL, unused = unused OR $2
+        `UPDATE id_checks SET delete_at = CASE WHEN expires_at > now() THEN expires_at END, delete_tries = 0,
+           session_id = CASE WHEN expires_at > now() THEN session_id END, unused = COALESCE($2::boolean, unused)
          WHERE token = $1 AND result IS NOT NULL`, [token, unused]);
     } catch (e) {
       warn(e, "deleting an ID check failed; will retry");

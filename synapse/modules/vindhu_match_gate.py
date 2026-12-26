@@ -267,7 +267,7 @@ class VindhuMatchGate:
         # Taking back an edit would bring the old text back without "Edited". The apps never send edits.
         # One that hides what it is inside the encryption can't be told apart.
         relation = target.content.get("m.relates_to")
-        if isinstance(relation, dict) and relation.get("rel_type") == "m.replace":
+        if isinstance(relation, Mapping) and relation.get("rel_type") == "m.replace":
             return False
         return (
             target.type == "m.room.encrypted"

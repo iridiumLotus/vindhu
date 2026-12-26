@@ -656,7 +656,7 @@ export async function buildApp(deps: AppDeps) {
     }
   }
   const idChecks = createIdChecks({
-    db, config, mailer, matrix, inTurn, checker: deps.idChecker, recognised: meetAgain,
+    db, config, mailer, matrix, inTurn, checker: deps.idChecker, recognised: meetAgain, leftHash: (email) => leftHash(email),
     inbox: async (uid) => {
       const [u] = await db.query<{ email: string | null }>("SELECT email FROM users WHERE id = $1", [uid]);
       return u?.email ? createHmac("sha256", config.otpPepper).update(`id-checks:${codeKey(u.email)}`).digest("hex") : null;

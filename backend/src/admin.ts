@@ -578,7 +578,11 @@ ${evidenceHtml(r, whole)}${closed}${actions}
 
   // In turn with chat setup: one under way would otherwise make an unlocked chat account after this.
   const setBanned = (id: string, banned: boolean) =>
-    inTurn(id, () => changeBan({ db, config, matrix, leftHash, log: (e) => app.log.warn({ err: e, id }, "matrix lock change failed") }, id, banned));
+    inTurn(id, () => changeBan({ db, config, matrix, leftHash, told, log: (e) => app.log.warn({ err: e, id }, "matrix lock change failed") }, id, banned));
+  const told = () => {
+    const log = (e: unknown) => app.log.error({ err: e }, "report notice failed");
+    void notifyModerators({ db, config, mailer, log }).catch(log);
+  };
 
   app.post(
     "/admin/users/:id/ban",
@@ -673,7 +677,11 @@ ${against.map((r) => reportCard(r, true)).join("\n") || `<p class="muted">None.<
  */
 /** Bans or unbans someone. Call it in turn with their chat setup. Returns what went wrong, for a moderator to read. */
 export async function changeBan(
-  { db, config, matrix, log, leftHash }: { db: Db; config: Config; matrix: MatrixAdmin; log: (e: unknown) => void; leftHash?: (email: string) => string },
+  { db, config, matrix, log, leftHash, told }: {
+    db: Db; config: Config; matrix: MatrixAdmin; log: (e: unknown) => void; leftHash?: (email: string) => string;
+    /** Another account got a report because of this ban. */
+    told?: () => void;
+  },
   id: string,
   banned: boolean,
 ): Promise<string | null> {
@@ -684,18 +692,32 @@ export async function changeBan(
   if (rows.length === 0) return "That account no longer exists.";
   if (banned) {
     await db.query("DELETE FROM push_devices WHERE user_id = $1", [id]);
+    const cards = `SELECT left_card FROM (
+         SELECT left_card FROM reports WHERE reported = $1 OR left_hash = $2 UNION ALL SELECT left_card FROM left_blocks WHERE given_to = $1 OR left_hash = $2
+         UNION ALL SELECT left_card FROM left_people WHERE back_as = $1 OR left_hash = $2
+       ) c WHERE left_card IS NOT NULL`;
+    const known = [id, rows[0].email && leftHash ? leftHash(rows[0].email) : null];
     // Back under their old address while another account had their ID card, and that one is gone now:
     // the card goes with the ban, or it could be checked again on a new account.
     await db.query(
       `UPDATE users SET card_hash = known.left_card FROM (
-         SELECT left_card FROM (
-           SELECT left_card FROM reports WHERE reported = $1 UNION ALL SELECT left_card FROM left_blocks WHERE given_to = $1
-           UNION ALL SELECT left_card FROM left_people WHERE back_as = $1 UNION ALL SELECT left_card FROM left_blocks WHERE left_hash = $2
-         ) c WHERE left_card IS NOT NULL AND NOT EXISTS (SELECT 1 FROM users h WHERE h.card_hash = c.left_card) LIMIT 1
+         ${cards} AND NOT EXISTS (SELECT 1 FROM users h WHERE h.card_hash = c.left_card) LIMIT 1
        ) known WHERE id = $1 AND card_hash IS NULL`,
-      [id, rows[0].email && leftHash ? leftHash(rows[0].email) : null],
+      known,
       // Taken by another account at this very moment: then that one has it. Not logged: the error has the hash.
     ).catch((e: { code?: string }) => { if (e.code !== "23505") throw e; });
+    // Or that one is still there. It isn't banned along, but a moderator hears of it. The report goes with the card
+    // when that account is deleted and the card turns up on a new one.
+    const others = await db.query(
+      `INSERT INTO reports (reported, reason, details, from_id_check)
+       SELECT h.id, 'other', 'This account has the ID card of an account that was banned, so it''s most likely the same person: /admin/users/' || $1::uuid || '. This account is still open: ban it if that ban should count here too.', true
+       FROM users h WHERE h.card_hash IN (${cards}) AND NOT h.banned AND h.id <> $1
+         AND NOT EXISTS (SELECT 1 FROM reports r WHERE r.reported = h.id AND r.from_id_check AND r.reason = 'other' AND r.status = 'open')
+       RETURNING 1`,
+      known,
+      // The ban and the lock below matter more.
+    ).catch((e: unknown) => { log(e); return []; });
+    if (others.length > 0) told?.();
   }
   try {
     // Locking stops a banned person chatting in rooms they're already in.

@@ -375,7 +375,11 @@ describe("the badge", () => {
     expect(await db.query("SELECT user_id, session_id, url, result FROM id_checks")).toEqual([{ user_id: null, session_id: `s-${company.started[0]}`, url: null, result: "dropped" }]);
     await sweep();
     expect(company.forgotten).toEqual(company.started);
-    expect(await db.query("SELECT session_id FROM id_checks")).toEqual([{ session_id: null }]);
+    // Once more when it has run out, and then its number goes too.
+    await db.query("UPDATE id_checks SET expires_at = now(), delete_at = now()");
+    await sweep();
+    expect(company.forgotten).toHaveLength(2);
+    expect(await db.query("SELECT session_id, delete_at FROM id_checks")).toEqual([{ session_id: null, delete_at: null }]);
   });
 
   it("stops at the month's limit", async () => {
@@ -466,6 +470,24 @@ describe("the badge", () => {
       await sweep();
       expect(company.forgotten).toEqual(company.started);
       expect(await unused()).toEqual([false]);
+    });
+
+    it("counts when the page was used after the first deletion", async () => {
+      const [p, q] = [await person("male"), await person("male")];
+      for (const x of [p, q]) {
+        await start(x);
+        says({ state: "open", unused: true });
+        expect((await call("DELETE", "/v1/me", x.token)).status).toBe(200);
+      }
+      await sweep();
+      expect(await unused()).toEqual([true, true]);
+      // The first went on, the second is gone at the company.
+      company.seen.set(company.started[0]!, { state: "over", unused: false });
+      company.seen.set(company.started[1]!, { state: "over" });
+      await db.query("UPDATE id_checks SET expires_at = now(), delete_at = now()");
+      await sweep();
+      expect(await unused()).toEqual([false, true]);
+      expect(company.forgotten).toHaveLength(4);
     });
 
     it("counts when the company doesn't say", async () => {
@@ -743,6 +765,15 @@ describe("the badge", () => {
       expect(await changeBan({ db, config, matrix, log: () => {} }, two.id, true)).toBeNull();
       expect(await db.query("SELECT card_hash FROM users WHERE id = $1", [two.id])).toEqual([{ card_hash: null }]);
       expect(await state(side)).toEqual({ state: "checked" });
+      // A moderator hears of that one, once, and again when the card is on yet another account.
+      const about = async () => (await db.query<{ reported: string; status: string }>("SELECT reported, status FROM reports WHERE from_id_check AND details LIKE $1", [`%/admin/users/${two.id}.%`]));
+      expect(await about()).toEqual([{ reported: side.id, status: "open" }]);
+      expect(await changeBan({ db, config, matrix, log: () => {} }, two.id, true)).toBeNull();
+      expect(await about()).toHaveLength(1);
+      expect(await db.query("SELECT banned FROM users WHERE id = $1", [side.id])).toEqual([{ banned: false }]);
+      await leave(side);
+      const three = await checked(await person("male"), "F8");
+      await vi.waitFor(async () => expect(await about()).toEqual([{ reported: three.id, status: "open" }]));
     });
 
     it("opens a report again that was closed with a ban, once the card turns up elsewhere", async () => {
