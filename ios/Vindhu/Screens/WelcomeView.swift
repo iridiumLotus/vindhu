@@ -8,7 +8,7 @@ struct WelcomeView: View {
     var body: some View {
         ScrollingPage {
             Spacer(minLength: 24)
-            // The app icon's half heart with blossoms (template image, so it follows the text colour).
+            // The app icon's flower of five hearts (template image, so it follows the text colour).
             Image("Logo")
                 .renderingMode(.template)
                 .resizable()

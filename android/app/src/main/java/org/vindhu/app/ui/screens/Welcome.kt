@@ -51,7 +51,7 @@ fun WelcomeScreen(onPhone: () -> Unit) {
     val uri = LocalUriHandler.current
     ScrollingPage {
         Spacer(Modifier.weight(1f))
-        // The app icon's half heart with blossoms, in the accent.
+        // The app icon's flower of five hearts, in the accent.
         Image(
             painterResource(R.drawable.logo_glyph),
             contentDescription = null,

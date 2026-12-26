@@ -2,6 +2,12 @@ import SwiftUI
 
 struct RootView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var isLoading: Bool {
+        if case .loading = model.state { return true }
+        return false
+    }
 
     var body: some View {
         @Bindable var model = model
@@ -9,11 +15,7 @@ struct RootView: View {
             AppBackground()
             switch model.state {
             case .loading:
-                // The launch screen's circle (LaunchCircle) continues here: the icon assembles itself and beats.
-                AnimatedLogo()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .ignoresSafeArea()
-                    .transition(.opacity.combined(with: .scale(scale: 1.12)))
+                EmptyView()
             case .cantConnect(let message):
                 // Signed in but offline: never the welcome screen, so nobody signs up twice by mistake.
                 ErrorRetryView(message: message, onRetry: { model.retry() })
@@ -26,6 +28,20 @@ struct RootView: View {
             case .ready(let me):
                 MainTabs(me: me)
             }
+            // The launch screen's circle (LaunchCircle) continues here: the flower opens and beats. It fades out
+            // over the next screen; only this layer is animated, so that screen is there at once.
+            ZStack {
+                if isLoading {
+                    AnimatedLogo()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .ignoresSafeArea()
+                        .transition(.asymmetric(
+                            insertion: .identity,
+                            removal: reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 1.12))))
+                }
+            }
+            .animation(.easeOut(duration: 0.3), value: isLoading)
+            .allowsHitTesting(false)
         }
         .tint(Palette.tint)
         .alert("Vindhu", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) {

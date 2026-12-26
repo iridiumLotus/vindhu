@@ -164,8 +164,8 @@ fun VindhuRoot(vm: AppViewModel) {
                 }
             }
 
-            // While the app starts (checking the saved session, maybe over a slow connection): the icon
-            // assembles itself and then beats. Android 12+ shows its empty circle as the launch splash first.
+            // While the app starts (checking the saved session, maybe over a slow connection): the flower
+            // opens and then beats. Android 12+ shows its empty circle as the launch splash first.
             AnimatedVisibility(
                 visible = vm.state == AppState.Loading,
                 enter = EnterTransition.None,
