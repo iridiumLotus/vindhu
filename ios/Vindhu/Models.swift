@@ -436,3 +436,9 @@ let interestOptions: [(String, String)] = [
 ]
 
 func interestLabel(_ key: String) -> String? { interestOptions.first { $0.0 == key }?.1 }
+
+extension String {
+    /// The first `count` characters as the server counts them, not as they look: thousands of accents on
+    /// one letter look like one character, and would all get through `prefix`.
+    func start(_ count: Int) -> String { String(unicodeScalars.prefix(count)) }
+}

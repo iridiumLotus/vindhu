@@ -954,6 +954,7 @@ export async function buildApp(deps: AppDeps) {
              INSERT INTO users (email, email_key, card_hash)
              SELECT $1, $2, max(left_card) FROM (
                SELECT left_card FROM left_blocks WHERE left_hash = $3 UNION ALL SELECT left_card FROM reports WHERE left_hash = $3
+               UNION ALL SELECT left_card FROM left_people WHERE left_hash = $3 AND left_at > now() - make_interval(days => $4)
              ) AS known WHERE NOT EXISTS (SELECT 1 FROM users h WHERE h.card_hash = known.left_card)
              ON CONFLICT (email) DO UPDATE SET email = EXCLUDED.email RETURNING id, banned
            ), back AS (
@@ -1216,7 +1217,7 @@ export async function buildApp(deps: AppDeps) {
          SELECT blocker, $2, $4, listed, created_at FROM blocks WHERE blocked = $1 AND $2::text IS NOT NULL
          ON CONFLICT DO NOTHING
        ), reported AS (
-         UPDATE reports SET left_hash = $2, left_card = $4 WHERE reported = $1
+         UPDATE reports SET left_hash = $2, left_card = COALESCE($4, left_card) WHERE reported = $1
        ), met AS (
          INSERT INTO left_people (left_id, user_id, left_hash, left_card, matched, declined, hidden_at)
          SELECT $1, m.other, $2, $4, bool_or(m.matched), bool_or(m.declined), max(m.hidden_at) FROM (
@@ -1710,11 +1711,12 @@ export async function buildApp(deps: AppDeps) {
   /**
    * People who deleted their account and had the same ID card checked again, with another address:
    * the blocks and reports they left behind count again. They may have met since, so that ends too.
+   * A report can be waiting for the card while it's about the account that has the old address.
    */
   async function meetAgain() {
     await db.query(
       `UPDATE reports r SET reported = u.id, left_hash = NULL, left_card = NULL, returned_at = now()
-       FROM users u WHERE r.reported IS NULL AND r.left_card = u.card_hash`,
+       FROM users u WHERE r.reported IS DISTINCT FROM u.id AND r.left_card = u.card_hash`,
     );
     const back = await db.query<{ blocker: string; blocked: string; card: string }>(
       "SELECT l.blocker, u.id AS blocked, l.left_card AS card FROM left_blocks l JOIN users u ON u.card_hash = l.left_card WHERE l.given_to IS DISTINCT FROM u.id",
@@ -1740,10 +1742,11 @@ export async function buildApp(deps: AppDeps) {
     }
   }
 
-  /** Someone `uid` had something to do with, who has deleted that account: what's kept of it, and the account they have now, if any. */
+  /** Someone `uid` had something to do with, who has deleted that account: what's kept of it, and the accounts they
+   *  have now, if any: the one with the same address, and the one with the same ID card. It can be one account, or two. */
   async function whoLeft(uid: string, target: string) {
-    const [left] = await db.query<{ left_hash: string; left_card: string | null; matched: boolean; now_as: string | null }>(
-      `SELECT l.left_hash, l.left_card, l.matched, COALESCE(b.id, c.id) AS now_as
+    const [left] = await db.query<{ left_hash: string; left_card: string | null; matched: boolean; by_address: string | null; by_card: string | null }>(
+      `SELECT l.left_hash, l.left_card, l.matched, b.id AS by_address, c.id AS by_card
        FROM left_people l LEFT JOIN users b ON b.id = l.back_as LEFT JOIN users c ON c.card_hash = l.left_card
        WHERE l.left_id = $2 AND l.user_id = $1 AND l.left_at > now() - make_interval(days => $3)`,
       [uid, target, LEFT_DAYS],
@@ -1776,15 +1779,18 @@ export async function buildApp(deps: AppDeps) {
     });
     // The blocked person must not be able to keep messaging from the old chat (or any other room).
     await endSharedRooms(req.uid, target, ended[0]?.room_id ?? null);
-    // They deleted their account just before: the block is kept for when they come back, or meets them if they already have.
+    // They deleted their account just before: the block meets them if they're back, and is kept for
+    // when they come back in the way they haven't yet (the same address, or the same ID card).
     const left = await whoLeft(req.uid, target);
-    if (left && !left.now_as) {
+    if (left && (!left.by_address || (left.left_card && !left.by_card))) {
       await db.query(
-        "INSERT INTO left_blocks (blocker, left_hash, left_card, listed, created_at) VALUES ($1, $2, $3, false, now()) ON CONFLICT DO NOTHING",
-        [req.uid, left.left_hash, left.left_card],
+        `INSERT INTO left_blocks (blocker, left_hash, left_card, listed, created_at, given_to)
+         VALUES ($1, $2, $3, false, now(), (SELECT id FROM users WHERE id = $4)) ON CONFLICT DO NOTHING`,
+        [req.uid, left.left_hash, left.left_card, left.by_card ?? left.by_address],
       );
-    } else if (left?.now_as && left.now_as !== req.uid) {
-      const now = left.now_as;
+    }
+    for (const now of new Set([left?.by_address, left?.by_card])) {
+      if (!now || now === req.uid) continue;
       const again = await pairTurn(req.uid, now, async () => {
         await db.query("INSERT INTO blocks (blocker, blocked, listed) SELECT $1, id, false FROM users WHERE id = $2 ON CONFLICT DO NOTHING", [req.uid, now]);
         return part(req.uid, now);
@@ -1844,11 +1850,11 @@ export async function buildApp(deps: AppDeps) {
     if (r.userId === req.uid) return reply.code(400).send({ error: "self" });
     if (!(await myProfile(req.uid))) return reply.code(409).send({ error: "profile_required" });
     // The account may have been deleted since the reporter saw it: then it's about the one they have
-    // now, or kept for when they come back. The answer is the same in any case, so reports can't be
+    // now (of two, the one with their ID card), or kept for when they come back. The answer is the same in any case, so reports can't be
     // used to tell which accounts exist.
     const left = (await db.query("SELECT 1 FROM users WHERE id = $1", [r.userId])).length === 0 ? await whoLeft(req.uid, r.userId) : null;
     if (left === undefined) return { reported: true };
-    const about = left ? left.now_as : r.userId;
+    const about = left ? left.by_card ?? left.by_address : r.userId;
     // The store review account's reports about anyone but our test accounts go nowhere.
     if (about === req.uid || !(await reviewerMayReach(req.uid, about ?? r.userId))) return { reported: true };
     // Chat messages can only be real if the two were matched, or had been until a few days ago: the
@@ -1866,7 +1872,7 @@ export async function buildApp(deps: AppDeps) {
     await db.query(
       `INSERT INTO reports (reporter, reported, reason, details, evidence, matched, left_hash, left_card, returned_at)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CASE WHEN $9 THEN now() END)`,
-      [req.uid, about, r.reason, r.details, evidence, matched, about ? null : left?.left_hash ?? null, about ? null : left?.left_card ?? null, left !== null && about !== null],
+      [req.uid, about, r.reason, r.details, evidence, matched, about ? null : left?.left_hash ?? null, left?.by_card ? null : left?.left_card ?? null, left !== null && about !== null],
     );
     // In the background: waiting for the email would make reports about real accounts slower
     // than the instant answer for deleted ones, and a slow mail server would hold the request.

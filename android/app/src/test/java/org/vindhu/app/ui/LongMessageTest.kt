@@ -19,5 +19,6 @@ class LongMessageTest {
         assertEquals("a".repeat(799) + "…", ("a".repeat(799) + "\uD83D\uDE00").start())
         assertEquals("…", "\n".repeat(60_000).start())
         assertEquals((1..15).joinToString("\n") + "…", (1..500).joinToString("\n").start())
+        for (line in listOf("\r", "\r\n", "\u2028")) assertEquals((1..15).joinToString(line) + "…", (1..500).joinToString(line).start())
     }
 }

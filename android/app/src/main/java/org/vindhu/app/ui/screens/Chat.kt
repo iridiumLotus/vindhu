@@ -728,7 +728,11 @@ private fun IdentityChangedBanner(name: String, onTrust: () -> Unit) {
 internal fun String.start(): String? {
     var end = minOf(length, LONG_MESSAGE)
     var lines = 0
-    for (i in 0 until end) if (this[i] == '\n' && ++lines == LONG_MESSAGE_LINES) { end = i; break }
+    for (i in 0 until end) {
+        // Everything that can start a new line on screen. "\r\n" is one.
+        if (this[i] !in "\n\r\u000B\u000C\u0085\u2028\u2029" || (this[i] == '\n' && i > 0 && this[i - 1] == '\r')) continue
+        if (++lines == LONG_MESSAGE_LINES) { end = i; break }
+    }
     if (end == length) return null
     if (this[end - 1].isHighSurrogate()) end--
     return substring(0, end).trimEnd() + "…"

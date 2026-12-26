@@ -536,6 +536,64 @@ describe("the badge", () => {
     expect(await db.query("SELECT reported FROM reports")).toEqual([{ reported: other.id }]);
   });
 
+  describe("deleting the account before being reported or blocked", () => {
+    const met = async (n: string) => {
+      const her = await person("female");
+      const old = await checked(await person("male"), n);
+      await call("POST", `/v1/interests/${her.id}`, old.token);
+      await leave(old);
+      const act = async () => {
+        await call("POST", "/v1/reports", her.token, { userId: old.id, reason: "scam" });
+        await call("POST", `/v1/blocks/${old.id}`, her.token);
+      };
+      const reported = async () => (await db.query<{ reported: string | null }>("SELECT reported FROM reports WHERE reporter = $1", [her.id])).map((r) => r.reported);
+      return { her, old, act, reported };
+    };
+
+    it("doesn't lose the card by signing up again with the old address first", async () => {
+      const { her, old, act, reported } = await met("F1");
+      const two = await back(old);
+      await act();
+      expect(await reported()).toEqual([two.id]);
+      await leave(two);
+      const three = await checked(await person("male"), "F1");
+      expect(await blockedBy(her)).toEqual([three.id]);
+      expect(await reported()).toEqual([three.id]);
+    });
+
+    it("doesn't hide the account with the card behind the one with the address", async () => {
+      const { her, old, act, reported } = await met("F2");
+      const other = await checked(await person("male"), "F2");
+      const two = await back(old);
+      await act();
+      expect((await blockedBy(her)).sort()).toEqual([other.id, two.id].sort());
+      expect(await reported()).toEqual([other.id]);
+    });
+
+    it("doesn't let the old address in when the card came back first", async () => {
+      const { her, old, act } = await met("F3");
+      const other = await checked(await person("male"), "F3");
+      await act();
+      expect(await blockedBy(her)).toEqual([other.id]);
+      const two = await back(old);
+      expect((await blockedBy(her)).sort()).toEqual([other.id, two.id].sort());
+    });
+
+    it("doesn't lose the card when the account that had it is gone too", async () => {
+      const { her, old, act, reported } = await met("F4");
+      const other = await checked(await person("male"), "F4");
+      const two = await back(old);
+      await leave(other);
+      await act();
+      expect(await reported()).toEqual([two.id]);
+      const three = await checked(await person("male"), "F4");
+      expect((await blockedBy(her)).sort()).toEqual([two.id, three.id].sort());
+      expect(await reported()).toEqual([three.id]);
+      await sweep();
+      expect(await reported()).toEqual([three.id]);
+    });
+  });
+
   it("doesn't tell a wrong guess that the card has an account", async () => {
     await checked(await person("female"), "E1");
     const p = await person("female");

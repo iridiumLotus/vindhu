@@ -385,6 +385,32 @@ describe("moderating reports", () => {
     expect((await find("findme@example.com", {})).statusCode).toBe(401);
   });
 
+  it("lists only the start of a report's messages, and shows all of them on its own page", async () => {
+    const [a, b] = [await person("Lista", "female"), await person("Listb", "male")];
+    await match(a, b);
+    const evidence = Array.from({ length: 50 }, (_, i) => ({ sender: "them", body: `no${i}.${'"'.repeat(3900)}end${i}.`, timestamp: i }));
+    for (let i = 0; i < 10; i++) {
+      expect((await app.inject({ method: "POST", url: "/v1/reports", headers: { authorization: `Bearer ${a.token}` }, payload: { userId: b.id, reason: "scam", evidence } })).statusCode).toBe(200);
+    }
+    const cookie = await signIn();
+    for (const url of ["/admin", `/admin/users/${b.id}`]) {
+      const { body } = await inject("GET", url, { cookie });
+      expect(body).toContain("no4.");
+      expect(body).not.toContain("no5.");
+      expect(body).not.toContain("end0.");
+      expect(body.length).toBeLessThan(400_000);
+    }
+    const [{ id }] = await db.query<{ id: string }>("SELECT id FROM reports WHERE reported = $1 LIMIT 1", [b.id]);
+    expect((await inject("GET", "/admin", { cookie })).body).toContain(`/admin/reports/${id}">Show everything (50 messages)`);
+    const whole = await inject("GET", `/admin/reports/${id}`, { cookie });
+    expect(whole.body).toContain("end0.");
+    expect(whole.body).toContain("end49.");
+    expect((await inject("GET", `/admin/reports/${b.id}`, { cookie })).statusCode).toBe(404);
+    expect((await inject("GET", "/admin/reports/x", { cookie })).statusCode).toBe(404);
+    expect((await inject("GET", `/admin/reports/${id}`, {})).body).not.toContain("end0.");
+    await db.query("DELETE FROM reports WHERE reported = $1", [b.id]);
+  });
+
   it("shows the messages of a report sent just after the other person ended the match", async () => {
     const a = await person("Endeda", "female");
     const b = await person("Endedb", "male");
@@ -441,7 +467,7 @@ describe("moderating reports", () => {
     await db.query("INSERT INTO reports (reporter, reported, reason, details) VALUES ($1, $2, 'underage', 'please look at this')", [quiet.id, b.id]);
     const list = await inject("GET", "/admin", { cookie: await signIn() });
     expect(list.body).toContain("please look at this");
-    expect(list.body).toMatch(/Open reports <span class="muted">\(200 of \d+\)/);
+    expect(list.body).toMatch(/Open reports <span class="muted">\(50 of \d+\)/);
     // Nor when that account is deleted afterwards.
     await db.query("DELETE FROM users WHERE id = $1", [flood.id]);
     expect((await inject("GET", "/admin", { cookie: await signIn() })).body).toContain("please look at this");

@@ -73,10 +73,10 @@ final class RemoteRepository: VindhuRepository {
     func report(_ userId: String, reason: ReportReason, details: String, evidence: [ChatMessage]) async throws {
         let ev = evidence.map {
             // The server keeps the first 4,000 characters of a message.
-            APIClient.Evidence(sender: $0.isOwn ? "me" : "them", body: String($0.body.prefix(4000)),
+            APIClient.Evidence(sender: $0.isOwn ? "me" : "them", body: $0.body.start(4000),
                                timestamp: Int64($0.timestamp.timeIntervalSince1970 * 1000), edited: $0.edited ? true : nil)
         }
-        try await api.report(userId, reason: reason, details: String(details.prefix(2000)), evidence: ev.isEmpty ? nil : ev)
+        try await api.report(userId, reason: reason, details: details.start(2000), evidence: ev.isEmpty ? nil : ev)
     }
     func deleteAccount() async throws { try await api.deleteAccount() }
 }

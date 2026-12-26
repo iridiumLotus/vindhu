@@ -450,7 +450,11 @@ export function registerAdmin(
     return `<a href="/admin/users/${esc(id)}">${esc(name ?? "(no profile)")}</a> <span class="muted small">${esc(email ?? "")}</span>${extra}`;
   }
 
-  function evidenceHtml(r: ReportRow): string {
+  // The lists only show the start of a report's messages: hundreds of reports full of long ones would
+  // make a page no browser can open. The report's own page has all of it.
+  const LISTED = 50, LISTED_MESSAGES = 5, LISTED_LETTERS = 500;
+
+  function evidenceHtml(r: ReportRow, whole: boolean): string {
     const list = typeof r.evidence === "string" ? (JSON.parse(r.evidence) as ReportRow["evidence"]) : r.evidence;
     if (!Array.isArray(list) || list.length === 0) return "";
     const label = (mxid: string) => {
@@ -462,14 +466,17 @@ export function registerAdmin(
       if (uid && uid === r.reported) return "Reported";
       return mxid;
     };
+    const shown = whole ? list.length : LISTED_MESSAGES;
+    const cut = list.length > shown || (!whole && list.some((m) => m.body.length > LISTED_LETTERS));
     const items = [...list]
       .sort((a, b) => a.timestamp - b.timestamp)
-      .map((m) => `<p class="msg"><b>${esc(label(m.sender))}</b> <span class="muted small">${esc(when(new Date(m.timestamp)))}${m.edited ? " · changed after it was sent" : ""}</span><br>${esc(m.body)}</p>`)
+      .slice(0, shown)
+      .map((m) => `<p class="msg"><b>${esc(label(m.sender))}</b> <span class="muted small">${esc(when(new Date(m.timestamp)))}${m.edited ? " · changed after it was sent" : ""}</span><br>${esc(whole || m.body.length <= LISTED_LETTERS ? m.body : `${m.body.slice(0, LISTED_LETTERS)}…`)}</p>`)
       .join("");
-    return `<div class="evidence"><p class="small muted" style="margin:0 0 4px">Messages the reporter attached (decrypted on their phone). Unverified: the server can't read chats, so the reporter's app could have changed these.</p>${items}</div>`;
+    return `<div class="evidence"><p class="small muted" style="margin:0 0 4px">Messages the reporter attached (decrypted on their phone). Unverified: the server can't read chats, so the reporter's app could have changed these.</p>${items}${cut ? `<p class="small"><a href="/admin/reports/${esc(r.id)}">Show everything (${list.length === 1 ? "1 message" : `${list.length} messages`})</a></p>` : ""}</div>`;
   }
 
-  function reportCard(r: ReportRow, withActions: boolean): string {
+  function reportCard(r: ReportRow, withActions: boolean, whole = false): string {
     const banned = r.reported_banned ? ` <span class="tag bad">banned</span>` : "";
     const count = r.reports_against > 1 ? ` <span class="tag bad">reported by ${r.reports_against} people</span>` : "";
     const gone = r.reported && r.returned_at
@@ -494,7 +501,7 @@ ${r.reported && !r.reported_banned ? `<form method="post" action="/admin/users/$
 <p style="margin:10px 0 0">Reported: ${person(r.reported, r.reported_name, r.reported_email, banned + count)}${gone}</p>
 <p style="margin:2px 0 0" class="small">By: ${r.from_id_check ? "the ID check" : person(r.reporter, r.reporter_name, r.reporter_email)}${r.matched === false ? ` <span class="muted">(they weren't matched when this was sent)</span>` : ""}</p>
 ${r.details ? `<p class="details">${esc(r.details)}</p>` : ""}
-${evidenceHtml(r)}${closed}${actions}
+${evidenceHtml(r, whole)}${closed}${actions}
 </article>`;
   }
 
@@ -504,14 +511,14 @@ ${evidenceHtml(r)}${closed}${actions}
       const closed = (req.query as { status?: string }).status === "closed";
       const rows = await db.query<ReportRow>(
         closed
-          ? `${REPORT_SELECT} WHERE r.status <> 'open' ORDER BY r.created_at DESC LIMIT 200`
+          ? `${REPORT_SELECT} WHERE r.status <> 'open' ORDER BY r.created_at DESC LIMIT ${LISTED}`
           : // Everyone's first open report, oldest first, then everyone's second, and so on: one person
             // sending hundreds can't push the others off the page. Reports from deleted accounts take
             // turns as if they were one person's. The ID check's own come first: nobody can write those.
             `${REPORT_SELECT}
              JOIN (SELECT id, row_number() OVER (PARTITION BY reporter, from_id_check ORDER BY created_at, id) AS turn
                    FROM reports WHERE status = 'open') q ON q.id = r.id
-             ORDER BY r.from_id_check DESC, q.turn, r.created_at LIMIT 200`,
+             ORDER BY r.from_id_check DESC, q.turn, r.created_at LIMIT ${LISTED}`,
       );
       const [{ total }] = await db.query<{ total: number }>(
         `SELECT count(*)::int AS total FROM reports WHERE status ${closed ? "<>" : "="} 'open'`,
@@ -522,6 +529,16 @@ ${evidenceHtml(r)}${closed}${actions}
           ? `<p class="card muted">${closed ? "Nothing closed yet." : "No open reports. All clear."}</p>`
           : rows.map((r) => reportCard(r, !closed)).join("\n");
       return send(reply, 200, adminPage(title, `<h1>${title} <span class="muted">(${total > rows.length ? `${rows.length} of ${total}` : total})</span></h1>${closed ? "" : search()}${body}`, who));
+    }),
+  );
+
+  app.get(
+    "/admin/reports/:id",
+    guarded(async (req, reply, who) => {
+      const { success, data: id } = z.string().uuid().safeParse((req.params as { id: string }).id);
+      const [r] = success ? await db.query<ReportRow>(`${REPORT_SELECT} WHERE r.id = $1`, [id]) : [];
+      if (!r) return send(reply, 404, adminPage("Not found", "<h1>Report not found</h1>", who));
+      return send(reply, 200, adminPage("Report", `<h1>Report</h1>${reportCard(r, true, true)}`, who));
     }),
   );
 
@@ -602,7 +619,7 @@ ${evidenceHtml(r)}${closed}${actions}
       [id],
     );
     if (!u) return send(reply, 404, adminPage("Not found", `<h1>Account not found</h1><p>It may have been deleted.</p>`, who));
-    const against = await db.query<ReportRow>(`${REPORT_SELECT} WHERE r.reported = $1 ORDER BY r.created_at DESC LIMIT 100`, [id]);
+    const against = await db.query<ReportRow>(`${REPORT_SELECT} WHERE r.reported = $1 ORDER BY r.created_at DESC LIMIT ${LISTED}`, [id]);
     const field = (k: string, v: unknown) => (v === null || v === undefined || v === "" ? "" : `<dt>${k}</dt><dd>${esc(String(v))}</dd>`);
     // Ban again: if locking the chat account failed, this tries it again (a ban is safe to repeat).
     const action = u.banned

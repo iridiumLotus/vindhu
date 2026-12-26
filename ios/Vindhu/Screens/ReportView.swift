@@ -117,7 +117,7 @@ private struct ReportSheet: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text((m.isOwn ? "You" : profile.displayName) + (m.edited ? " · Edited" : "")).font(.caption).foregroundStyle(Palette.muted)
                     // A photo itself is never shared with us, only the fact that one was sent.
-                    Text(m.photo != nil ? "📷 Photo" : String(m.body.prefix(300))).font(.subheadline).lineLimit(3)
+                    Text(m.photo != nil ? "📷 Photo" : m.body.start(300)).font(.subheadline).lineLimit(3)
                 }
                 Spacer(minLength: 0)
             }

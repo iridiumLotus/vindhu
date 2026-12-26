@@ -763,14 +763,15 @@ private struct Unsendable: ViewModifier {
 private extension String {
     /// The start of a message that's too long to show at once; nil for one that isn't.
     var messageStart: String? {
-        // Counted in bytes, which is instant, and stops early whatever comes after.
-        guard utf8.count > 800 || utf8.lazy.filter({ $0 == 10 }).prefix(15).count == 15 else { return nil }
-        var end = unicodeScalars.startIndex, count = 0, lines = 0
+        var end = unicodeScalars.startIndex, count = 0, lines = 0, afterReturn = false
         while end != unicodeScalars.endIndex, count < 800 {
-            if unicodeScalars[end] == "\n" {
+            let c = unicodeScalars[end]
+            // Everything that starts a new line on screen. "\r\n" is one.
+            if CharacterSet.newlines.contains(c), !(c == "\n" && afterReturn) {
                 lines += 1
                 if lines == 15 { break }
             }
+            afterReturn = c == "\r"
             count += 1
             end = unicodeScalars.index(after: end)
         }

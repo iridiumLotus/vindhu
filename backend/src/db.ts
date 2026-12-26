@@ -297,7 +297,8 @@ ALTER TABLE profiles DROP CONSTRAINT IF EXISTS profiles_checked_only_check;
 ALTER TABLE profiles ADD CONSTRAINT profiles_checked_only_check CHECK (NOT checked_only OR id_checked_at IS NOT NULL);
 
 -- Someone who had a card checked is also recognised by it when they come back with another address.
--- The card's hash is only kept along with a block or a report that is.
+-- The card's hash is only kept along with a block or a report that is. On a report that has an account
+-- too, it's waiting for the card: only the old address has come back.
 ALTER TABLE left_blocks ADD COLUMN IF NOT EXISTS left_card text;
 ALTER TABLE reports ADD COLUMN IF NOT EXISTS left_card text;
 -- The account that got the block back by its card. The row stays, for when the old address comes back too.
