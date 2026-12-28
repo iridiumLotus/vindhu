@@ -26,6 +26,8 @@ struct ProfileEditView: View {
     @State private var heightSet = false
     @State private var marital = ""
     @State private var lookingFor = "marriage"
+    /// They chose friendship when it still meant the opposite gender: only choosing it again says they want what it is now.
+    @State private var friendshipUnanswered = false
     @State private var nameHidden = false
     @State private var art: Int?
     @State private var artHue: Int?
@@ -74,11 +76,17 @@ struct ProfileEditView: View {
         return offered.contains { $0.0 == lookingFor } ? lookingFor : offered[0].0
     }
 
+    private var lookingForNote: String? {
+        if friendshipUnanswered, lookingForOptions(gender: gender, maritalStatus: marital).count > 1 { return oldFriendshipNote }
+        return friendshipNote(gender: gender, maritalStatus: marital, lookingFor: seeking)
+    }
+
     /// Everything on the form as one text.
     private var answers: String {
         var all: [String] = [name, gender, atoll, island, job, education, marital, seeking, about]
         all.append(birthDate.map(Self.isoDay.string(from:)) ?? "")
         all.append(heightSet ? "\(Int(height))" : "")
+        all.append("\(friendshipUnanswered)")
         all.append("\(nameHidden)")
         all.append(art.map(String.init) ?? "")
         all.append(artHue.map(String.init) ?? "")
@@ -285,8 +293,8 @@ struct ProfileEditView: View {
                 }
                 field("Looking for", Dv.lookingFor) {
                     Choices(options: lookingForOptions(gender: gender, maritalStatus: marital),
-                            selection: Binding(get: { seeking }, set: { lookingFor = $0 }))
-                    if let note = friendshipNote(gender: gender, maritalStatus: marital, lookingFor: seeking) {
+                            selection: Binding(get: { seeking }, set: { lookingFor = $0; friendshipUnanswered = false }))
+                    if let note = lookingForNote {
                         Text(note).font(.caption2).foregroundStyle(Palette.muted)
                     }
                 }
@@ -394,6 +402,7 @@ struct ProfileEditView: View {
         heightSet = p.heightCm != nil
         marital = p.maritalStatus
         lookingFor = p.lookingFor
+        friendshipUnanswered = p.lookingFor == "friendship" && p.friends == false
         nameHidden = p.nameHidden
         art = p.art
         artHue = p.artHue
@@ -413,7 +422,8 @@ struct ProfileEditView: View {
                                  atoll: atoll, island: island.trimmed, job: job.trimmed, education: education.trimmed,
                                  heightCm: heightSet ? Int(height) : nil, maritalStatus: marital, about: about.trimmed,
                                  lookingFor: seeking, nameHidden: nameHidden, art: art, artHue: artHue,
-                                 details: existing == nil ? nil : details, interests: existing == nil ? nil : interests)
+                                 details: existing == nil ? nil : details, interests: existing == nil ? nil : interests,
+                                 friendsOwnGender: !friendshipUnanswered)
         do {
             let saved = try await model.repository.saveProfile(input)
             if let onSaved {

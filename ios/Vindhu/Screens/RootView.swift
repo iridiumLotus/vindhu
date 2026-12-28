@@ -66,18 +66,26 @@ struct RootView: View {
 private struct FriendshipNotice: ViewModifier {
     @Environment(AppModel.self) private var model
     @Binding var me: Profile
+    @State private var asked = false
     @State private var asking = false
     @State private var editing = false
 
     func body(content: Content) -> some View {
         content
-            .onAppear { if me.lookingFor == "friendship", me.friends == false { asking = true } }
+            // After the question about notifications: iOS can lose one of two that open together.
+            .task(id: model.notifications.asking) {
+                guard !asked, !model.notifications.asking, me.lookingFor == "friendship", me.friends == false else { return }
+                try? await Task.sleep(for: .milliseconds(600))
+                guard !Task.isCancelled else { return }
+                asked = true
+                asking = true
+            }
             .alert("Friendship has changed", isPresented: $asking) {
                 Button("Keep Friendship") { Task { await keep() } }
                 Button("Change it") { editing = true }
             } message: {
                 Text("You chose Friendship. It's now with your own gender: you'll see other \(me.gender == "female" ? "women" : "men") looking for friends, "
-                    + "and only they will see you. Your matches and chats stay.\n\nLooking for someone to marry? Change your answer instead.")
+                    + "and only they will see you. Your matches and chats stay. Interests nobody has answered yet are hidden.\n\nLooking for someone to marry? Change your answer instead.")
             }
             .sheet(isPresented: $editing) {
                 NavigationStack { ProfileEditView(existing: me, inSheet: true) { me = $0 } }
@@ -86,10 +94,12 @@ private struct FriendshipNotice: ViewModifier {
 
     private func keep() async {
         do {
+            // As it is on the server now: it may have been edited on another phone.
+            guard let now = try await model.repository.me().profile else { return }
             // Only this: something else may have been changed here since.
-            me.friends = try await model.repository.saveProfile(me.asInput).friends
+            me.friends = try await model.repository.saveProfile(now.asInput).friends
         } catch {
-            model.error = "Couldn't change that. Check your connection and try again."
+            model.error = "Couldn't save that. Vindhu asks again the next time you open it."
         }
     }
 }
@@ -182,7 +192,7 @@ struct MainTabs: View {
         .modifier(FriendshipNotice(me: $me))
         .tint(Palette.tint)
         // Chat gets ready on its own while the app is open, so the other person can write before a chat is opened here.
-        .task(id: "\(scenePhase == .active)-\(matchedNow)") {
+        .task(id: "\(scenePhase == .active)-\(matchedNow)-\(me.friends == true)") {
             while scenePhase == .active, !Task.isCancelled {
                 if let received = try? await model.repository.interests(.received) { waiting = received.count }
                 if let matches = try? await model.repository.matches() { await model.chat.prepare(matches) }

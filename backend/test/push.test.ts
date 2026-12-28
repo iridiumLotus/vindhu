@@ -112,6 +112,20 @@ describe("who gets a notification", () => {
     expect(sent).toEqual([]);
   });
 
+  it("nobody about an interest that's hidden by the time it would be told", async () => {
+    const [a, b, c] = [await person("male"), await person("female"), await person("male")];
+    await on(b.token, "h");
+    await call("POST", `/v1/interests/${b.id}`, a.token);
+    await settled();
+    expect(sent).toHaveLength(1);
+    // The next one waits for the gap, and she looks for friends before that.
+    await call("POST", `/v1/interests/${b.id}`, c.token);
+    await db.query("UPDATE profiles SET looking_for = 'friendship', friends = true WHERE user_id = $1", [b.id]);
+    await wait(GAP + 40);
+    await settled();
+    expect(sent).toHaveLength(1);
+  });
+
   it("a new interest, once, even when it's withdrawn and sent again", async () => {
     const [a, b] = [await person("male"), await person("female")];
     await on(b.token, "a");

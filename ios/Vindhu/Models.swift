@@ -369,6 +369,9 @@ func friendshipNote(gender: String, maritalStatus: String, lookingFor: String) -
         + "You'll see other women looking for friends, and only they will see you."
 }
 
+/// The same for someone who chose it when it still meant the opposite gender, and hasn't said yet what they want now.
+let oldFriendshipNote = "Friendship is now with your own gender. Tap it again to go ahead, or choose something else. Until then, nothing changes for you."
+
 /// What to ask before saving when status and "looking for" don't fit together; nil when they do.
 func statusMismatch(gender: String, maritalStatus: String, lookingFor: String) -> String? {
     guard showMultipleWivesOptions else { return nil }

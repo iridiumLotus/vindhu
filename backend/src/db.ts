@@ -410,6 +410,8 @@ CREATE INDEX IF NOT EXISTS id_checks_inbox ON id_checks (inbox);
 ALTER TABLE profiles ADD COLUMN IF NOT EXISTS friends boolean NOT NULL DEFAULT false;
 UPDATE profiles SET looking_for = 'friendship', friends = true
 WHERE gender = 'female' AND marital_status = 'married' AND NOT (friends AND looking_for = 'friendship');
+-- A server from before this, put back for a while, changes looking_for without knowing about friends.
+UPDATE profiles SET friends = false WHERE friends AND looking_for <> 'friendship';
 
 -- Which HASH_KEY_FILE this database was used with (see hashKey.ts): something made with the key, never the key. One row.
 CREATE TABLE IF NOT EXISTS hash_key_check (

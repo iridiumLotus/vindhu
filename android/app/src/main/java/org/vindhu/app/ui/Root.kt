@@ -278,7 +278,7 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
     // Someone's interest waits for an answer: a dot on the tab.
     var waiting by remember { mutableStateOf(false) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(chat, matchedNow) {
+    LaunchedEffect(chat, matchedNow, me.friends) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
                 try {
@@ -433,7 +433,7 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
             text = {
                 Text(
                     "You chose Friendship. It's now with your own gender: you'll see other $them looking for friends, and only they will see you. " +
-                        "Your matches and chats stay.\n\nLooking for someone to marry? Change your answer instead.",
+                        "Your matches and chats stay. Interests nobody has answered yet are hidden.\n\nLooking for someone to marry? Change your answer instead.",
                 )
             },
             confirmButton = {

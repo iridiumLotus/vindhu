@@ -82,6 +82,9 @@ fun friendshipNote(gender: String, maritalStatus: String, lookingFor: String): S
     else -> "You'll see other women looking for friends, and only they will see you."
 }
 
+/** The same for someone who chose it when it still meant the opposite gender, and hasn't said yet what they want now. */
+const val OLD_FRIENDSHIP_NOTE = "Friendship is now with your own gender. Tap it again to go ahead, or choose something else. Until then, nothing changes for you."
+
 /** What to ask before saving when status and "looking for" don't fit together; null when they do. */
 fun statusMismatch(gender: String, maritalStatus: String, lookingFor: String): String? = when {
     !SHOW_MULTIPLE_WIVES_OPTIONS -> null

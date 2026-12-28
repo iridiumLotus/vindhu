@@ -1568,7 +1568,8 @@ export async function buildApp(deps: AppDeps) {
 
   app.post("/v1/interests/:id/decline", { preHandler: authenticate }, async (req, reply) => {
     const from = uuid.parse((req.params as { id: string }).id);
-    if (await isBanned(from)) return reply.code(404).send({ error: "not_found" });
+    // Nor one that's hidden while they can't meet: it would be gone for good.
+    if ((await isBanned(from)) || !(await mayMeet(req.uid, from))) return reply.code(404).send({ error: "not_found" });
     const rows = await db.query(
       "UPDATE interests SET status = 'declined', declined_at = now() WHERE from_user = $1 AND to_user = $2 AND status = 'pending' RETURNING 1",
       [from, req.uid],

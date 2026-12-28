@@ -186,15 +186,15 @@ class AppViewModel(val container: AppContainer, launchDemo: DemoStart? = null, p
 
     /** Friendship is what they still want, now that it's with their own gender. */
     fun keepFriendship(onChanged: () -> Unit) {
-        val me = (state as? AppState.Ready)?.me ?: return
         viewModelScope.launch {
-            runCatching { container.repository.saveProfile(me.toInput()) }
+            // As it is on the server now: it may have been edited on another phone.
+            runCatching { container.repository.saveProfile(checkNotNull(container.repository.me().profile).toInput()) }
                 .onSuccess { saved ->
                     // Only this: something else may have been changed here since.
                     (state as? AppState.Ready)?.let { state = AppState.Ready(it.me.copy(friends = saved.friends)) }
                     onChanged()
                 }
-                .onFailure { error = it.userMessage("Couldn't change that. Check your connection and try again.") }
+                .onFailure { error = "Couldn't save that. Vindhu asks again the next time you open it." }
         }
     }
 

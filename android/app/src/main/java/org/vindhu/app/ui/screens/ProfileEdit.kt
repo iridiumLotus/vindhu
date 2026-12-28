@@ -77,6 +77,7 @@ import org.vindhu.app.ui.MAX_INTERESTS
 import org.vindhu.app.ui.Dv
 import org.vindhu.app.ui.LocalContainer
 import org.vindhu.app.ui.MaritalOptions
+import org.vindhu.app.ui.OLD_FRIENDSHIP_NOTE
 import org.vindhu.app.ui.friendshipNote
 import org.vindhu.app.ui.lookingForOptions
 import org.vindhu.app.ui.statusMismatch
@@ -141,6 +142,8 @@ fun ProfileEditScreen(
     var heightSet by rememberSaveable { mutableStateOf(existing?.heightCm != null) }
     var marital by rememberSaveable { mutableStateOf(existing?.maritalStatus ?: "") }
     var chosenLookingFor by rememberSaveable { mutableStateOf(existing?.lookingFor ?: "marriage") }
+    // They chose friendship when it still meant the opposite gender: only choosing it again says they want what it is now.
+    var friendshipUnanswered by rememberSaveable { mutableStateOf(existing?.lookingFor == "friendship" && existing.friends == false) }
     var nameHidden by rememberSaveable { mutableStateOf(existing?.nameHidden ?: false) }
     var art by rememberSaveable { mutableStateOf(existing?.art) }
     var artHue by rememberSaveable { mutableStateOf(existing?.artHue) }
@@ -160,7 +163,7 @@ fun ProfileEditScreen(
 
     // Everything on the form, to tell whether leaving would lose something.
     val answers = listOf(
-        name, gender, birthDate, atoll, island, job, education, if (heightSet) height.toInt() else null, marital, lookingFor,
+        name, gender, birthDate, atoll, island, job, education, if (heightSet) height.toInt() else null, marital, lookingFor, friendshipUnanswered,
         nameHidden, art, artHue, about, details.toSortedMap(), interests.sorted(),
     ).toString()
     val loadedAnswers = rememberSaveable { answers }
@@ -186,7 +189,7 @@ fun ProfileEditScreen(
                     ProfileInput(name.trim(), gender, birthDate, atoll, island.trim(), job.trim(), education.trim(),
                         if (heightSet) height.toInt() else null, marital, about.trim(), lookingFor, nameHidden, art, artHue,
                         details = if (existing != null) details else null,
-                        interests = if (existing != null) interests else null),
+                        interests = if (existing != null) interests else null, friendsOwnGender = !friendshipUnanswered),
                 )
             }.onSuccess(onSaved).onFailure {
                 val refused = it as? ApiException
@@ -359,8 +362,9 @@ fun ProfileEditScreen(
                 }
             }
             Field("Looking for", Dv.LOOKING_FOR) {
-                Choices(lookingForChoices, lookingFor) { chosenLookingFor = it }
-                friendshipNote(gender, marital, lookingFor)?.let {
+                Choices(lookingForChoices, lookingFor) { chosenLookingFor = it; friendshipUnanswered = false }
+                val asked = friendshipUnanswered && lookingForChoices.size > 1
+                (if (asked) OLD_FRIENDSHIP_NOTE else friendshipNote(gender, marital, lookingFor))?.let {
                     Text(it, style = MaterialTheme.typography.labelSmall, color = palette.textMuted, modifier = Modifier.padding(start = 6.dp, top = 6.dp))
                 }
             }

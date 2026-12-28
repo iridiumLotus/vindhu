@@ -1164,6 +1164,8 @@ describe("audit fixes", () => {
       const { matchId } = (await call("POST", `/v1/interests/${one.id}/accept`, her.token)).body;
       await call("POST", `/v1/interests/${three.id}/decline`, her.token);
       await save(her, { ...person("Changes", "female"), maritalStatus: "married" });
+      // Declining one from a list still on screen would take it away for good.
+      expect((await call("POST", `/v1/interests/${two.id}/decline`, her.token)).status).toBe(404);
       expect(await box(her, "received")).toEqual([]);
       expect(await box(two, "sent")).toEqual([]);
       expect((await call("POST", `/v1/interests/${two.id}/accept`, her.token)).status).toBe(404);
@@ -1193,6 +1195,21 @@ describe("audit fixes", () => {
       await ownDb.query("UPDATE profiles SET marital_status = 'married', looking_for = 'marriage', friends = false WHERE user_id = $1", [wife.id]);
       await migrate(ownDb);
       expect(await mine(wife)).toMatchObject({ lookingFor: "friendship", friends: true });
+      // An older server, put back for a while, saves a new answer but leaves `friends` as it was.
+      await ownDb.query("UPDATE profiles SET marital_status = 'divorced', looking_for = 'marriage' WHERE user_id = $1", [wife.id]);
+      await migrate(ownDb);
+      expect(await mine(wife)).toMatchObject({ lookingFor: "marriage", friends: false });
+    });
+
+    it("hides an interest between two friends when one of them leaves", async () => {
+      const [a, b] = [await signUp("lv1", { ...person("Leaves A", "female"), ...friends }), await signUp("lv2", { ...person("Leaves B", "female"), ...friends })];
+      await call("POST", `/v1/interests/${b.id}`, a.token);
+      await save(b, person("Leaves B", "female"));
+      expect(await box(b, "received")).toEqual([]);
+      expect(await box(a, "sent")).toEqual([]);
+      expect((await call("POST", `/v1/interests/${a.id}/accept`, b.token)).status).toBe(404);
+      // It can still be taken back.
+      expect((await call("DELETE", `/v1/interests/${b.id}`, a.token)).status).toBe(200);
     });
   });
 
