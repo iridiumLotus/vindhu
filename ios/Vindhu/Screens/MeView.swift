@@ -21,6 +21,25 @@ struct MeView: View {
         ScrollView {
             VStack(spacing: 16) {
                 ProfileCard(profile: asOthersSee).frame(height: 520)
+                // Here rather than on the card, which is what others see.
+                if model.idCheck != nil, me.idChecked != true {
+                    Button { checkingId = true } label: {
+                        HStack(spacing: 16) {
+                            Image(systemName: "checkmark.seal").frame(width: 24).foregroundStyle(Palette.muted)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Not verified yet")
+                                Text("Only you see this. The badge is optional.").font(.caption).foregroundStyle(Palette.muted)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+                        }
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 14)
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .surface(20)
+                }
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Appearance")
                         .font(.subheadline.weight(.medium))
@@ -70,10 +89,6 @@ struct MeView: View {
                     }
                     row("Edit profile", "pencil") { editing = true }
                     Divider().padding(.leading, 56)
-                    if model.idCheck != nil, me.idChecked != true {
-                        row("Get the \"Verified\" badge", "checkmark.seal") { checkingId = true }
-                        Divider().padding(.leading, 56)
-                    }
                     NavigationLink { SecurityView(idChecks: model.idCheck != nil || me.idChecked == true) } label: { rowLabel("Privacy & security", "lock.shield") }
                         .buttonStyle(.plain)
                     Divider().padding(.leading, 56)

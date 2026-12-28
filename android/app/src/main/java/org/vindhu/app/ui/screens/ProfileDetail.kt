@@ -173,6 +173,7 @@ fun ProfileDetail(
         val palette = LocalPalette.current
         var menu by remember { mutableStateOf(false) }
         var confirmBlock by remember { mutableStateOf(false) }
+        var aboutBadge by remember { mutableStateOf(false) }
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 GlassIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", onDismiss)
@@ -212,7 +213,7 @@ fun ProfileDetail(
                                 modifier = Modifier.padding(bottom = 2.dp),
                             )
                         }
-                        FactFlow(profile, wrap = true)
+                        FactFlow(profile, wrap = true, onVerified = { aboutBadge = true })
                         if (profile.about.isNotBlank()) {
                             BioRow(profile.about) {
                                 Text(
@@ -275,6 +276,7 @@ fun ProfileDetail(
             }
         }
         if (notices != null) NoticeHost(notices)
+        if (aboutBadge) AboutBadge(onDismiss = { aboutBadge = false })
         if (confirmBlock && onBlock != null) {
             BlockConfirm(profile.displayName, onConfirm = onBlock, onDismiss = { confirmBlock = false })
         }

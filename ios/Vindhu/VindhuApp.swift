@@ -24,7 +24,7 @@ struct VindhuApp: App {
 /// `xcrun simctl launch booted org.vindhu.app -demo chats -theme dark`
 /// (`-theme dark|light` overrides the Me → Appearance choice.)
 enum DemoStart: String {
-    case discover, detail, interests, chats, chat, photo, verify, me, idcheck, feedback, welcome, terms, profile
+    case discover, detail, interests, chats, chat, photo, verify, me, idcheck, getverified, badge, feedback, welcome, terms, profile
 }
 
 @MainActor
@@ -54,6 +54,9 @@ final class AppModel {
     private(set) var isDemo = false
     /// Nil when the server doesn't offer ID checks.
     private(set) var idCheck: IdCheckOffer?
+    /// Someone just made their profile: the "Verified" badge is offered once, before anything else opens.
+    /// Not kept, so it never comes back.
+    private(set) var offeringIdCheck = false
 
     let api: APIClient
     let notifications: Notifications
@@ -116,6 +119,7 @@ final class AppModel {
     }
 
     private func loadMe() async -> State {
+        offeringIdCheck = false
         do {
             let me = try await repository.me()
             // Chats kept on this phone from a different account must not show up for this one.
@@ -156,7 +160,10 @@ final class AppModel {
             case .welcome: state = .signedOut
             case .terms: state = .needsTerms(nil)
             case .profile: state = .needsProfile
-            default: state = await loadMe()
+            default:
+                let next = await loadMe()
+                offeringIdCheck = start == .getverified
+                state = next
             }
         }
     }
@@ -166,7 +173,17 @@ final class AppModel {
         state = await loadMe()
     }
 
-    func profileSaved(_ p: Profile) { state = .ready(p) }
+    /// A first profile was made.
+    func profileSaved(_ p: Profile) {
+        offeringIdCheck = idCheck.map { $0.left != false } == true && p.idChecked != true
+        state = .ready(p)
+    }
+
+    /// Skipped, or done: on to the app.
+    func idCheckOfferDone(_ me: Profile) {
+        state = .ready(me)
+        offeringIdCheck = false
+    }
 
     /// The API rejected the token (expired or revoked). Only the token is forgotten: chats, their
     /// keys and the recovery key stay, so signing in again restores everything.

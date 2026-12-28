@@ -138,6 +138,16 @@ struct ProfileDetailView: View {
     @Environment(\.colorScheme) private var scheme
     @State private var confirmBlock = false
     @State private var reporting = false
+    @State private var aboutBadge = false
+    @State private var gettingBadge = false
+    @Environment(AppModel.self) private var model
+    @Environment(\.viewer) private var viewer
+
+    /// Not for someone who has the badge, or while there are no checks.
+    private var canGetBadge: Bool {
+        guard let viewer, let offer = model.idCheck else { return false }
+        return offer.left != false && viewer.wrappedValue.idChecked != true
+    }
 
     private var accent: Color { Palette.of(scheme).accent }
 
@@ -158,7 +168,18 @@ struct ProfileDetailView: View {
                             .foregroundStyle(Palette.muted)
                     }
                     ChipFlow(spacing: 8) {
-                        if profile.idChecked == true { FactChip(icon: "checkmark.seal", text: "Verified", strong: true) }
+                        if profile.idChecked == true {
+                            Button { aboutBadge = true } label: {
+                                HStack(spacing: 0) {
+                                    FactChip(icon: "checkmark.seal", text: "Verified", strong: true)
+                                    Image(systemName: "info.circle").font(.footnote).foregroundStyle(Palette.muted).padding(.trailing, 8)
+                                }
+                                .contentShape(.rect)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Verified")
+                            .accessibilityHint("What this means")
+                        }
                         if profile.nameHidden { FactChip(icon: "eye.slash", text: "Name hidden") }
                         if !profile.place.isEmpty { FactChip(icon: "mappin", text: profile.place) }
                         if let cm = profile.heightCm { FactChip(icon: "ruler", text: "\(cm) cm") }
@@ -226,6 +247,16 @@ struct ProfileDetailView: View {
         .safeAreaBar(edge: .bottom) { actions }
         // Full screen like a chat (and like Android), so the buttons aren't stacked on the tab bar.
         .toolbar(.hidden, for: .tabBar)
+        .alert("What \"Verified\" means", isPresented: $aboutBadge) {
+            if canGetBadge { Button("Get yours") { gettingBadge = true } }
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Their ID card belongs to them, and the name, birth date and sex on their profile are on it.\n\nIt doesn't show that someone is single or honest. Nothing else on their profile is checked.")
+        }
+        .navigationDestination(isPresented: $gettingBadge) {
+            if let viewer { IdCheckView(me: viewer) }
+        }
+        .onAppear { if model.demoStart == .badge { aboutBadge = true } }
         .blockConfirmation(profile.displayName, isPresented: $confirmBlock) { onBlock?() }
         .reportSheet(profile, isPresented: $reporting) { blocked, message in onReported?(blocked, message) }
         .noticeHost(notices)

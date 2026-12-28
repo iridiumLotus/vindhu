@@ -382,11 +382,19 @@ describe("the badge", () => {
     expect(await db.query("SELECT session_id, delete_at FROM id_checks")).toEqual([{ session_id: null, delete_at: null }]);
   });
 
-  it("stops at the month's limit", async () => {
-    for (let i = 0; i < 6; i++) expect((await start(await person("male"))).status).toBe(200);
+  it("stops at the month's limit, and says so before anyone starts", async () => {
+    const offer = async (p: Person) => (await call("GET", "/v1/me", p.token)).body.idCheck;
+    for (let i = 0; i < 5; i++) expect((await start(await person("male"))).status).toBe(200);
     const p = await person("male");
+    expect(await offer(p)).toEqual({ by: "Checker", about: "About it.", card: "Utopian ID card", left: true });
+    expect((await start(await person("male"))).status).toBe(200);
+    expect(await offer(p)).toMatchObject({ left: false });
     expect(await start(p)).toMatchObject({ status: 503, body: { error: "none_left" } });
     await db.query("UPDATE id_checks SET started_at = started_at - interval '32 days'");
+    expect(await offer(p)).toMatchObject({ left: true });
+    await db.query("UPDATE id_checks SET delete_at = now(), delete_tries = 3");
+    expect(await offer(p)).toMatchObject({ left: false });
+    await db.query("UPDATE id_checks SET delete_tries = 0");
     expect((await start(p)).status).toBe(200);
   });
 

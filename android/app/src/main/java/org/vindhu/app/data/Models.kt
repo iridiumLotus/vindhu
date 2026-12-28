@@ -75,7 +75,13 @@ data class Me(
 
 /** Who does the ID check, and what someone agrees to before one. Both come from the server, so another company can take over without a new app. */
 @Serializable
-data class IdCheckOffer(val by: String, val about: String)
+data class IdCheckOffer(
+    val by: String, val about: String,
+    /** The card someone needs. An older server doesn't say. */
+    val card: String = "",
+    /** False while this month's checks are used up: then nobody is led to one. */
+    val left: Boolean = true,
+)
 
 /** "none", "failed", "mismatch" (with what they gave), "checked", or "open" with the [url] of its page. */
 @Serializable

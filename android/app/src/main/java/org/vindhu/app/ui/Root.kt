@@ -78,7 +78,9 @@ import org.vindhu.app.ui.screens.ChatScreen
 import org.vindhu.app.ui.screens.ChatsScreen
 import org.vindhu.app.ui.screens.DiscoverScreen
 import org.vindhu.app.ui.screens.FeedbackScreen
+import org.vindhu.app.ui.screens.GetVerifiedScreen
 import org.vindhu.app.ui.screens.IdCheckScreen
+import org.vindhu.app.ui.screens.LocalGetBadge
 import org.vindhu.app.ui.screens.InterestsScreen
 import org.vindhu.app.ui.screens.MeScreen
 import org.vindhu.app.ui.screens.ProfileEditScreen
@@ -162,7 +164,7 @@ fun VindhuRoot(vm: AppViewModel) {
                         onSignOut = { vm.signOut() }, onDeleteAccount = vm::deleteAccount,
                     )
                 }
-                is AppState.Ready -> key(vm.userId) {
+                is AppState.Ready -> if (vm.offeringIdCheck) GetVerifiedFlow(vm, s.me) else key(vm.userId) {
                     MainScaffold(vm, s)
                     // Over every screen, so a match's verification request shows wherever you are.
                     org.vindhu.app.ui.screens.VerificationOverlay(vm.container.chat)
@@ -221,6 +223,19 @@ private fun SignedOutFlow(vm: AppViewModel) {
         } else {
             WelcomeScreen(onPhone = { signingIn = true })
         }
+    }
+}
+
+/** Right after sign-up: the offer of a badge, and the check itself if they want it now. */
+@Composable
+private fun GetVerifiedFlow(vm: AppViewModel, me: Profile) {
+    var checking by rememberSaveable { mutableStateOf(false) }
+    val close = { if (me.idChecked) vm.idCheckOfferDone() else checking = false }
+    BackHandler { if (checking) close() else vm.idCheckOfferDone() }
+    if (checking) {
+        IdCheckScreen(vm.idCheck, me.displayName, checked = me.idChecked, onChecked = vm::reloadProfile, onBack = close)
+    } else {
+        GetVerifiedScreen(vm.idCheck, onStart = { checking = true }, onSkip = vm::idCheckOfferDone)
     }
 }
 
@@ -325,7 +340,9 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
     }
 
     Box(Modifier.fillMaxSize()) {
-        Box(Modifier.fillMaxSize()) {
+        // Under "Verified" on someone's profile. Null when there's nothing to offer.
+        val getBadge = if (vm.idCheck?.left == true && !me.idChecked) ({ overlay = Overlay.IdCheck }) else null
+        CompositionLocalProvider(LocalGetBadge provides getBadge) { Box(Modifier.fillMaxSize()) {
             AnimatedContent(tab, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "tab") { t ->
                 when (t) {
                     Tab.Discover -> DiscoverScreen(
@@ -368,7 +385,7 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
                     )
                 }
             }
-        }
+        } }
         // Content fades into the page just above the bar, so cards dissolve instead of being cut by it.
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
             Box(Modifier.fillMaxWidth().height(16.dp).background(Brush.verticalGradient(listOf(Color.Transparent, palette.base))))

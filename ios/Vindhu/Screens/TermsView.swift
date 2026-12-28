@@ -72,13 +72,15 @@ struct TermsView: View {
         }
     }
 
-    private func rule(_ icon: String, _ title: String, _ body: String) -> some View {
-        HStack(alignment: .top, spacing: 14) {
-            Image(systemName: icon).frame(width: 24).foregroundStyle(.tint)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.subheadline.weight(.semibold))
-                Text(body).font(.subheadline).foregroundStyle(Palette.muted)
-            }
+}
+
+/// One point of a short list: an icon, what it's about, and a line on it.
+func rule(_ icon: String, _ title: String, _ body: String) -> some View {
+    HStack(alignment: .top, spacing: 14) {
+        Image(systemName: icon).frame(width: 24).foregroundStyle(.tint)
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(.subheadline.weight(.semibold))
+            Text(body).font(.subheadline).foregroundStyle(Palette.muted)
         }
     }
 }

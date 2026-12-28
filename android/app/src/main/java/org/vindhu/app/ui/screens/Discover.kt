@@ -723,9 +723,9 @@ private val CardFade = 88.dp
 /** A person's quick facts as quiet icon-and-text items that wrap. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun FactFlow(profile: Profile, wrap: Boolean = false) {
+internal fun FactFlow(profile: Profile, wrap: Boolean = false, onVerified: (() -> Unit)? = null) {
     FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (profile.idChecked) FactChip(Icons.Outlined.Verified, "Verified", strong = true)
+        if (profile.idChecked) VerifiedChip(onVerified)
         if (profile.nameHidden) FactChip(Icons.Outlined.VisibilityOff, "Name hidden")
         profile.place().takeIf { it.isNotEmpty() }?.let { FactChip(Icons.Outlined.LocationOn, it) }
         profile.heightCm?.let { FactChip(Icons.Outlined.Straighten, "$it cm") }

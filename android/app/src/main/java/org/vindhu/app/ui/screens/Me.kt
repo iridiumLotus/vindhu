@@ -84,6 +84,12 @@ fun MeScreen(
         // Others get "Anonymous" from the API while the name is hidden.
         val shown = if (me.nameHidden) me.copy(displayName = "Anonymous") else me
         ProfileCard(shown, onInterest = null, onFavorite = null, modifier = Modifier.padding(horizontal = 16.dp).fillMaxWidth().height(520.dp))
+        // Here rather than on the card, which is what others see.
+        if (idCheckOffered && !me.idChecked) {
+            Panel(Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp).fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+                MenuRow(Icons.Rounded.Verified, "Not verified yet", about = "Only you see this. The badge is optional.", onClick = onIdCheck)
+            }
+        }
         Spacer(Modifier.height(16.dp))
         Panel(Modifier.padding(horizontal = 16.dp).fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
             Column(Modifier.padding(16.dp)) {
@@ -135,7 +141,6 @@ fun MeScreen(
                 // A quiet offer, only while nothing is filled in. No progress bar or reminders.
                 if (me.details.isEmpty() && me.interests.isEmpty()) MenuRow(Icons.Rounded.AddCircleOutline, "Add more about you", onClick = onAddMore)
                 MenuRow(Icons.Rounded.Edit, "Edit profile", onClick = onEdit)
-                if (idCheckOffered && !me.idChecked) MenuRow(Icons.Rounded.Verified, "Get the \"Verified\" badge", onClick = onIdCheck)
                 MenuRow(Icons.Rounded.Shield, "Privacy & security", onClick = onSecurity)
                 MenuRow(Icons.Rounded.Block, "Blocked people", onClick = onBlocked)
                 MenuRow(Icons.AutoMirrored.Rounded.Logout, if (demo) "Leave demo" else "Sign out", onClick = onSignOut)
@@ -242,7 +247,7 @@ internal fun DeleteAccountPage(onCancel: () -> Unit, onDelete: () -> Unit) {
 }
 
 @Composable
-private fun MenuRow(icon: ImageVector, label: String, tint: Color? = null, onClick: () -> Unit) {
+private fun MenuRow(icon: ImageVector, label: String, tint: Color? = null, about: String? = null, onClick: () -> Unit) {
     val palette = LocalPalette.current
     Row(
         Modifier.fillMaxWidth()
@@ -253,7 +258,10 @@ private fun MenuRow(icon: ImageVector, label: String, tint: Color? = null, onCli
     ) {
         Icon(icon, contentDescription = null, tint = tint ?: palette.textMuted)
         Spacer(Modifier.width(16.dp))
-        Text(label, style = MaterialTheme.typography.bodyLarge, color = tint ?: palette.text, modifier = Modifier.weight(1f))
+        Column(Modifier.weight(1f)) {
+            Text(label, style = MaterialTheme.typography.bodyLarge, color = tint ?: palette.text)
+            if (about != null) Text(about, style = MaterialTheme.typography.bodySmall, color = palette.textMuted)
+        }
         Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = palette.textMuted)
     }
 }

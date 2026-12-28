@@ -7,12 +7,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.vindhu.app.data.ApiException
 import org.vindhu.app.data.IdCheck
+import org.vindhu.app.data.IdCheckOffer
 import org.vindhu.app.data.Me
 import org.vindhu.app.ui.screens.idCheckMessage
 import org.vindhu.app.ui.screens.idCheckNews
 
 class IdCheckTest {
     private val json = Json { ignoreUnknownKeys = true }
+
+    @Test fun anOlderServersOfferStillCounts() {
+        val offer = json.decodeFromString<IdCheckOffer>("""{"by":"A","about":"B"}""")
+        assertEquals(true to "", offer.left to offer.card)
+    }
 
     @Test fun aServerWithoutIdChecksOffersNone() {
         val me = json.decodeFromString<Me>("""{"userId":"u","matrixUserId":"@u:x","profile":{"id":"u","displayName":"A","gender":"male","age":30,"atoll":"","island":"","maritalStatus":"divorced"}}""")

@@ -314,6 +314,10 @@ const STARTS = 5;
 const NOES = 3;
 /** After this many failures in a row to have one deleted, no new ones are started until it works. */
 const STUCK_AFTER = 3;
+/** Of all checks: how many count for this month, and whether deleting them is stuck. */
+const THIS_MONTH = `-- One that wasn't used is free again once its page can't be used any more, and until then it keeps its session.
+  count(*) FILTER (WHERE result IS DISTINCT FROM 'not_started' AND (NOT unused OR session_id IS NOT NULL) AND started_at >= date_trunc('month', now()))::int AS month,
+  COALESCE(bool_or(delete_at IS NOT NULL AND delete_tries >= ${STUCK_AFTER}), false) AS stuck`;
 /** When a check has surely run out at the company too, so nothing can be added to it any more. */
 const OVER_AFTER = "2 hours";
 /** Rows only count towards the limits after that. */
@@ -330,7 +334,10 @@ interface Row { token: string; session_id: string | null; url: string | null; re
 export interface SignIn { at: number; works: () => Promise<boolean> }
 
 export interface IdChecks {
-  offer: { by: string; about: string } | null;
+  /** `card` is what someone needs for it. */
+  offer: { by: string; about: string; card: string } | null;
+  /** Whether a check can be started now: not when this month's are used up. */
+  left(): Promise<boolean>;
   status(uid: string): Promise<IdCheckState>;
   /**
    * Starts one, or goes on with the one that's open. `fullName` is what the card should say; apps from
@@ -534,7 +541,12 @@ export function createIdChecks(deps: {
   }
 
   return {
-    offer: checker && hashKey ? { by: checker.by, about: checker.about } : null,
+    offer: checker && hashKey ? { by: checker.by, about: checker.about, card: config.idCheck?.cardName ?? "" } : null,
+
+    async left() {
+      const [used] = await db.query<{ month: number; stuck: boolean }>(`SELECT ${THIS_MONTH} FROM id_checks`);
+      return !used!.stuck && used!.month < monthly;
+    },
 
     status: (uid) => inTurn(uid, async () => {
       await lookAgain(uid);
@@ -564,14 +576,12 @@ export function createIdChecks(deps: {
       // Counted and written down one at a time, or many at once would all still fit under the limit.
       const no = await inTurn("id checks", async () => {
         const [used] = await db.query<{ noes: number; mine: number; month: number; stuck: boolean }>(
-          `WITH c AS (SELECT *, (user_id = $1 OR inbox = $3) AND started_at > now() - interval '30 days' AS mine FROM id_checks)
+          `WITH c AS (SELECT *, (user_id = $1 OR inbox = $2) AND started_at > now() - interval '30 days' AS mine FROM id_checks)
            SELECT count(*) FILTER (WHERE mine AND result IN ('failed', 'mismatch'))::int AS noes,
              count(*) FILTER (WHERE mine AND result IS DISTINCT FROM 'not_started')::int AS mine,
-             -- One that wasn't used is free again once its page can't be used any more, and until then it keeps its session.
-             count(*) FILTER (WHERE result IS DISTINCT FROM 'not_started' AND (NOT unused OR session_id IS NOT NULL) AND started_at >= date_trunc('month', now()))::int AS month,
-             COALESCE(bool_or(delete_at IS NOT NULL AND delete_tries >= $2), false) AS stuck
+             ${THIS_MONTH}
            FROM c`,
-          [uid, STUCK_AFTER, inbox],
+          [uid, inbox],
         );
         if (used!.stuck) return "try_later" as const;
         if (used!.noes >= NOES || used!.mine >= STARTS) return "too_many_tries" as const;

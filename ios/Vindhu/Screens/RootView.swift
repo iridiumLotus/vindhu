@@ -26,7 +26,11 @@ struct RootView: View {
             case .needsProfile:
                 NavigationStack { ProfileEditView(existing: nil) }
             case .ready(let me):
-                MainTabs(me: me)
+                if model.offeringIdCheck {
+                    NavigationStack { GetVerifiedView(me: me) }
+                } else {
+                    MainTabs(me: me)
+                }
             }
             // The launch screen's circle (LaunchCircle) continues here: the flower opens and beats. It fades out
             // over the next screen; only this layer is animated, so that screen is there at once.
@@ -117,7 +121,7 @@ struct MainTabs: View {
     var body: some View {
         TabView(selection: $tab) {
             Tab("Discover", systemImage: "sparkles", value: MainTab.discover) {
-                NavigationStack { DiscoverView(myGender: me.gender, openFirst: model.demoStart == .detail, onBreak: me.paused == true, checkedOnly: me.checkedOnly == true, answered: answered,
+                NavigationStack { DiscoverView(myGender: me.gender, openFirst: model.demoStart == .detail || model.demoStart == .badge, onBreak: me.paused == true, checkedOnly: me.checkedOnly == true, answered: answered,
                                                unstarred: unstarred, reload: comebacks,
                                                onMatch: { matchedNow += 1 }, notices: notices) }
             }
@@ -136,6 +140,7 @@ struct MainTabs: View {
             }
         }
         .tabBarMinimizeBehavior(.onScrollDown)
+        .environment(\.viewer, $me)
         // Over every tab, so a match's verification request shows wherever you are.
         .overlay { VerificationOverlay() }
         // Offer to save a new recovery key, or ask for it on a new phone.

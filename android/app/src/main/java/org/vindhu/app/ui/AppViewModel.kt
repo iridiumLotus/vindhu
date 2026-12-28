@@ -28,7 +28,7 @@ sealed interface AppState {
 }
 
 /** Screens a demo launch can open on (used for store screenshots: `adb shell am start -e demo chats ...`). */
-enum class DemoStart { Discover, Detail, Interests, Chats, Chat, Photo, Verify, Me, IdCheck, Feedback, Welcome, Terms, Profile }
+enum class DemoStart { Discover, Detail, Interests, Chats, Chat, Photo, Verify, Me, IdCheck, GetVerified, Feedback, Welcome, Terms, Profile }
 
 class AppViewModel(val container: AppContainer, launchDemo: DemoStart? = null) : ViewModel() {
     var state by mutableStateOf<AppState>(AppState.Loading)
@@ -75,7 +75,14 @@ class AppViewModel(val container: AppContainer, launchDemo: DemoStart? = null) :
     var idCheck by mutableStateOf<IdCheckOffer?>(null)
         private set
 
+    /** Someone just made their profile: the "Verified" badge is offered once, before anything else opens. Not kept, so it never comes back. */
+    var offeringIdCheck by mutableStateOf(false)
+        private set
+
+    fun idCheckOfferDone() { offeringIdCheck = false }
+
     private suspend fun loadMe(): AppState = try {
+        offeringIdCheck = false
         val me = container.repository.me()
         container.signedInAs(me.matrixUserId)
         userId = me.userId
@@ -113,6 +120,7 @@ class AppViewModel(val container: AppContainer, launchDemo: DemoStart? = null) :
                 DemoStart.Profile -> AppState.NeedsProfile
                 else -> loadMe()
             }
+            offeringIdCheck = start == DemoStart.GetVerified
         }
     }
 
@@ -131,6 +139,8 @@ class AppViewModel(val container: AppContainer, launchDemo: DemoStart? = null) :
     }
 
     fun onProfileSaved(profile: Profile) {
+        // A first profile, not a changed one.
+        if (state == AppState.NeedsProfile) offeringIdCheck = idCheck?.left == true && !profile.idChecked
         state = AppState.Ready(profile)
     }
 

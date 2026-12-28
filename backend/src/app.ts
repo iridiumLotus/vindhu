@@ -1056,8 +1056,9 @@ export async function buildApp(deps: AppDeps) {
       termsAccepted: user?.terms_version === TERMS_VERSION,
       // The platforms this server can send notifications to. The apps only offer them if theirs is here.
       notifications: Object.keys(deps.push ?? {}),
-      // Who does the ID check, and what to agree to before one. Null: not offered here.
-      idCheck: idChecks.offer,
+      // Who does the ID check, with which card, and what to agree to before one. Null: not offered here.
+      // The apps only suggest one while there are checks `left` this month.
+      idCheck: idChecks.offer && { ...idChecks.offer, left: await idChecks.left() },
     };
   });
 

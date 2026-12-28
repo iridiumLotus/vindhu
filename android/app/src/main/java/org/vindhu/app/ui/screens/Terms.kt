@@ -119,8 +119,9 @@ fun TermsScreen(onAgree: suspend () -> Unit, onSignOut: () -> Unit, onDeleteAcco
     if (deleting) DeleteAccountPage(onCancel = { deleting = false }, onDelete = { deleting = false; onDeleteAccount() })
 }
 
+/** One point of a short list: an icon, what it's about, and a line on it. */
 @Composable
-private fun Rule(icon: ImageVector, title: String, body: String) {
+internal fun Rule(icon: ImageVector, title: String, body: String) {
     val palette = LocalPalette.current
     Row {
         Icon(icon, contentDescription = null, tint = palette.accent, modifier = Modifier.size(22.dp))
