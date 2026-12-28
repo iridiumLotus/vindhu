@@ -26,7 +26,7 @@ struct FeedbackView: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .appBackground()
-        .navigationTitle("Send feedback")
+        .pageTitle("Send feedback")
     }
 
     @ViewBuilder private var form: some View {

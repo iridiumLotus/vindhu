@@ -32,7 +32,7 @@ struct BlockedView: View {
             .padding(.horizontal, 16)
         }
         .appBackground()
-        .navigationTitle("Blocked people")
+        .pageTitle("Blocked people")
         .task { await load() }
     }
 

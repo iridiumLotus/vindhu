@@ -69,7 +69,7 @@ struct WelcomeView: View {
             Image(systemName: icon)
                 .font(.body)
                 .foregroundStyle(Palette.muted)
-                .frame(width: 24)
+                .iconWidth(24)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.subheadline.weight(.medium))
                 Text(body).font(.footnote).foregroundStyle(Palette.muted)

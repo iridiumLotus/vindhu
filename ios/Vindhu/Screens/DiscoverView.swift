@@ -571,7 +571,7 @@ struct FactChip: View {
         HStack(spacing: 6) {
             Image(systemName: icon)
                 .font(.footnote)
-                .frame(width: 16)
+                .iconWidth(16)
             Text(text)
                 .font(.subheadline)
                 .lineLimit(wraps ? nil : 1)

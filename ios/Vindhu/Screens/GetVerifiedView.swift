@@ -22,7 +22,7 @@ struct GetVerifiedView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 // Not the bar's title, which would be cut off with large text.
-                Text("Get verified (optional)").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader).padding(.top, 24).padding(.bottom, -12)
+                Text("Get verified (optional)").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader).padding(.bottom, -12)
                 Text("Your profile is ready. If you like, you can add the \"Verified\" badge to it.").foregroundStyle(Palette.muted)
 
                 VStack(alignment: .leading, spacing: 18) {
@@ -50,7 +50,10 @@ struct GetVerifiedView: View {
             .padding(.horizontal, 20)
         }
         .appBackground()
-        .toolbar(.hidden, for: .navigationBar)
+        // An empty bar, so what's scrolled under the clock is blurred. The title is for the way back.
+        .navigationTitle("Get verified (optional)")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar { ToolbarItem(placement: .principal) { Color.clear.frame(width: 1, height: 1).accessibilityHidden(true) } }
         .navigationDestination(isPresented: $checking) { IdCheckView(me: $me) }
         // Back from a check that worked: nothing left to offer.
         .onChange(of: checking) { if !checking, me.idChecked == true { model.idCheckOfferDone(me) } }

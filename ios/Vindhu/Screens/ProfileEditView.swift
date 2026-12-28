@@ -328,7 +328,7 @@ struct ProfileEditView: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .appBackground()
-        .navigationTitle(existing == nil ? "Create your profile" : "Edit profile")
+        .pageTitle(existing == nil ? "Create your profile" : "Edit profile")
         .alert("Check your answers", isPresented: Binding(get: { mismatch != nil }, set: { if !$0 { mismatch = nil } }), presenting: mismatch) { _ in
             Button("Change it", role: .cancel) {}
             Button("Save as it is") { Task { await save() } }

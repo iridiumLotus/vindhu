@@ -250,9 +250,34 @@ extension View {
         tabScreen(title, subtitle: subtitle) { EmptyView() }
     }
 
+    /// The title of a page. A large one would be cut off with large text, so then it's the small one in the bar.
+    func pageTitle(_ title: String) -> some View { modifier(PageTitle(title: title)) }
+
+    /// Room for a line's icon that grows with the text, so the icon never touches the words.
+    func iconWidth(_ width: CGFloat) -> some View { modifier(IconWidth(width: width)) }
+
     /// Covers private content (messages, photos) whenever the app isn't in front, so the app
     /// switcher snapshot doesn't capture it.
     func hiddenWhenInactive() -> some View { modifier(HiddenWhenInactive()) }
+}
+
+private struct PageTitle: ViewModifier {
+    @Environment(\.dynamicTypeSize) private var textSize
+    var title: String
+
+    func body(content: Content) -> some View {
+        content
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(textSize >= .xxxLarge ? .inline : .automatic)
+    }
+}
+
+private struct IconWidth: ViewModifier {
+    @ScaledMetric private var width: CGFloat
+
+    init(width: CGFloat) { _width = ScaledMetric(wrappedValue: width) }
+
+    func body(content: Content) -> some View { content.frame(width: width) }
 }
 
 private struct HiddenWhenInactive: ViewModifier {

@@ -25,7 +25,7 @@ struct MeView: View {
                 if model.idCheck != nil, me.idChecked != true {
                     Button { checkingId = true } label: {
                         HStack(spacing: 16) {
-                            Image(systemName: "checkmark.seal").frame(width: 24).foregroundStyle(Palette.muted)
+                            Image(systemName: "checkmark.seal").iconWidth(24).foregroundStyle(Palette.muted)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Not verified yet")
                                 Text("Only you see this. The badge is optional.").font(.caption).foregroundStyle(Palette.muted)
@@ -217,7 +217,7 @@ struct MeView: View {
 
     private func rowLabel(_ title: String, _ icon: String, destructive: Bool = false) -> some View {
         HStack(spacing: 16) {
-            Image(systemName: icon).frame(width: 24).foregroundStyle(destructive ? Color.red : Palette.muted)
+            Image(systemName: icon).iconWidth(24).foregroundStyle(destructive ? Color.red : Palette.muted)
             Text(title).foregroundStyle(destructive ? .red : .primary)
             Spacer()
             Image(systemName: "chevron.right").foregroundStyle(.tertiary)
@@ -295,7 +295,7 @@ struct DeleteAccountView: View {
             .padding(.bottom, 24)
         }
         .appBackground()
-        .navigationTitle("Delete account")
+        .pageTitle("Delete account")
         .navigationBarBackButtonHidden(model.deleting)
         .disabled(model.deleting)
     }
@@ -332,7 +332,7 @@ struct SecurityView: View {
             .padding(.horizontal, 16)
         }
         .appBackground()
-        .navigationTitle("Privacy & security")
+        .pageTitle("Privacy & security")
     }
 
     private func section(_ title: String, _ icon: String, _ points: [String]) -> some View {

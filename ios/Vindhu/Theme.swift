@@ -113,6 +113,7 @@ struct PrimaryButtonStyle: ButtonStyle {
         let p = Palette.of(scheme)
         configuration.label
             .foregroundStyle(p.onAccent)
+            .multilineTextAlignment(.center)
             .frame(minHeight: 44)
             .padding(.horizontal, 16)
             .background(p.accent.opacity(enabled ? 1 : 0.4), in: .capsule)

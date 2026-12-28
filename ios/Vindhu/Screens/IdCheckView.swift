@@ -34,7 +34,7 @@ struct IdCheckView: View {
                 }
         }
         .appBackground()
-        .navigationTitle("ID check")
+        .pageTitle("ID check")
         .task { _ = await model.refreshIdCheck() }
         .task(id: "\(scenePhase == .active)-\(open)-\(retries)-\(page == nil)") { await watch() }
         .fullScreenCover(item: $page) { SafariPage(url: $0.url) { page = nil }.ignoresSafeArea() }
