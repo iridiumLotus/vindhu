@@ -38,15 +38,6 @@ struct Profile: Codable, Identifiable, Hashable {
     /// own gender. False with "friendship" for someone who chose it when it still meant the opposite one.
     var friends: Bool?
 
-    /// Shown instead of "I'm interested" to someone already asked or matched.
-    var contactLine: String? {
-        switch contact {
-        case "matched": "You're matched. Say salaam in Chats"
-        case "sent": "Interest sent"
-        default: nil
-        }
-    }
-
     var maritalLabel: String {
         switch maritalStatus {
         case "never_married": "Never married"
@@ -371,6 +362,72 @@ func friendshipNote(gender: String, maritalStatus: String, lookingFor: String) -
 
 /// The same for someone who chose it when it still meant the opposite gender, and hasn't said yet what they want now.
 let oldFriendshipNote = "Friendship is now with your own gender. Tap it again to go ahead, or choose something else. Until then, nothing changes for you."
+
+/// What asking someone, and being answered, is called. Two people of the same gender only ever meet
+/// to be friends, so for them it isn't an interest and a match.
+struct ContactWords {
+    var friends: Bool
+
+    /// The words between two people. The viewer isn't known outside the tabs.
+    init(friends: Bool) { self.friends = friends }
+    init(_ other: Profile, viewer: Profile?) { friends = other.gender == viewer?.gender }
+
+    private func say(_ marriage: String, _ friends: String) -> String { self.friends ? friends : marriage }
+
+    var tab: String { say("Interests", "Hellos") }
+    /// The button on someone's profile.
+    var ask: String { say("I'm interested", "Say hello") }
+    var sent: String { say("Interest sent. If they feel the same, it's a match", "Hello sent. If they say hello back, you can chat") }
+    /// On the profile of someone already asked.
+    var sentLine: String { say("Interest sent", "Hello sent") }
+    var matched: String { say("It's a match. Say salaam in Chats", "You're connected. Say salaam in Chats") }
+    var matchedLine: String { say("You're matched. Say salaam in Chats", "You're connected. Say salaam in Chats") }
+    var tooMany: String { say("You've sent a lot of interests today. You can send more tomorrow.", "You've said hello to a lot of people today. You can say hello to more people tomorrow.") }
+    var withdraw: String { say("Withdraw interest", "Take back hello") }
+    var withdrawn: String { say("Interest withdrawn.", "Hello taken back.") }
+    var gone: String { say("This interest is no longer waiting.", "This hello is no longer waiting.") }
+    var answerHint: String { say("Accept an interest to start chatting", "Say hello back to start chatting") }
+    var noneReceived: String { say("No new interests", "No new hellos") }
+    var aboutReceived: String { say("When someone sends you an interest, it shows up here.", "When someone says hello to you, it shows up here.") }
+    var aboutSent: String { say("Interests you send wait here until they're answered. Not everyone says yes.", "Your hellos wait here until they're answered. Not everyone says hello back.") }
+    var accept: String { say("Accept", "Say hello back") }
+    /// What happens after accepting.
+    var accepted: String { say("You'll be matched and can chat.", "You'll be connected and can chat.") }
+    var noChats: String { say("No matches yet", "No chats yet") }
+    var aboutChats: String { say("When an interest is accepted, you can chat here for free.", "When a hello is answered, you can chat here for free.") }
+    var newChat: String { say("New match · say salaam", "Connected · say salaam") }
+    var safety: String { say("Never send money to a match.", "Never send money to someone you only know from Vindhu.") }
+    var notAccepted: String { say("Couldn't accept. Check your connection and try again.", "Couldn't say hello. Check your connection and try again.") }
+    var notWithdrawn: String { say("Couldn't withdraw. Check your connection and try again.", "Couldn't take that back. Check your connection and try again.") }
+    var shownTo: String { say("Shown to people you might match with.", "Shown to people you might meet.") }
+    var idNote: String { say("Their name, age and sex match their ID card. That doesn't show they're single or honest.", "Their name, age and sex are the ones on their ID card. That doesn't show they're honest.") }
+    var leave: String { say("Unmatch", "Disconnect") }
+    var leaveFailed: String { say("Couldn't unmatch. Try again.", "Couldn't disconnect. Try again.") }
+    var onBreak: String { say("You're hidden from Discover. Only your matches, and people you've sent an interest to or got one from, still see you.", "You're hidden from Discover. Only people you can chat with, and people you've said hello to or got a hello from, still see you.") }
+    var takeBreak: String { say("Hides you from Discover until you come back. Your matches and chats stay.", "Hides you from Discover until you come back. Your chats stay.") }
+    var verifiedOnly: String { say("You and people without the badge can't find each other. Your matches, and interests still waiting for an answer, stay.", "You and people without the badge can't find each other. Your chats, and hellos still waiting for an answer, stay.") }
+
+    func acceptTitle(_ name: String) -> String { say("Accept \(name)'s interest?", "Say hello back to \(name)?") }
+    func acceptLabel(_ name: String) -> String { say("Accept \(name)", "Say hello back to \(name)") }
+    func leaveTitle(_ name: String) -> String { say("Unmatch \(name)?", "Disconnect from \(name)?") }
+    func over(_ name: String) -> String { say("\(name) is no longer your match", "You and \(name) are no longer connected") }
+
+    /// Shown instead of `ask` to someone already asked or matched.
+    func line(_ contact: String?) -> String? {
+        switch contact {
+        case "matched": matchedLine
+        case "sent": sentLine
+        default: nil
+        }
+    }
+
+    /// Why it couldn't be sent: the daily limit isn't a connection problem.
+    func notSent(_ error: Error) -> String {
+        if let e = error as? APIError, e.status == 429 { return tooMany }
+        if isGone(error) { return "This person isn't available any more." }
+        return friendlyMessage(error, fallback: "Couldn't send. Check your connection and try again.")
+    }
+}
 
 /// What to ask before saving when status and "looking for" don't fit together; nil when they do.
 func statusMismatch(gender: String, maritalStatus: String, lookingFor: String) -> String? {

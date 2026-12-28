@@ -63,7 +63,7 @@ fun BlockedScreen(onBack: () -> Unit, onUnblocked: () -> Unit) {
             Text("Blocked people", style = MaterialTheme.typography.headlineMedium, color = palette.text)
         }
         Text(
-            "If you unblock someone, you can see each other in Discover again. Your old match and chat don't come back.",
+            "If you unblock someone, you can see each other in Discover again. Your old chat doesn't come back.",
             style = MaterialTheme.typography.bodyMedium,
             color = palette.textMuted,
             modifier = Modifier.padding(horizontal = 22.dp, vertical = 8.dp),

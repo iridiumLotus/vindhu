@@ -1,5 +1,7 @@
 package org.vindhu.app.ui.screens
 
+import androidx.compose.material.icons.outlined.WavingHand
+import org.vindhu.app.ui.contactWords
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -161,8 +163,6 @@ fun ProfileDetail(
     onAccept: (() -> Unit)? = null,
     onDecline: (() -> Unit)? = null,
     onFavorite: ((Boolean) -> Unit)? = null,
-    /** In place of the button, for someone already asked or matched. */
-    contactLine: String? = null,
     onHide: (() -> Unit)? = null,
     onReport: (() -> Unit)? = null,
     onBlock: (() -> Unit)? = null,
@@ -249,6 +249,7 @@ fun ProfileDetail(
                 }
                 Spacer(Modifier.height(4.dp))
             }
+            val words = contactWords(profile)
             // Actions stay in reach at the bottom while the profile scrolls.
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
@@ -256,12 +257,12 @@ fun ProfileDetail(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 if (onDecline != null) ActionButton("Decline", onDecline, Modifier.weight(1f), icon = Icons.Rounded.Close)
-                if (onAccept != null) ActionButton("Accept", onAccept, Modifier.weight(1f), prominent = true, icon = Icons.Rounded.Check)
-                if (onInterest != null) ActionButton("I'm interested", onInterest, Modifier.weight(1f), prominent = true, icon = Icons.Rounded.FavoriteBorder)
-                if (contactLine != null) {
+                if (onAccept != null) ActionButton(words.accept, onAccept, Modifier.weight(1f), prominent = true, icon = Icons.Rounded.Check)
+                if (onInterest != null) ActionButton(words.ask, onInterest, Modifier.weight(1f), prominent = true, icon = if (words.friends) Icons.Outlined.WavingHand else Icons.Rounded.FavoriteBorder)
+                words.line(profile.contact)?.let { contactLine ->
                     Text(contactLine, style = MaterialTheme.typography.bodyMedium, color = palette.textMuted, modifier = Modifier.weight(1f))
                 }
-                if (onWithdraw != null) ActionButton("Withdraw interest", onWithdraw, Modifier.weight(1f), icon = Icons.AutoMirrored.Rounded.Undo)
+                if (onWithdraw != null) ActionButton(words.withdraw, onWithdraw, Modifier.weight(1f), icon = Icons.AutoMirrored.Rounded.Undo)
                 if (onFavorite != null) {
                     val fav = profile.favorite == true
                     GlassIconButton(

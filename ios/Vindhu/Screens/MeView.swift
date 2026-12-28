@@ -54,8 +54,8 @@ struct MeView: View {
                 if let paused = me.paused {
                     SettingSwitch(title: "Take a break",
                                   about: paused
-                                      ? "You're hidden from Discover. Only your matches, and people you've sent an interest to or got one from, still see you."
-                                      : "Hides you from Discover until you come back. Your matches and chats stay.",
+                                      ? ContactWords(friends: me.friends == true).onBreak
+                                      : ContactWords(friends: me.friends == true).takeBreak,
                                   busy: changingBreak,
                                   // Shows where it's going while the server is told.
                                   on: Binding(get: { paused != changingBreak }, set: { setPaused($0) }))
@@ -76,7 +76,7 @@ struct MeView: View {
                     let only = me.checkedOnly == true
                     SettingSwitch(title: "Verified people only",
                                   about: only
-                                      ? "You and people without the badge can't find each other. Your matches, and interests still waiting for an answer, stay."
+                                      ? ContactWords(friends: me.friends == true).verifiedOnly
                                       : "Only see people with the \"Verified\" badge, and only be seen by them.",
                                   busy: changingCheckedOnly,
                                   on: Binding(get: { only != changingCheckedOnly }, set: { setCheckedOnly($0) }))

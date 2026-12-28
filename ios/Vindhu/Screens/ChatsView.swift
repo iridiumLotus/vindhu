@@ -2,12 +2,15 @@ import SwiftUI
 
 struct ChatsView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.viewer) private var viewer
+    /// I'm looking for friends.
+    var friends = false
     /// Which chat a demo launch opens, if any.
     var autoOpen: Int?
     var onLeftMatch: () -> Void = {}
 
     @State private var matches: [Match]?
-    /// Loading failed (offline, server down): shown with Try again, not as "No matches yet".
+    /// Loading failed (offline, server down): shown with Try again, not as an empty list.
     @State private var loadError: String?
     @State private var open: Match?
     @State private var didAutoOpen = false
@@ -20,7 +23,7 @@ struct ChatsView: View {
                     ErrorRetryView(message: loadError, onRetry: { Task { await load() } })
                 } else if let matches {
                     if matches.isEmpty {
-                        EmptyStateView(title: "No matches yet", message: "When an interest is accepted, you can chat here for free.",
+                        EmptyStateView(title: ContactWords(friends: friends).noChats, message: ContactWords(friends: friends).aboutChats,
                                        systemImage: "bubble.left.and.bubble.right")
                     }
                     ForEach(matches) { m in
@@ -78,7 +81,7 @@ struct ChatsView: View {
         } else if unread {
             "New message"
         } else if m.roomId == nil {
-            "New match · say salaam"
+            ContactWords(m.profile, viewer: viewer?.wrappedValue).newChat
         } else {
             subtitle(m.profile)
         }

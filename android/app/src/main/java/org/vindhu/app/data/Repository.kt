@@ -117,10 +117,12 @@ private fun String.inPieces(size: Int): List<String> = buildList {
 class DemoRepository : VindhuRepository {
     private var myProfile: Profile? = DemoData.me.copy(paused = false)
     private val profiles = DemoData.profiles.toMutableList()
-    private val friendProfiles = DemoData.friendProfiles
+    private val friendProfiles = DemoData.friendProfiles.toMutableList()
     private val favorites = mutableSetOf(DemoData.profiles[1].id)
     private val sent = mutableSetOf<String>()
     private val received = DemoData.received.toMutableList()
+    private val receivedAsFriend = mutableListOf(DemoData.receivedAsFriend)
+    private val waiting get() = if (myProfile?.friends == true) receivedAsFriend else received
     private val matches = DemoData.matches.toMutableList()
     private val hidden = mutableSetOf<String>()
     private val blockedPeople = mutableListOf<Profile>()
@@ -170,7 +172,7 @@ class DemoRepository : VindhuRepository {
         pause()
         val matched = matches.map { it.profile.id }.toSet()
         return DiscoverPage(
-            (if (myProfile?.friends == true) friendProfiles else profiles)
+            (if (myProfile?.friends == true) friendProfiles - receivedAsFriend.map { it.profile }.toSet() else profiles)
                 .filter { it.id !in sent && it.id !in matched && it.id !in hidden && it.age in filter.minAge..filter.maxAge }
                 .filter { myProfile?.checkedOnly != true || it.idChecked }
                 .filter { filter.atoll == null || it.atoll == filter.atoll }
@@ -190,15 +192,15 @@ class DemoRepository : VindhuRepository {
     override suspend fun interests(box: InterestBox): List<Interest> {
         pause()
         return when (box) {
-            InterestBox.Received -> if (myProfile?.friends == true) emptyList() else received.toList()
-            InterestBox.Sent -> profiles.filter { it.id in sent }.map { Interest(it, "pending", "2026-11-28T10:00:00Z") }
+            InterestBox.Received -> waiting.toList()
+            InterestBox.Sent -> (if (myProfile?.friends == true) friendProfiles else profiles).filter { it.id in sent }.map { Interest(it, "pending", "2026-11-28T10:00:00Z") }
         }
     }
 
     override suspend fun accept(userId: String): InterestResult {
         pause()
-        val interest = received.firstOrNull { it.profile.id == userId } ?: return InterestResult("declined")
-        received.remove(interest)
+        val interest = waiting.firstOrNull { it.profile.id == userId } ?: return InterestResult("declined")
+        waiting.remove(interest)
         val match = Match("m-$userId", interest.profile, "@demo-$userId:vindhu.local", null, "2026-11-29T09:00:00Z")
         matches.add(0, match)
         return InterestResult("matched", match.id)
@@ -208,13 +210,15 @@ class DemoRepository : VindhuRepository {
 
     override suspend fun decline(userId: String) {
         pause()
-        declined += received.filter { it.profile.id == userId }
-        received.removeAll { it.profile.id == userId }
+        declined += waiting.filter { it.profile.id == userId }
+        waiting.removeAll { it.profile.id == userId }
+        hidden += userId
     }
 
     override suspend fun undoDecline(userId: String) {
-        received += declined.filter { it.profile.id == userId }
+        waiting += declined.filter { it.profile.id == userId }
         declined.removeAll { it.profile.id == userId }
+        hidden -= userId
     }
 
     override suspend fun withdrawInterest(userId: String) { pause(); sent -= userId }
@@ -223,7 +227,7 @@ class DemoRepository : VindhuRepository {
         if (favorite) favorites += userId else favorites -= userId
     }
 
-    override suspend fun favorites(): List<Profile> = profiles.filter { it.id in favorites }
+    override suspend fun favorites(): List<Profile> = (if (myProfile?.friends == true) friendProfiles else profiles).filter { it.id in favorites }
 
     override suspend fun matches(): List<Match> { pause(); return matches.toList() }
 
@@ -242,7 +246,7 @@ class DemoRepository : VindhuRepository {
     override suspend fun unblock(userId: String) {
         val p = blockedPeople.firstOrNull { it.id == userId } ?: return
         blockedPeople.remove(p)
-        profiles += p
+        if (p.gender == myProfile?.gender) friendProfiles += p else profiles += p
     }
 
     override suspend fun setHidden(userId: String, hidden: Boolean) {
@@ -250,10 +254,12 @@ class DemoRepository : VindhuRepository {
     }
 
     override suspend fun block(userId: String) {
-        (profiles + received.map { it.profile } + matches.map { it.profile }).firstOrNull { it.id == userId }?.let { blockedPeople.add(0, it) }
+        (profiles + friendProfiles + received.map { it.profile } + matches.map { it.profile }).firstOrNull { it.id == userId }?.let { blockedPeople.add(0, it) }
         matches.removeAll { it.profile.id == userId }
         profiles.removeAll { it.id == userId }
+        friendProfiles.removeAll { it.id == userId }
         received.removeAll { it.profile.id == userId }
+        receivedAsFriend.removeAll { it.profile.id == userId }
     }
 
     override suspend fun report(userId: String, reason: ReportReason, details: String, evidence: List<ChatMessage>) = pause()

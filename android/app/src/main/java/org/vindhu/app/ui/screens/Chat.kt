@@ -1,5 +1,7 @@
 package org.vindhu.app.ui.screens
 
+import org.vindhu.app.ui.ContactWords
+import org.vindhu.app.ui.contactWords
 import android.graphics.BitmapFactory
 import android.os.SystemClock
 import android.util.LruCache
@@ -142,6 +144,7 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
     val container = LocalContainer.current
     val palette = LocalPalette.current
     val scope = rememberCoroutineScope()
+    val words = contactWords(match.profile)
     // Messages stay out of screenshots and the recent-apps preview.
     SecureWindow()
     var error by remember { mutableStateOf<String?>(null) }
@@ -373,7 +376,7 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
             ) {
                 item {
                     Column(Modifier.fillMaxWidth().padding(bottom = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        if (!ended) SafetyNote(live.profile.idChecked)
+                        if (!ended) SafetyNote(live.profile.idChecked, words)
                         EncryptedBadge("Messages are end-to-end encrypted. Vindhu can't read them.")
                         // Encryption only keeps others out if this really is the match's phone.
                         if (!verified && !ended && theyHaveChat == true) {
@@ -477,7 +480,7 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
                             }
                             DropdownMenuItem(text = { Text("Report") }, onClick = { menu = false; reporting = true })
                             if (!ended) {
-                                DropdownMenuItem(text = { Text("Unmatch") }, onClick = { menu = false; confirmUnmatch = true })
+                                DropdownMenuItem(text = { Text(words.leave) }, onClick = { menu = false; confirmUnmatch = true })
                             }
                             DropdownMenuItem(text = { Text("Block", color = palette.danger) }, onClick = { menu = false; confirmBlock = true })
                         }
@@ -492,7 +495,7 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
             if (ended) {
                 Panel(Modifier.fillMaxWidth()) {
                     Text(
-                        "This chat has ended. ${match.profile.displayName} is no longer your match.",
+                        "This chat has ended. ${words.over(match.profile.displayName)}.",
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.textMuted,
                         modifier = Modifier.padding(16.dp),
@@ -647,7 +650,7 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
             AlertDialog(
                 onDismissRequest = { dismissed = true },
                 title = { Text("This chat has ended") },
-                text = { Text("${match.profile.displayName} is no longer your match, so the chat is closed.") },
+                text = { Text("${words.over(match.profile.displayName)}, so the chat is closed.") },
                 confirmButton = { TextButton({ dismissed = true; onBack() }) { Text("OK") } },
                 // The messages are still here, but can't be reached once this closes.
                 dismissButton = { TextButton({ reporting = true }) { Text("Report") } },
@@ -709,7 +712,7 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
     if (confirmUnmatch) {
         AlertDialog(
             onDismissRequest = { confirmUnmatch = false },
-            title = { Text("Unmatch ${match.profile.displayName}?") },
+            title = { Text(words.leaveTitle(match.profile.displayName)) },
             text = { Text("This chat closes for both of you and can't be reopened. You may still see each other in Discover. To stop that, block them instead.") },
             confirmButton = {
                 TextButton({
@@ -717,9 +720,9 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
                     scope.launch {
                         runCatching { container.repository.unmatch(match.id) }
                             .onSuccess { onLeftMatch(); onBack() }
-                            .onFailure { error = it.userMessage("Couldn't unmatch. Try again.") }
+                            .onFailure { error = it.userMessage(words.leaveFailed) }
                     }
-                }) { Text("Unmatch") }
+                }) { Text(words.leave) }
             },
             dismissButton = { TextButton({ confirmUnmatch = false }) { Text("Cancel") } },
         )
@@ -995,14 +998,14 @@ private fun Modifier.bubbleHold(onHold: () -> Unit): Modifier {
 
 /** At the top of every chat: an ID check is optional and says little about someone, so say how to stay safe. */
 @Composable
-private fun SafetyNote(idChecked: Boolean) {
+private fun SafetyNote(idChecked: Boolean, words: ContactWords) {
     val palette = LocalPalette.current
     Panel(Modifier.fillMaxWidth().padding(bottom = 14.dp), shape = RoundedCornerShape(16.dp)) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("Stay safe", style = MaterialTheme.typography.labelLarge, color = palette.text)
             Text(
-                (if (idChecked) "Their name, age and sex match their ID card. That doesn't show they're single or honest. " else "Vindhu hasn't checked who this person is. ") +
-                    "Never send money to a match. Be careful if someone soon asks you to chat on another app. Meet in a public place or with family.",
+                (if (idChecked) "${words.idNote} " else "Vindhu hasn't checked who this person is. ") +
+                    "${words.safety} Be careful if someone soon asks you to chat on another app. Meet in a public place or with family.",
                 style = MaterialTheme.typography.bodySmall,
                 color = palette.textMuted,
             )

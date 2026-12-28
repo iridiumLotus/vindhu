@@ -78,6 +78,7 @@ import org.vindhu.app.ui.Dv
 import org.vindhu.app.ui.LocalContainer
 import org.vindhu.app.ui.MaritalOptions
 import org.vindhu.app.ui.OLD_FRIENDSHIP_NOTE
+import org.vindhu.app.ui.ContactWords
 import org.vindhu.app.ui.friendshipNote
 import org.vindhu.app.ui.lookingForOptions
 import org.vindhu.app.ui.statusMismatch
@@ -237,7 +238,7 @@ fun ProfileEditScreen(
             if (onBack == null) {
                 Text("Create your profile", style = MaterialTheme.typography.headlineMedium, color = palette.text)
             }
-            Text("Shown to people you might match with. Please write in English letters.", style = MaterialTheme.typography.bodyMedium, color = palette.textMuted)
+            Text("${ContactWords(friends = existing?.friends == true).shownTo} Please write in English letters.", style = MaterialTheme.typography.bodyMedium, color = palette.textMuted)
             if (existing == null) {
                 Text("Profiles have no photos. People see a flower instead. Later you can choose another flower or a sea picture. You can only send photos in a chat, after you match.", style = MaterialTheme.typography.bodyMedium, color = palette.textMuted,
                     modifier = Modifier.padding(top = 8.dp))

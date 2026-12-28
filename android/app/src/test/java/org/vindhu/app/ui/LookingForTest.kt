@@ -35,4 +35,17 @@ class LookingForTest {
         assertNull(friendshipNote("female", "never_married", "marriage"))
         assertNull(friendshipNote("", "", "friendship"))
     }
+
+    @Test
+    fun `friends are never told about an interest or a match`() {
+        val words = ContactWords(friends = true)
+        val said = ContactWords::class.java.declaredMethods
+            .filter { it.returnType == String::class.java && it.name != "say" }
+            .map { m -> m.isAccessible = true; if (m.parameterCount == 0) m.invoke(words) as String else (m.invoke(words, if (m.name == "line") "matched" else "Sam") as String) }
+        assertTrue(said.size > 25)
+        for (text in said) assertFalse(text, Regex("interest|match|marr", RegexOption.IGNORE_CASE).containsMatchIn(text))
+        assertEquals("Hello sent", words.line("sent"))
+        assertNull(words.line(null))
+        assertEquals("Accept Sam's interest?", ContactWords(friends = false).acceptTitle("Sam"))
+    }
 }

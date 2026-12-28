@@ -154,10 +154,12 @@ struct MainTabs: View {
         }
     }
 
+    private var words: ContactWords { ContactWords(friends: me.friends == true) }
+
     /// To Chats after accepting, but not away from a tab opened meanwhile.
     private func matched() {
         matchedNow += 1
-        if tab == .interests { tab = .chats } else { notices.show("It's a match. Say salaam in Chats") }
+        if tab == .interests { tab = .chats } else { notices.show(words.matched) }
     }
 
     var body: some View {
@@ -168,14 +170,14 @@ struct MainTabs: View {
                                                unstarred: unstarred, reload: comebacks,
                                                onMatch: { matchedNow += 1 }, notices: notices) }
             }
-            Tab("Interests", systemImage: "heart.fill", value: MainTab.interests) {
-                NavigationStack { InterestsView(onMatched: matched, onAnswered: { answered.append($0) }, onMatch: { matchedNow += 1 },
+            Tab(words.tab, systemImage: words.friends ? "hand.wave.fill" : "heart.fill", value: MainTab.interests) {
+                NavigationStack { InterestsView(friends: words.friends, onMatched: matched, onAnswered: { answered.append($0) }, onMatch: { matchedNow += 1 },
                                                 onUnstarred: { unstarred.append($0) }, onWithdrawn: { comebacks += 1 },
                                                 onWaiting: { waiting = $0 }, notices: notices) }
             }
             .badge(waiting)
             Tab("Chats", systemImage: "bubble.left.and.bubble.right.fill", value: MainTab.chats) {
-                NavigationStack { ChatsView(autoOpen: demoChat, onLeftMatch: { comebacks += 1 }).noticeHost(notices) }
+                NavigationStack { ChatsView(friends: words.friends, autoOpen: demoChat, onLeftMatch: { comebacks += 1 }).noticeHost(notices) }
             }
             .badge(model.chat.activity.unread.count)
             Tab("Me", systemImage: "person.crop.circle", value: MainTab.me) {

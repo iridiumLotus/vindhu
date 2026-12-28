@@ -4,6 +4,9 @@ struct InterestsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var textSize
+    @Environment(\.viewer) private var viewer
+    /// I'm looking for friends: so is everyone who asks me, or is asked.
+    var friends = false
     /// Accepted: goes to Chats.
     var onMatched: () -> Void
     /// Someone answered, asked or blocked here, who no longer belongs in Discover.
@@ -26,6 +29,8 @@ struct InterestsView: View {
     @State private var openId: String?
     @State private var accepting: Profile?
 
+    private var words: ContactWords { ContactWords(friends: friends) }
+
     var body: some View { acceptQuestion(list) }
 
     private var list: some View {
@@ -38,7 +43,7 @@ struct InterestsView: View {
                 } else if let loadError {
                     ErrorRetryView(message: loadError, onRetry: { Task { await load() } })
                 } else if rows.isEmpty {
-                    EmptyStateView(title: emptyTitle, message: emptyMessage, systemImage: "heart")
+                    EmptyStateView(title: emptyTitle, message: emptyMessage, systemImage: friends ? "hand.wave" : "heart")
                 } else {
                     ForEach(rows) { p in
                         // A tap gesture rather than a Button, so the Accept/Decline buttons inside keep working.
@@ -51,7 +56,7 @@ struct InterestsView: View {
             }
             .padding(.horizontal, 16)
         }
-        .tabScreen("Interests", subtitle: subtitle)
+        .tabScreen(words.tab, subtitle: subtitle)
         .appBackground()
         .noticeHost(notices)
         .navigationDestination(item: $openId) { id in
@@ -66,7 +71,7 @@ struct InterestsView: View {
 
     private var subtitle: String {
         switch tab {
-        case "received": "Accept an interest to start chatting"
+        case "received": words.answerHint
         case "sent": "Waiting for their answer"
         default: "Only you can see who you star"
         }
@@ -102,7 +107,7 @@ struct InterestsView: View {
         guard rows.contains(where: { $0.id == p.id }) else { return }
         drop(p)
         onMatch()
-        notices.show("This interest is no longer waiting.")
+        notices.show(words.gone)
     }
 
     private func accept(_ p: Profile) async {
@@ -114,7 +119,7 @@ struct InterestsView: View {
         } catch where isGone(error) {
             noLongerThere(p)
         } catch {
-            notices.show(friendlyMessage(error, fallback: "Couldn't accept. Check your connection and try again."))
+            notices.show(friendlyMessage(error, fallback: words.notAccepted))
         }
     }
 
@@ -153,25 +158,26 @@ struct InterestsView: View {
             try await model.repository.withdrawInterest(p.id)
             drop(p)
             onWithdrawn()
-            notices.show("Interest withdrawn.")
+            notices.show(words.withdrawn)
         } catch where isGone(error) {
             noLongerThere(p)
         } catch {
-            notices.show(friendlyMessage(error, fallback: "Couldn't withdraw. Check your connection and try again."))
+            notices.show(friendlyMessage(error, fallback: words.notWithdrawn))
         }
     }
 
     private func interest(_ p: Profile) async {
+        let between = ContactWords(p, viewer: viewer?.wrappedValue)
         do {
             let r = try await model.repository.sendInterest(p.id)
             openId = nil
             if let i = rows.firstIndex(where: { $0.id == p.id }) { rows[i].contact = r.status }
             onAnswered(p.id)
             if r.status == "matched" { onMatch() }
-            notices.show(r.status == "matched" ? "It's a match. Say salaam in Chats" : "Interest sent. If they feel the same, it's a match")
+            notices.show(r.status == "matched" ? between.matched : between.sent)
         } catch {
             if isGone(error) { drop(p) }
-            notices.show(interestMessage(error))
+            notices.show(between.notSent(error))
         }
     }
 
@@ -206,8 +212,8 @@ struct InterestsView: View {
     /// One tap makes a match, so say who it is and what they're looking for first.
     private func acceptQuestion<V: View>(_ content: V) -> some View {
         let shown = Binding(get: { accepting != nil }, set: { if !$0 { accepting = nil } })
-        return content.alert("Accept \(accepting?.displayName ?? "")'s interest?", isPresented: shown, presenting: accepting) { p in
-            Button("Accept") { Task { await accept(p) } }
+        return content.alert(words.acceptTitle(accepting?.displayName ?? ""), isPresented: shown, presenting: accepting) { p in
+            Button(words.accept) { Task { await accept(p) } }
             Button("See profile") { openId = p.id }
             Button("Cancel", role: .cancel) {}
         } message: { p in
@@ -217,7 +223,7 @@ struct InterestsView: View {
 
     private func acceptText(_ p: Profile) -> String {
         let who = [String(p.age), p.place].filter { !$0.isEmpty }.joined(separator: ", ")
-        return "\(who). \(p.maritalLabel). \(seekingPhrase(p.lookingFor)). \(p.idChecked == true ? "Verified. " : "")You'll be matched and can chat."
+        return "\(who). \(p.maritalLabel). \(seekingPhrase(p.lookingFor)). \(p.idChecked == true ? "Verified. " : "")\(words.accepted)"
     }
 
     /// Their status, and that they're looking for another wife when they are: worth knowing before accepting.
@@ -238,7 +244,7 @@ struct InterestsView: View {
                     if tab == "received" {
                         Text(statusLine(p)).font(.caption).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
                     }
-                    if let line = p.contactLine { Text(line).font(.caption).foregroundStyle(Palette.of(scheme).accent) }
+                    if let line = ContactWords(p, viewer: viewer?.wrappedValue).line(p.contact) { Text(line).font(.caption).foregroundStyle(Palette.of(scheme).accent) }
                     if !p.job.isEmpty { Text(p.job).font(.caption).foregroundStyle(Palette.muted).lineLimit(2) }
                 }
                 Spacer(minLength: 0)
@@ -261,7 +267,7 @@ struct InterestsView: View {
                             .buttonBorderShape(.circle)
                             .tint(Palette.tint)
                             .foregroundStyle(Palette.of(scheme).onAccent)
-                            .accessibilityLabel("Accept \(p.displayName)")
+                            .accessibilityLabel(words.acceptLabel(p.displayName))
                     }
                 }
             }
@@ -270,7 +276,7 @@ struct InterestsView: View {
 
     private var emptyTitle: String {
         switch tab {
-        case "received": "No new interests"
+        case "received": words.noneReceived
         case "sent": "Nothing pending"
         default: "No favourites yet"
         }
@@ -278,8 +284,8 @@ struct InterestsView: View {
 
     private var emptyMessage: String {
         switch tab {
-        case "received": "When someone sends you an interest, it shows up here."
-        case "sent": "Interests you send wait here until they're answered. Not everyone says yes."
+        case "received": words.aboutReceived
+        case "sent": words.aboutSent
         default: "Tap the star on a profile to keep it here."
         }
     }

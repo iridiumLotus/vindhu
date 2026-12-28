@@ -101,9 +101,11 @@ final class DemoRepository: VindhuRepository {
         return p
     }()
     private var profiles = DemoData.profiles
+    private var friendProfiles = DemoData.friendProfiles
     private var favoriteIds: Set<String> = [DemoData.profiles[1].id]
     private var sent: Set<String> = []
     private var received = DemoData.received
+    private var receivedAsFriend = [Interest(profile: DemoData.friendProfiles[2], status: "pending", sentAt: "")]
     private var matchList = DemoData.matches
     private var blockedPeople: [Profile] = []
     private var hidden: Set<String> = []
@@ -113,6 +115,11 @@ final class DemoRepository: VindhuRepository {
         guard let friends else { return }
         myProfile?.lookingFor = "friendship"
         myProfile?.friends = friends
+    }
+
+    private var waiting: [Interest] {
+        get { myProfile?.friends == true ? receivedAsFriend : received }
+        set { if myProfile?.friends == true { receivedAsFriend = newValue } else { received = newValue } }
     }
 
     var isDemo: Bool { true }
@@ -168,7 +175,8 @@ final class DemoRepository: VindhuRepository {
     func discover(_ f: DiscoverFilter, cursor: String?) async throws -> DiscoverPage {
         await pause()
         let matched = Set(matchList.map(\.profile.id))
-        let page: [Profile] = (myProfile?.friends == true ? DemoData.friendProfiles : profiles)
+        let page: [Profile] = (myProfile?.friends == true ? friendProfiles : profiles)
+            .filter { p in !receivedAsFriend.contains { $0.profile.id == p.id } }
             .filter { !sent.contains($0.id) && !hidden.contains($0.id) && !matched.contains($0.id) }
             .filter { (f.minAge...f.maxAge).contains($0.age) }
             .filter { myProfile?.checkedOnly != true || $0.idChecked == true }
@@ -188,15 +196,15 @@ final class DemoRepository: VindhuRepository {
     func interests(_ box: InterestBox) async throws -> [Interest] {
         await pause()
         switch box {
-        case .received: return myProfile?.friends == true ? [] : received
-        case .sent: return profiles.filter { sent.contains($0.id) }.map { Interest(profile: $0, status: "pending", sentAt: "") }
+        case .received: return waiting
+        case .sent: return (myProfile?.friends == true ? friendProfiles : profiles).filter { sent.contains($0.id) }.map { Interest(profile: $0, status: "pending", sentAt: "") }
         }
     }
 
     func accept(_ id: String) async throws -> InterestResult {
         await pause()
-        guard let i = received.firstIndex(where: { $0.profile.id == id }) else { return InterestResult(status: "declined") }
-        let interest = received.remove(at: i)
+        guard let i = waiting.firstIndex(where: { $0.profile.id == id }) else { return InterestResult(status: "declined") }
+        let interest = waiting.remove(at: i)
         let m = Match(id: "m-\(id)", profile: interest.profile, matrixUserId: "@demo-\(id):vindhu.local", roomId: nil, matchedAt: "")
         matchList.insert(m, at: 0)
         return InterestResult(status: "matched", matchId: m.id)
@@ -204,16 +212,18 @@ final class DemoRepository: VindhuRepository {
 
     private var declined: [Interest] = []
     func decline(_ id: String) async throws {
-        declined += received.filter { $0.profile.id == id }
-        received.removeAll { $0.profile.id == id }
+        declined += waiting.filter { $0.profile.id == id }
+        waiting.removeAll { $0.profile.id == id }
+        hidden.insert(id)
     }
     func undoDecline(_ id: String) async throws {
-        received += declined.filter { $0.profile.id == id }
+        waiting += declined.filter { $0.profile.id == id }
         declined.removeAll { $0.profile.id == id }
+        hidden.remove(id)
     }
     func withdrawInterest(_ id: String) async throws { await pause(); sent.remove(id) }
     func setFavorite(_ id: String, _ on: Bool) async throws { if on { favoriteIds.insert(id) } else { favoriteIds.remove(id) } }
-    func favorites() async throws -> [Profile] { profiles.filter { favoriteIds.contains($0.id) } }
+    func favorites() async throws -> [Profile] { (myProfile?.friends == true ? friendProfiles : profiles).filter { favoriteIds.contains($0.id) } }
     func matches() async throws -> [Match] { await pause(); return matchList }
     func unmatch(_ matchId: String) async throws { matchList.removeAll { $0.id == matchId } }
     func shareName(_ matchId: String) async throws {
@@ -221,11 +231,13 @@ final class DemoRepository: VindhuRepository {
         if let i = matchList.firstIndex(where: { $0.id == matchId }) { matchList[i].nameSharedByMe = true }
     }
     func block(_ userId: String) async throws {
-        let everyone = profiles + received.map(\.profile) + matchList.map(\.profile)
+        let everyone = profiles + friendProfiles + received.map(\.profile) + matchList.map(\.profile)
         if let p = everyone.first(where: { $0.id == userId }) { blockedPeople.append(p) }
         matchList.removeAll { $0.profile.id == userId }
         profiles.removeAll { $0.id == userId }
+        friendProfiles.removeAll { $0.id == userId }
         received.removeAll { $0.profile.id == userId }
+        receivedAsFriend.removeAll { $0.profile.id == userId }
     }
     func blocked() async throws -> [BlockedPerson] {
         await pause()
@@ -234,7 +246,8 @@ final class DemoRepository: VindhuRepository {
     func unblock(_ userId: String) async throws {
         await pause()
         guard let i = blockedPeople.firstIndex(where: { $0.id == userId }) else { return }
-        profiles.append(blockedPeople.remove(at: i))
+        let p = blockedPeople.remove(at: i)
+        if p.gender == myProfile?.gender { friendProfiles.append(p) } else { profiles.append(p) }
     }
     func setHidden(_ userId: String, _ on: Bool) async throws { if on { hidden.insert(userId) } else { hidden.remove(userId) } }
     func report(_ userId: String, reason: ReportReason, details: String, evidence: [ChatMessage]) async throws { await pause() }
@@ -268,6 +281,9 @@ enum DemoData {
         Profile(id: "f2", displayName: "Yoosuf", gender: "male", age: 28, atoll: "Kaafu", island: "Malé",
                 job: "Teacher", education: "Degree", heightCm: 171, maritalStatus: "never_married",
                 about: "Coffee, books and long walks. Always up for a game of chess.", lookingFor: "friendship"),
+        Profile(id: "f3", displayName: "Naseem", gender: "male", age: 33, atoll: "Baa", island: "Eydhafushi",
+                job: "Electrician", education: "Diploma", heightCm: 174, maritalStatus: "divorced",
+                about: "Fishing on weekends, football on Thursdays. Tea any time.", lookingFor: "friendship"),
     ]
 
     static let profiles: [Profile] = [

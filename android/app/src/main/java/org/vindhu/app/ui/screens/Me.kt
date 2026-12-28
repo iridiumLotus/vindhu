@@ -1,5 +1,6 @@
 package org.vindhu.app.ui.screens
 
+import org.vindhu.app.ui.ContactWords
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -108,11 +109,12 @@ fun MeScreen(
             }
         }
         NotificationSwitch(Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp))
+        val words = ContactWords(friends = me.friends == true)
         me.paused?.let { paused ->
             SwitchPanel(
                 "Take a break",
-                if (paused) "You're hidden from Discover. Only your matches, and people you've sent an interest to or got one from, still see you."
-                else "Hides you from Discover until you come back. Your matches and chats stay.",
+                if (paused) words.onBreak
+                else words.takeBreak,
                 // Shows where it's going while the server is told.
                 on = paused != changingBreak, enabled = !changingBreak, onChange = onBreak,
                 modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp),
@@ -131,7 +133,7 @@ fun MeScreen(
             val only = me.checkedOnly == true
             SwitchPanel(
                 "Verified people only",
-                if (only) "You and people without the badge can't find each other. Your matches, and interests still waiting for an answer, stay."
+                if (only) words.verifiedOnly
                 else "Only see people with the \"Verified\" badge, and only be seen by them.",
                 on = only != changingCheckedOnly, enabled = !changingCheckedOnly, onChange = onCheckedOnly,
                 modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp),

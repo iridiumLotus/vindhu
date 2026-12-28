@@ -1,5 +1,7 @@
 package org.vindhu.app.ui.screens
 
+import org.vindhu.app.ui.contactWords
+import org.vindhu.app.ui.ContactWords
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -51,7 +53,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.layout.Box
 
 @Composable
-fun ChatsScreen(onOpen: (Match) -> Unit, autoOpen: Int?, onAutoOpened: () -> Unit) {
+fun ChatsScreen(friends: Boolean, onOpen: (Match) -> Unit, autoOpen: Int?, onAutoOpened: () -> Unit) {
     val repo = LocalContainer.current.repository
     val palette = LocalPalette.current
     val matches = rememberLoader { repo.matches() }
@@ -79,7 +81,7 @@ fun ChatsScreen(onOpen: (Match) -> Unit, autoOpen: Int?, onAutoOpened: () -> Uni
         when {
             state is Loadable.Failed -> ErrorRetry(state.message, onRetry = matches::retry)
             list == null -> Loading()
-            list.isEmpty() -> CenteredMessage("No matches yet", "When an interest is accepted, you can chat here for free.")
+            list.isEmpty() -> ContactWords(friends).let { CenteredMessage(it.noChats, it.aboutChats) }
             else -> LazyColumn(
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = underTabBar(100.dp)),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -101,7 +103,7 @@ fun ChatsScreen(onOpen: (Match) -> Unit, autoOpen: Int?, onAutoOpened: () -> Uni
                                     when {
                                         m.id in waiting -> "Waiting for ${m.profile.displayName} to open their chats"
                                         isNew -> "New message"
-                                        m.roomId == null -> "New match · say salaam"
+                                        m.roomId == null -> contactWords(m.profile).newChat
                                         else -> listOf("${m.profile.age}", m.profile.island).filter { it.isNotBlank() }.joinToString(" · ")
                                     },
                                     style = MaterialTheme.typography.bodySmall,

@@ -1,5 +1,8 @@
 package org.vindhu.app.ui.screens
 
+import androidx.compose.material.icons.outlined.WavingHand
+import org.vindhu.app.ui.contactWords
+import org.vindhu.app.ui.ContactWords
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.foundation.border
@@ -26,6 +29,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.outlined.Verified
 import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.Group
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.School
@@ -258,17 +262,16 @@ fun DiscoverScreen(
         memory.remove(p.id)
         if (openId == p.id) openId = null
     }
+    val words = ContactWords(friends)
     fun interest(p: Profile) {
         scope.launch {
             runCatching { repo.sendInterest(p.id) }
                 .onSuccess {
                     remove(p)
                     if (it.status == "matched") onMatch()
-                    snackbar.notice(
-                        if (it.status == "matched") "It's a match. Say salaam in Chats" else "Interest sent. If they feel the same, it's a match",
-                    )
+                    snackbar.notice(if (it.status == "matched") words.matched else words.sent)
                 }
-                .onFailure { if (it.isGone) remove(p); snackbar.notice(it.interestMessage()) }
+                .onFailure { if (it.isGone) remove(p); snackbar.notice(it.interestMessage(words.tooMany)) }
         }
     }
     fun favorite(p: Profile, fav: Boolean) {
@@ -670,7 +673,8 @@ fun ProfileCard(
                     if (onInterest != null || onFavorite != null) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             if (onInterest != null) {
-                                ActionButton("I'm interested", onInterest, Modifier.weight(1f), prominent = true, icon = Icons.Outlined.FavoriteBorder)
+                                val words = contactWords(profile)
+                                ActionButton(words.ask, onInterest, Modifier.weight(1f), prominent = true, icon = if (words.friends) Icons.Outlined.WavingHand else Icons.Outlined.FavoriteBorder)
                             }
                             if (onFavorite != null) {
                                 Spacer(Modifier.width(12.dp))
@@ -750,7 +754,7 @@ internal fun FactFlow(profile: Profile, wrap: Boolean = false, onVerified: (() -
         if (profile.job.isNotBlank()) FactChip(Icons.Outlined.WorkOutline, profile.job, wrap)
         if (profile.education.isNotBlank()) FactChip(Icons.Outlined.School, profile.education, wrap)
         FactChip(Icons.Outlined.Person, profile.maritalLabel())
-        FactChip(Icons.Outlined.FavoriteBorder, seeking(profile.lookingFor))
+        FactChip(if (profile.lookingFor == "friendship") Icons.Outlined.Group else Icons.Outlined.FavoriteBorder, seeking(profile.lookingFor))
     }
 }
 

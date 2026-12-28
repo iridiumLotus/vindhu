@@ -5,6 +5,7 @@ struct ChatView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.viewer) private var viewer
     var match: Match
     var autoVerify = false
     /// The match is over (unmatched or blocked here).
@@ -259,12 +260,14 @@ struct ChatView: View {
         .fullScreenCover(item: $viewing) { PhotoViewer(photo: $0).environment(model) }
     }
 
+    private var words: ContactWords { ContactWords(match.profile, viewer: viewer?.wrappedValue) }
+
     /// At the top of every chat: an ID check is optional and says little about someone, so say how to stay safe.
     private var safetyNote: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("Stay safe").font(.footnote.weight(.semibold))
-            Text((current.profile.idChecked == true ? "Their name, age and sex match their ID card. That doesn't show they're single or honest. " : "Vindhu hasn't checked who this person is. ")
-                + "Never send money to a match. Be careful if someone soon asks you to chat on another app. Meet in a public place or with family.")
+            Text((current.profile.idChecked == true ? words.idNote + " " : "Vindhu hasn't checked who this person is. ")
+                + "\(words.safety) Be careful if someone soon asks you to chat on another app. Meet in a public place or with family.")
                 .font(.footnote)
                 .foregroundStyle(Palette.muted)
         }
@@ -317,7 +320,7 @@ struct ChatView: View {
                     }
                     Button("Report", systemImage: "flag") { reporting = true }
                     if !ended {
-                        Button("Unmatch", systemImage: "heart.slash") { confirmUnmatch = true }
+                        Button(words.leave, systemImage: words.friends ? "person.badge.minus" : "heart.slash") { confirmUnmatch = true }
                     }
                     Button("Block", systemImage: "hand.raised", role: .destructive) { confirmBlock = true }
                 } label: {
@@ -476,17 +479,17 @@ struct ChatView: View {
             Button("Report") { reporting = true }
             Button("OK", role: .cancel) { dismiss() }
         } message: {
-            Text("\(match.profile.displayName) is no longer your match, so the chat is closed.")
+            Text("\(words.over(match.profile.displayName)), so the chat is closed.")
         }
-        .alert("Unmatch \(match.profile.displayName)?", isPresented: $confirmUnmatch) {
-            Button("Unmatch", role: .destructive) {
+        .alert(words.leaveTitle(match.profile.displayName), isPresented: $confirmUnmatch) {
+            Button(words.leave, role: .destructive) {
                 Task {
                     do {
                         try await model.repository.unmatch(match.id)
                         onLeftMatch()
                         dismiss()
                     } catch {
-                        self.error = friendlyMessage(error, fallback: "Couldn't unmatch. Try again.")
+                        self.error = friendlyMessage(error, fallback: words.leaveFailed)
                     }
                 }
             }
@@ -599,7 +602,7 @@ struct ChatView: View {
     private var composer: some View {
         VStack(spacing: 8) {
         if ended {
-            Text("This chat has ended. \(match.profile.displayName) is no longer your match.")
+            Text("This chat has ended. \(words.over(match.profile.displayName)).")
                 .font(.footnote)
                 .foregroundStyle(Palette.muted)
                 .padding(16)

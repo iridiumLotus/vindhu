@@ -44,9 +44,9 @@ fun Throwable.userMessage(fallback: String = "Something went wrong. Try again.")
 }
 
 /** Why an interest couldn't be sent: the daily limit isn't a connection problem. */
-fun Throwable.interestMessage(): String =
+fun Throwable.interestMessage(tooMany: String): String =
     when {
-        this is ApiException && status == 429 -> "You've sent a lot of interests today. You can send more tomorrow."
+        this is ApiException && status == 429 -> tooMany
         isGone -> "This person isn't available any more."
         else -> userMessage("Couldn't send. Check your connection and try again.")
     }

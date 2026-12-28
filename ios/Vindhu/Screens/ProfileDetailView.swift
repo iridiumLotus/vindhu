@@ -187,7 +187,7 @@ struct ProfileDetailView: View {
                         if !profile.job.isBlank { FactChip(icon: "briefcase", text: profile.job, wraps: true) }
                         if !profile.education.isBlank { FactChip(icon: "graduationcap", text: profile.education, wraps: true) }
                         FactChip(icon: "person", text: profile.maritalLabel, wraps: true)
-                        FactChip(icon: "heart", text: seekingPhrase(profile.lookingFor), wraps: true)
+                        FactChip(icon: profile.lookingFor == "friendship" ? "person.2" : "heart", text: seekingPhrase(profile.lookingFor), wraps: true)
                     }
                     if !profile.about.isBlank {
                         Text(profile.about)
@@ -263,6 +263,8 @@ struct ProfileDetailView: View {
         .noticeHost(notices)
     }
 
+    private var words: ContactWords { ContactWords(profile, viewer: viewer?.wrappedValue) }
+
     private var actions: some View {
         GlassEffectContainer(spacing: 12) {
             HStack(spacing: 12) {
@@ -270,16 +272,16 @@ struct ProfileDetailView: View {
                     Button(action: onDecline) { wide("Decline", "xmark") }.buttonStyle(.glass)
                 }
                 if let onAccept {
-                    Button(action: onAccept) { wide("Accept", "checkmark") }.buttonStyle(.primary)
+                    Button(action: onAccept) { wide(words.accept, "checkmark") }.buttonStyle(.primary)
                 }
-                if let line = profile.contactLine {
+                if let line = words.line(profile.contact) {
                     Text(line).font(.subheadline).foregroundStyle(Palette.muted).frame(maxWidth: .infinity, alignment: .leading)
                 }
                 if let onInterest {
-                    Button(action: onInterest) { wide("I'm interested", "heart") }.buttonStyle(.primary)
+                    Button(action: onInterest) { wide(words.ask, words.friends ? "hand.wave" : "heart") }.buttonStyle(.primary)
                 }
                 if let onWithdraw {
-                    Button(action: onWithdraw) { wide("Withdraw interest", "arrow.uturn.backward") }.buttonStyle(.glass)
+                    Button(action: onWithdraw) { wide(words.withdraw, "arrow.uturn.backward") }.buttonStyle(.glass)
                 }
                 if let onFavorite {
                     let fav = profile.favorite == true

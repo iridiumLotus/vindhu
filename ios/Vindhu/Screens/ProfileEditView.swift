@@ -178,7 +178,7 @@ struct ProfileEditView: View {
     private var form: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                Text("Shown to people you might match with. Please write in English letters.").foregroundStyle(Palette.muted)
+                Text("\(ContactWords(friends: existing?.friends == true).shownTo) Please write in English letters.").foregroundStyle(Palette.muted)
                 if existing == nil {
                     Text("Profiles have no photos. People see a flower instead. Later you can choose another flower or a sea picture. You can only send photos in a chat, after you match.").foregroundStyle(Palette.muted)
                 }

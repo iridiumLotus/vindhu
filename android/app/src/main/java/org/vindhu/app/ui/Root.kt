@@ -1,5 +1,6 @@
 package org.vindhu.app.ui
 
+import androidx.compose.material.icons.rounded.WavingHand
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -168,7 +169,7 @@ fun VindhuRoot(vm: AppViewModel) {
                     if (vm.offeringIdCheck) {
                         GetVerifiedFlow(vm, s.me)
                     } else {
-                        MainScaffold(vm, s)
+                        CompositionLocalProvider(LocalMyGender provides s.me.gender) { MainScaffold(vm, s) }
                         // Over every screen, so a match's verification request shows wherever you are.
                         org.vindhu.app.ui.screens.VerificationOverlay(vm.container.chat)
                         org.vindhu.app.ui.screens.NotificationDialogs()
@@ -364,6 +365,7 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
                     )
                     Tab.Interests -> InterestsScreen(
                         notices, work,
+                        friends = me.friends == true,
                         reload = broughtBack,
                         onBroughtBack = { broughtBack++ },
                         onMatched = { matchedNow++; tab = Tab.Chats },
@@ -374,6 +376,7 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
                         onWaiting = { waiting = it },
                     )
                     Tab.Chats -> ChatsScreen(
+                        friends = me.friends == true,
                         onOpen = { overlay = Overlay.Chat(it) },
                         autoOpen = openChat,
                         onAutoOpened = { openChat = null },
@@ -407,6 +410,7 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
         }
         TabBar(
             selected = tab,
+            friends = me.friends == true,
             onSelect = { tab = it },
             dots = buildMap {
                 if (waiting) put(Tab.Interests, "waiting for your answer")
@@ -502,7 +506,7 @@ private val OverlaySaver = Saver<Overlay?, String>(
  * refracts more than it blurs, so text scrolling underneath stayed readable through it.
  */
 @Composable
-private fun TabBar(selected: Tab, onSelect: (Tab) -> Unit, dots: Map<Tab, String>, modifier: Modifier = Modifier) {
+private fun TabBar(selected: Tab, friends: Boolean, onSelect: (Tab) -> Unit, dots: Map<Tab, String>, modifier: Modifier = Modifier) {
     val palette = LocalPalette.current
     // Narrower on a very small screen, so the last tab isn't squeezed.
     val itemWidth = ((LocalConfiguration.current.screenWidthDp.dp - 34.dp) / Tab.entries.size).coerceAtMost(82.dp)
@@ -528,6 +532,7 @@ private fun TabBar(selected: Tab, onSelect: (Tab) -> Unit, dots: Map<Tab, String
                 Tab.entries.forEach { t ->
                     val active = t == selected
                     val dot = dots[t]
+                    val label = if (t == Tab.Interests) ContactWords(friends).tab else t.label
                     Column(
                         Modifier
                             .width(itemWidth)
@@ -538,13 +543,13 @@ private fun TabBar(selected: Tab, onSelect: (Tab) -> Unit, dots: Map<Tab, String
                                 indication = null,
                                 role = Role.Tab,
                             ) { onSelect(t) }
-                            .semantics { if (dot != null) contentDescription = "${t.label}, $dot" },
+                            .semantics { if (dot != null) contentDescription = "$label, $dot" },
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
                     ) {
                         Box {
                             Icon(
-                                t.icon,
+                                if (t == Tab.Interests && friends) Icons.Rounded.WavingHand else t.icon,
                                 contentDescription = null,
                                 tint = if (active) palette.accent else palette.textMuted,
                                 modifier = Modifier.size(22.dp),
@@ -553,7 +558,7 @@ private fun TabBar(selected: Tab, onSelect: (Tab) -> Unit, dots: Map<Tab, String
                         }
                         CompositionLocalProvider(LocalDensity provides labelDensity) {
                             Text(
-                                t.label,
+                                label,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (active) palette.accent else palette.textMuted,
                                 textAlign = TextAlign.Center,

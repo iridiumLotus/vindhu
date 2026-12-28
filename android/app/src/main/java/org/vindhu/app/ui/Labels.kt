@@ -1,5 +1,7 @@
 package org.vindhu.app.ui
 
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.Composable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChildCare
 import androidx.compose.material.icons.outlined.DirectionsBoat
@@ -84,6 +86,66 @@ fun friendshipNote(gender: String, maritalStatus: String, lookingFor: String): S
 
 /** The same for someone who chose it when it still meant the opposite gender, and hasn't said yet what they want now. */
 const val OLD_FRIENDSHIP_NOTE = "Friendship is now with your own gender. Tap it again to go ahead, or choose something else. Until then, nothing changes for you."
+
+/**
+ * What asking someone, and being answered, is called. Two people of the same gender only ever meet
+ * to be friends, so for them it isn't an interest and a match.
+ */
+class ContactWords(val friends: Boolean) {
+    private fun say(marriage: String, friends: String) = if (this.friends) friends else marriage
+
+    val tab get() = say("Interests", "Hellos")
+    /** The button on someone's profile. */
+    val ask get() = say("I'm interested", "Say hello")
+    val sent get() = say("Interest sent. If they feel the same, it's a match", "Hello sent. If they say hello back, you can chat")
+    /** On the profile of someone already asked. */
+    val sentLine get() = say("Interest sent", "Hello sent")
+    val matched get() = say("It's a match. Say salaam in Chats", "You're connected. Say salaam in Chats")
+    val matchedLine get() = say("You're matched. Say salaam in Chats", "You're connected. Say salaam in Chats")
+    val tooMany get() = say("You've sent a lot of interests today. You can send more tomorrow.", "You've said hello to a lot of people today. You can say hello to more people tomorrow.")
+    val withdraw get() = say("Withdraw interest", "Take back hello")
+    val withdrawn get() = say("Interest withdrawn.", "Hello taken back.")
+    val gone get() = say("This interest is no longer waiting.", "This hello is no longer waiting.")
+    val answerHint get() = say("Accept an interest to start chatting", "Say hello back to start chatting")
+    val noneReceived get() = say("No new interests", "No new hellos")
+    val aboutReceived get() = say("When someone sends you an interest, it shows up here.", "When someone says hello to you, it shows up here.")
+    val aboutSent get() = say("Interests you send wait here until they're answered. Not everyone says yes.", "Your hellos wait here until they're answered. Not everyone says hello back.")
+    val accept get() = say("Accept", "Say hello back")
+    /** What happens after accepting. */
+    val accepted get() = say("You'll be matched and can chat.", "You'll be connected and can chat.")
+    val noChats get() = say("No matches yet", "No chats yet")
+    val aboutChats get() = say("When an interest is accepted, you can chat here for free.", "When a hello is answered, you can chat here for free.")
+    val newChat get() = say("New match · say salaam", "Connected · say salaam")
+    val safety get() = say("Never send money to a match.", "Never send money to someone you only know from Vindhu.")
+    val notAccepted get() = say("Couldn't accept. Check your connection and try again.", "Couldn't say hello. Check your connection and try again.")
+    val notWithdrawn get() = say("Couldn't withdraw. Check your connection and try again.", "Couldn't take that back. Check your connection and try again.")
+    val shownTo get() = say("Shown to people you might match with.", "Shown to people you might meet.")
+    val idNote get() = say("Their name, age and sex match their ID card. That doesn't show they're single or honest.", "Their name, age and sex are the ones on their ID card. That doesn't show they're honest.")
+    val leave get() = say("Unmatch", "Disconnect")
+    val leaveFailed get() = say("Couldn't unmatch. Try again.", "Couldn't disconnect. Try again.")
+    val onBreak get() = say("You're hidden from Discover. Only your matches, and people you've sent an interest to or got one from, still see you.", "You're hidden from Discover. Only people you can chat with, and people you've said hello to or got a hello from, still see you.")
+    val takeBreak get() = say("Hides you from Discover until you come back. Your matches and chats stay.", "Hides you from Discover until you come back. Your chats stay.")
+    val verifiedOnly get() = say("You and people without the badge can't find each other. Your matches, and interests still waiting for an answer, stay.", "You and people without the badge can't find each other. Your chats, and hellos still waiting for an answer, stay.")
+
+    fun acceptTitle(name: String) = say("Accept ${name}'s interest?", "Say hello back to $name?")
+    fun acceptLabel(name: String) = say("Accept $name", "Say hello back to $name")
+    fun leaveTitle(name: String) = say("Unmatch $name?", "Disconnect from $name?")
+    fun over(name: String) = say("$name is no longer your match", "You and $name are no longer connected")
+
+    /** Shown instead of [ask] to someone already asked or matched. */
+    fun line(contact: String?): String? = when (contact) {
+        "matched" -> matchedLine
+        "sent" -> sentLine
+        else -> null
+    }
+}
+
+/** The gender of the person using the app. Empty outside the tabs. */
+val LocalMyGender = staticCompositionLocalOf { "" }
+
+/** The words between the person using the app and [other]. */
+@Composable
+fun contactWords(other: Profile) = ContactWords(friends = other.gender == LocalMyGender.current)
 
 /** What to ask before saving when status and "looking for" don't fit together; null when they do. */
 fun statusMismatch(gender: String, maritalStatus: String, lookingFor: String): String? = when {

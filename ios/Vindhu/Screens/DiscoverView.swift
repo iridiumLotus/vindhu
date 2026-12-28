@@ -277,14 +277,15 @@ struct DiscoverView: View {
     }
 
     private func sendInterest(_ p: Profile) async {
+        let words = ContactWords(friends: friends)
         do {
             let r = try await model.repository.sendInterest(p.id)
             remove(p)
             if r.status == "matched" { onMatch() }
-            notices.show(r.status == "matched" ? "It's a match. Say salaam in Chats" : "Interest sent. If they feel the same, it's a match")
+            notices.show(r.status == "matched" ? words.matched : words.sent)
         } catch {
             if isGone(error) { remove(p) }
-            notices.show(interestMessage(error))
+            notices.show(words.notSent(error))
         }
     }
 
@@ -417,6 +418,7 @@ private struct FilterSheet: View {
 /// The profile card: the person's flower or sea art fills the card, and their name, quick facts
 /// and own words sit on the dark fade at the bottom. The art is the one bright thing on the screen.
 struct ProfileCard: View {
+    @Environment(\.viewer) private var viewer
     var profile: Profile
     var onInterest: (() -> Void)?
     var onFavorite: ((Bool) -> Void)?
@@ -508,7 +510,7 @@ struct ProfileCard: View {
                     if !profile.job.isBlank { FactChip(icon: "briefcase", text: profile.job) }
                     if !profile.education.isBlank { FactChip(icon: "graduationcap", text: profile.education) }
                     FactChip(icon: "person", text: profile.maritalLabel)
-                    FactChip(icon: "heart", text: seekingPhrase(profile.lookingFor))
+                    FactChip(icon: profile.lookingFor == "friendship" ? "person.2" : "heart", text: seekingPhrase(profile.lookingFor))
                 }
             } }
             if about, !profile.about.isBlank {
@@ -538,8 +540,9 @@ struct ProfileCard: View {
             if onInterest != nil || onFavorite != nil {
                 HStack(spacing: 12) {
                     if let onInterest {
+                        let words = ContactWords(profile, viewer: viewer?.wrappedValue)
                         Button(action: onInterest) {
-                            Label("I'm interested", systemImage: "heart")
+                            Label(words.ask, systemImage: words.friends ? "hand.wave" : "heart")
                                 .font(.headline)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 4)

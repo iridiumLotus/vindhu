@@ -25,6 +25,8 @@ object DemoData {
     /** The others looking for friends: those the other demo is shown. */
     val friendProfiles get() = (if (asWoman) Men.profiles else Women.profiles).take(3).map { it.copy(id = "f" + it.id, lookingFor = "friendship") }
     val profiles get() = if (asWoman) Women.profiles else Men.profiles
+    /** One of them asked already. */
+    val receivedAsFriend get() = Interest(friendProfiles.last(), "pending", "2026-11-29T07:40:00Z")
     val received get() = if (asWoman) Women.received else Men.received
     val matches get() = if (asWoman) Women.matches else Men.matches
     val conversations: Map<String, List<ChatMessage>>

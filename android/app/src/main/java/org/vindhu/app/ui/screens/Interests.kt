@@ -1,5 +1,8 @@
 package org.vindhu.app.ui.screens
 
+import org.vindhu.app.ui.LocalMyGender
+import org.vindhu.app.ui.contactWords
+import org.vindhu.app.ui.ContactWords
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -74,6 +77,8 @@ fun InterestsScreen(
     /** Shared with the other tabs, and [scope] too, so Undo still works after changing tab. */
     snackbar: SnackbarHostState,
     scope: CoroutineScope,
+    /** I'm looking for friends: so is everyone who asks me, or is asked. */
+    friends: Boolean = false,
     /** Goes up when the list should be loaded again. */
     reload: Int = 0,
     /** An interest is waiting again, but this list was closed meanwhile. */
@@ -89,6 +94,8 @@ fun InterestsScreen(
 ) {
     val repo = LocalContainer.current.repository
     val palette = LocalPalette.current
+    val words = ContactWords(friends)
+    val myGender = LocalMyGender.current
     // False once this list is closed; what was tapped here may finish later.
     val open = remember { AtomicBoolean(true) }
     DisposableEffect(Unit) { onDispose { open.set(false) } }
@@ -118,7 +125,7 @@ fun InterestsScreen(
         if (rows.none { it.id == p.id }) return
         drop(p)
         onMatch()
-        snackbar.notice("This interest is no longer waiting.")
+        snackbar.notice(words.gone)
     }
     fun accept(p: Profile) {
         scope.launch {
@@ -127,9 +134,9 @@ fun InterestsScreen(
                     drop(p)
                     onAnswered(p.id)
                     // Only takes you to Chats from here, not away from another tab.
-                    if (open.get()) onMatched() else { onMatch(); snackbar.notice("It's a match. Say salaam in Chats") }
+                    if (open.get()) onMatched() else { onMatch(); snackbar.notice(words.matched) }
                 }
-                .onFailure { if (it.isGone) noLongerThere(p) else snackbar.notice(it.userMessage("Couldn't accept. Check your connection and try again.")) }
+                .onFailure { if (it.isGone) noLongerThere(p) else snackbar.notice(it.userMessage(words.notAccepted)) }
         }
     }
     fun decline(p: Profile) {
@@ -155,11 +162,12 @@ fun InterestsScreen(
     fun withdraw(p: Profile) {
         scope.launch {
             runCatching { repo.withdrawInterest(p.id) }
-                .onSuccess { drop(p); onWithdrawn(); snackbar.notice("Interest withdrawn.") }
-                .onFailure { if (it.isGone) noLongerThere(p) else snackbar.notice(it.userMessage("Couldn't withdraw. Check your connection and try again.")) }
+                .onSuccess { drop(p); onWithdrawn(); snackbar.notice(words.withdrawn) }
+                .onFailure { if (it.isGone) noLongerThere(p) else snackbar.notice(it.userMessage(words.notWithdrawn)) }
         }
     }
     fun interest(p: Profile) {
+        val between = ContactWords(friends = p.gender == myGender)
         scope.launch {
             runCatching { repo.sendInterest(p.id) }
                 .onSuccess {
@@ -168,11 +176,9 @@ fun InterestsScreen(
                     if (at >= 0) rows[at] = p.copy(contact = it.status)
                     onAnswered(p.id)
                     if (it.status == "matched") onMatch()
-                    snackbar.notice(
-                        if (it.status == "matched") "It's a match. Say salaam in Chats" else "Interest sent. If they feel the same, it's a match",
-                    )
+                    snackbar.notice(if (it.status == "matched") between.matched else between.sent)
                 }
-                .onFailure { if (it.isGone) drop(p); snackbar.notice(it.interestMessage()) }
+                .onFailure { if (it.isGone) drop(p); snackbar.notice(it.interestMessage(between.tooMany)) }
         }
     }
     fun unfavourite(p: Profile) {
@@ -199,9 +205,9 @@ fun InterestsScreen(
 
     Column(Modifier.fillMaxSize()) {
         ScreenHeader(
-            "Interests",
+            words.tab,
             when (tab) {
-                InterestTab.Received -> "Accept an interest to start chatting"
+                InterestTab.Received -> words.answerHint
                 InterestTab.Sent -> "Waiting for their answer"
                 InterestTab.Favourites -> "Only you can see who you star"
             },
@@ -215,13 +221,13 @@ fun InterestsScreen(
             state is Loadable.Failed -> ErrorRetry(state.message, onRetry = loader::retry)
             rows.isEmpty() -> CenteredMessage(
                 when (tab) {
-                    InterestTab.Received -> "No new interests"
+                    InterestTab.Received -> words.noneReceived
                     InterestTab.Sent -> "Nothing pending"
                     InterestTab.Favourites -> "No favourites yet"
                 },
                 when (tab) {
-                    InterestTab.Received -> "When someone sends you an interest, it shows up here."
-                    InterestTab.Sent -> "Interests you send wait here until they're answered. Not everyone says yes."
+                    InterestTab.Received -> words.aboutReceived
+                    InterestTab.Sent -> words.aboutSent
                     InterestTab.Favourites -> "Tap the star on a profile to keep it here."
                 },
             )
@@ -246,7 +252,7 @@ fun InterestsScreen(
                                 if (tab == InterestTab.Received) {
                                     Text(p.statusLine(), style = MaterialTheme.typography.bodySmall, color = palette.textMuted)
                                 }
-                                p.contactLine()?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = palette.accent) }
+                                contactWords(p).line(p.contact)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = palette.accent) }
                                 if (p.job.isNotBlank()) {
                                     Text(p.job, style = MaterialTheme.typography.bodySmall.merge(ContentDirection), color = palette.textMuted,
                                         maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -255,7 +261,7 @@ fun InterestsScreen(
                             if (tab == InterestTab.Received) {
                                 CircleButton(Icons.Rounded.Close, "Decline ${p.displayName}", { decline(p) })
                                 Spacer(Modifier.width(8.dp))
-                                CircleButton(Icons.Rounded.Check, "Accept ${p.displayName}", { accepting = p }, prominent = true)
+                                CircleButton(Icons.Rounded.Check, words.acceptLabel(p.displayName), { accepting = p }, prominent = true)
                             } else {
                                 Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = palette.textMuted)
                             }
@@ -284,7 +290,7 @@ fun InterestsScreen(
             InterestTab.Favourites -> ProfileDetail(
                 p.copy(favorite = true), onDismiss = { openId = null },
                 // Not to someone already asked or matched.
-                onInterest = if (p.contact == null) ({ interest(p) }) else null, contactLine = p.contactLine(), onFavorite = { if (!it) unfavourite(p) },
+                onInterest = if (p.contact == null) ({ interest(p) }) else null, onFavorite = { if (!it) unfavourite(p) },
                 onReport = { reporting = p }, onBlock = { block(p) }, notices = snackbar,
             )
         }
@@ -294,12 +300,12 @@ fun InterestsScreen(
     accepting?.let { p ->
         AlertDialog(
             onDismissRequest = { accepting = null },
-            title = { Text("Accept ${p.displayName}'s interest?") },
+            title = { Text(words.acceptTitle(p.displayName)) },
             text = {
                 val who = listOf("${p.age}", p.place()).filter { it.isNotBlank() }.joinToString(", ")
-                Text("$who. ${p.maritalLabel()}. ${seeking(p.lookingFor)}. ${if (p.idChecked) "Verified. " else ""}You'll be matched and can chat.")
+                Text("$who. ${p.maritalLabel()}. ${seeking(p.lookingFor)}. ${if (p.idChecked) "Verified. " else ""}${words.accepted}")
             },
-            confirmButton = { TextButton({ accepting = null; accept(p) }) { Text("Accept") } },
+            confirmButton = { TextButton({ accepting = null; accept(p) }) { Text(words.accept) } },
             dismissButton = {
                 TextButton({ accepting = null; openId = p.id }) { Text("See profile") }
                 TextButton({ accepting = null }) { Text("Cancel") }
@@ -314,12 +320,6 @@ fun InterestsScreen(
             scope.launch { snackbar.notice(message) }
         }
     }
-}
-
-private fun Profile.contactLine(): String? = when (contact) {
-    "matched" -> "You're matched. Say salaam in Chats"
-    "sent" -> "Interest sent"
-    else -> null
 }
 
 /** Their status, and that they're looking for another wife when they are: worth knowing before accepting. */

@@ -13,7 +13,7 @@ struct BlockedView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                Text("If you unblock someone, you can see each other in Discover again. Your old match and chat don't come back.")
+                Text("If you unblock someone, you can see each other in Discover again. Your old chat doesn't come back.")
                     .font(.subheadline)
                     .foregroundStyle(Palette.muted)
                     .padding(.horizontal, 6)
