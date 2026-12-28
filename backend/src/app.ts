@@ -506,8 +506,9 @@ export async function buildApp(deps: AppDeps) {
    * room is queued and the sweep below keeps trying until the homeserver no longer has it.
    */
   /**
-   * With REVIEW_CONTACTS set, the store review account may only see and reach these accounts'
-   * emails; null when it isn't the review account or there is no limit.
+   * With REVIEW_CONTACTS set, the store review account may only contact these accounts' emails: it
+   * sees everyone Discover would show it, but its interests and reports about anyone else go nowhere.
+   * Null when it isn't the review account or there is no limit.
    */
   async function reviewerLimit(uid: string): Promise<string[] | null> {
     if (!config.reviewEmail || !config.reviewContacts?.length) return null;
@@ -1399,22 +1400,20 @@ export async function buildApp(deps: AppDeps) {
          AND NOT EXISTS (SELECT 1 FROM hides h WHERE h.user_id = $1 AND h.target_id = p.user_id AND h.created_at > now() - interval '90 days')
          AND date_part('year', age(p.birth_date)) BETWEEN $3 AND $4
          AND ($5::text IS NULL OR p.atoll = $5)
-         AND ($11::text[] IS NULL OR p.marital_status = ANY($11))
-         AND ($12::text[] IS NULL OR p.looking_for = ANY($12))
+         AND ($10::text[] IS NULL OR p.marital_status = ANY($10))
+         AND ($11::text[] IS NULL OR p.looking_for = ANY($11))
          -- One of us only wants verified people: then only if the other is.
-         AND (NOT p.checked_only OR $14::boolean) AND (NOT $15::boolean OR p.id_checked_at IS NOT NULL)
+         AND (NOT p.checked_only OR $13::boolean) AND (NOT $14::boolean OR p.id_checked_at IS NOT NULL)
          -- The store reviewers' account never shows up for real users.
          AND ($7::text IS NULL OR u.email IS DISTINCT FROM $7)
          -- Our own test accounts show up only for each other and the store reviewers.
-         AND (u.email IS NULL OR u.email <> ALL($13::text[])
-           OR EXISTS (SELECT 1 FROM users v WHERE v.id = $1 AND (v.email = ANY($13) OR v.email = $7)))
-         -- With REVIEW_CONTACTS set, the reviewers see only our own test accounts.
-         AND ($10::text[] IS NULL OR u.email = ANY($10))
+         AND (u.email IS NULL OR u.email <> ALL($12::text[])
+           OR EXISTS (SELECT 1 FROM users v WHERE v.id = $1 AND (v.email = ANY($12) OR v.email = $7)))
          -- Keyset paging: everything after the last profile of the previous page.
          AND ($8::timestamp IS NULL OR (p.updated_at AT TIME ZONE 'UTC', p.user_id) < ($8::timestamp, $9::uuid))
        ORDER BY p.updated_at DESC, p.user_id DESC
        LIMIT $6`,
-      [req.uid, want, q.minAge, q.maxAge, q.atoll ?? null, q.limit, config.reviewEmail, afterTime, afterId, (await reviewerLimit(req.uid)) ?? null,
+      [req.uid, want, q.minAge, q.maxAge, q.atoll ?? null, q.limit, config.reviewEmail, afterTime, afterId,
         q.maritalStatus ?? null, q.lookingFor ?? null, config.hiddenEmails ?? [], me.id_checked, me.checked_only],
     );
     const last = rows.length === q.limit ? cursors.seal(rows[rows.length - 1].cursor) : null;
@@ -1428,7 +1427,7 @@ export async function buildApp(deps: AppDeps) {
     if (await isBlockedEitherWay(req.uid, id)) return reply.code(404).send({ error: "not_found" });
     const p = await myProfile(id);
     // Like Discover: only profiles you could be shown there (or your own).
-    if (!p || (id !== req.uid && p.gender === me.gender) || (await isBanned(id)) || !(await reviewerMayReach(req.uid, id)) || (await outOfSight(req.uid, id)) || (await keptApart(req.uid, id))) {
+    if (!p || (id !== req.uid && p.gender === me.gender) || (await isBanned(id)) || (await outOfSight(req.uid, id)) || (await keptApart(req.uid, id))) {
       return reply.code(404).send({ error: "not_found" });
     }
     return publicProfile(p, await nameVisibleTo(id, req.uid));
@@ -1604,7 +1603,7 @@ export async function buildApp(deps: AppDeps) {
     const me = await myProfile(req.uid);
     if (!me) return reply.code(409).send({ error: "profile_required" });
     const them = await myProfile(target);
-    if (!them || them.gender === me.gender || (await isBanned(target)) || (await isBlockedEitherWay(req.uid, target)) || !(await reviewerMayReach(req.uid, target)) || (await outOfSight(req.uid, target)) || (await keptApart(req.uid, target))) {
+    if (!them || them.gender === me.gender || (await isBanned(target)) || (await isBlockedEitherWay(req.uid, target)) || (await outOfSight(req.uid, target)) || (await keptApart(req.uid, target))) {
       return reply.code(404).send({ error: "not_found" });
     }
     await db.query("INSERT INTO favorites (user_id, target_id) VALUES ($1, $2) ON CONFLICT DO NOTHING", [req.uid, target]);
@@ -1634,9 +1633,8 @@ export async function buildApp(deps: AppDeps) {
              OR (i.from_user = p.user_id AND i.to_user = $1 AND (i.status = 'pending' OR (i.status = 'declined' AND i.declined_at > now() - interval '5 minutes'))))
            OR EXISTS (SELECT 1 FROM matches m WHERE (m.user_a = $1 AND m.user_b = p.user_id) OR (m.user_b = $1 AND m.user_a = p.user_id)))
          AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.blocker = $1 AND b.blocked = p.user_id) OR (b.blocker = p.user_id AND b.blocked = $1))
-         AND ($2::text[] IS NULL OR u.email = ANY($2::text[]))
        ORDER BY f.created_at DESC`,
-      [req.uid, await reviewerLimit(req.uid)],
+      [req.uid],
     );
     return { profiles: rows.map((r) => publicProfile(r)) };
   });
@@ -1837,8 +1835,7 @@ export async function buildApp(deps: AppDeps) {
   app.post("/v1/blocks/:id", { preHandler: authenticate, config: { rateLimit: { max: 30, timeWindow: "1 hour", keyGenerator: perAccount } } }, async (req, reply) => {
     const target = uuid.parse((req.params as { id: string }).id);
     if (target === req.uid) return reply.code(400).send({ error: "self" });
-    // The same answer whether or not the account exists (or the review account may reach it).
-    if (!(await reviewerMayReach(req.uid, target))) return { blocked: true };
+    // The same answer whether or not the account exists.
     const ended = await pairTurn(req.uid, target, async () => {
       // Listed only if I could open their profile at this moment. Otherwise blocking someone back would
       // show their name and card now, and that they're still here: so that it was they who blocked me.
@@ -1891,9 +1888,8 @@ export async function buildApp(deps: AppDeps) {
       `SELECT b.blocked AS id, b.shown_name AS name, b.shown_art AS art, b.shown_art_hue AS hue
        FROM blocks b JOIN users u ON u.id = b.blocked
        WHERE b.blocker = $1 AND b.listed AND NOT u.banned
-         AND ($2::text[] IS NULL OR u.email = ANY($2::text[]))
        ORDER BY b.created_at DESC`,
-      [req.uid, await reviewerLimit(req.uid)],
+      [req.uid],
     );
     return { blocked: rows.map((r) => ({ id: r.id, displayName: r.name ?? ANONYMOUS, art: r.art, artHue: r.hue })) };
   });

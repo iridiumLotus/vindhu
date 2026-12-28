@@ -612,7 +612,7 @@ describe("store review account", () => {
   it("only reaches the listed test accounts once REVIEW_CONTACTS is set", async () => {
     const limited = await buildApp({
       db, matrix,
-      config: { ...config, reviewEmail: "reviewer@hardening.test", reviewContacts: ["helper@hardening.test"] },
+      config: { ...config, reviewEmail: "reviewer@hardening.test", reviewContacts: ["helper@hardening.test"], hiddenEmails: ["helper@hardening.test"] },
     });
     try {
       const inj = async (method: string, url: string, token?: string, payload?: object) =>
@@ -630,24 +630,38 @@ describe("store review account", () => {
       const stranger = await signUp("stranger", "female");
       expect((await inj("POST", `/v1/interests/${stranger.id}`, reviewer.token)).status).toBe("sent");
       expect((await inj("GET", "/v1/interests", stranger.token)).interests).toHaveLength(0);
-      // Discover, profiles and reports only reach the test accounts too.
+      expect(await db.query("SELECT 1 FROM interests WHERE from_user = $1", [reviewer.id])).toHaveLength(0);
+      // It sees everyone, as any member with its profile would. Reports reach only the test accounts.
       const seen = (await inj("GET", "/v1/discover", reviewer.token)).profiles.map((p: { id: string }) => p.id);
       expect(seen).toContain(helper.id);
-      expect(seen).not.toContain(stranger.id);
+      expect(seen).toContain(stranger.id);
       const profile = await limited.inject({ method: "GET", url: `/v1/profiles/${stranger.id}`, remoteAddress: "10.7.1.1", headers: { authorization: `Bearer ${reviewer.token}` } });
-      expect(profile.statusCode).toBe(404);
+      expect(profile.statusCode).toBe(200);
       const before = (await db.query("SELECT 1 FROM reports WHERE reported = $1", [stranger.id])).length;
       expect((await inj("POST", "/v1/reports", reviewer.token, { userId: stranger.id, reason: "other" })).reported).toBe(true);
       expect(await db.query("SELECT 1 FROM reports WHERE reported = $1", [stranger.id])).toHaveLength(before);
-      // Favorites, accepting and incoming interests are limited the same way.
+      // Hidden names and breaks hold for it like for any member.
+      const others = async () => (await inj("GET", "/v1/discover", reviewer.token)).profiles.find((p: { id: string }) => p.id === stranger.id);
+      await db.query("UPDATE profiles SET name_hidden = true WHERE user_id = $1", [stranger.id]);
+      expect(await others()).toBeDefined();
+      expect(JSON.stringify(await others())).not.toContain("stranger");
+      expect(JSON.stringify(await inj("GET", `/v1/profiles/${stranger.id}`, reviewer.token))).not.toContain("stranger");
+      await inj("PUT", "/v1/me/break", stranger.token, { paused: true });
+      expect(await others()).toBeUndefined();
+      await inj("PUT", "/v1/me/break", stranger.token, { paused: false });
+      await db.query("UPDATE profiles SET name_hidden = false WHERE user_id = $1", [stranger.id]);
+      // Favorites are its own list: nobody hears of them.
       const fav = await limited.inject({ method: "PUT", url: `/v1/favorites/${stranger.id}`, remoteAddress: "10.7.1.2", headers: { authorization: `Bearer ${reviewer.token}` } });
-      expect(fav.statusCode).toBe(404);
-      // A favorite saved before the limit was switched on doesn't show either.
-      await db.query("INSERT INTO favorites (user_id, target_id) VALUES ($1, $2) ON CONFLICT DO NOTHING", [reviewer.id, stranger.id]);
-      expect((await inj("GET", "/v1/favorites", reviewer.token)).profiles.map((p: { id: string }) => p.id)).not.toContain(stranger.id);
-      // Blocking someone outside the limit (or no one at all) answers the same and changes nothing.
+      expect(fav.statusCode).toBe(200);
+      expect((await inj("GET", "/v1/favorites", reviewer.token)).profiles.map((p: { id: string }) => p.id)).toContain(stranger.id);
+      // Blocking works on anyone it sees, and can be taken back.
       expect((await inj("POST", `/v1/blocks/${stranger.id}`, reviewer.token)).blocked).toBe(true);
-      expect(await db.query("SELECT 1 FROM blocks WHERE blocker = $1", [reviewer.id])).toHaveLength(0);
+      expect((await inj("GET", "/v1/discover", reviewer.token)).profiles.map((p: { id: string }) => p.id)).not.toContain(stranger.id);
+      expect((await inj("GET", "/v1/blocks", reviewer.token)).blocked.map((b: { id: string }) => b.id)).toEqual([stranger.id]);
+      await inj("DELETE", `/v1/blocks/${stranger.id}`, reviewer.token);
+      expect((await inj("GET", "/v1/discover", reviewer.token)).profiles.map((p: { id: string }) => p.id)).toContain(stranger.id);
+      // The other way round nothing changes: members don't see it. Accepting and incoming interests stay limited.
+      expect((await inj("GET", "/v1/discover", stranger.token)).profiles.map((p: { id: string }) => p.id)).not.toContain(reviewer.id);
       expect((await inj("POST", `/v1/interests/${reviewer.id}`, stranger.token)).status).toBe("sent");
       expect((await inj("GET", "/v1/interests", reviewer.token)).interests).toHaveLength(0);
       await db.query("INSERT INTO interests (from_user, to_user, status) VALUES ($1, $2, 'pending') ON CONFLICT DO NOTHING", [stranger.id, reviewer.id]);
