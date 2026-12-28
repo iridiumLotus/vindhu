@@ -42,6 +42,13 @@ class AppViewModel(val container: AppContainer, launchDemo: DemoStart? = null) :
     /** Set when signed-out screens should open straight on the email step (see [signInAgain]). */
     var openSignIn by mutableStateOf(false)
 
+    /**
+     * Someone just made their profile: the "Verified" badge is offered once, before anything else opens. Not kept, so it never comes back.
+     * Above `init`, which sets it straight away.
+     */
+    var offeringIdCheck by mutableStateOf(false)
+        private set
+
     init {
         if (launchDemo != null) {
             startDemo(launchDemo)
@@ -73,10 +80,6 @@ class AppViewModel(val container: AppContainer, launchDemo: DemoStart? = null) :
 
     /** Null when the server doesn't offer ID checks. */
     var idCheck by mutableStateOf<IdCheckOffer?>(null)
-        private set
-
-    /** Someone just made their profile: the "Verified" badge is offered once, before anything else opens. Not kept, so it never comes back. */
-    var offeringIdCheck by mutableStateOf(false)
         private set
 
     fun idCheckOfferDone() { offeringIdCheck = false }
