@@ -90,7 +90,7 @@ export function privacyPage(contactEmail: string, siteUrl?: string, idChecksBy?:
     "Privacy policy",
     "What Vindhu collects, why, and what we can't see. Your chats are end-to-end encrypted.",
     `<h1>Privacy policy</h1>
-<p class="meta">Last updated 26 December 2026</p>
+<p class="meta">Last updated 28 December 2026</p>
 
 <p>Vindhu is an app for adults who are looking for marriage. This policy explains what we collect, why, and what we can't see. Vindhu is open source, so anyone can check that it does what this page says.</p>
 
