@@ -592,7 +592,7 @@ ${evidenceHtml(r, whole)}${closed}${actions}
 <div class="row"><span class="tag">${f.platform === "ios" ? "iOS" : "Android"} ${esc(f.app_version)}</span><span class="muted small">${esc(f.device)}, ${esc(f.system)}</span><span class="muted small">${esc(when(f.created_at))}</span></div>
 <p class="details">${esc(f.message)}</p>
 <p style="margin:10px 0 0" class="small">From: ${person(f.user_id, f.name, f.account_email)}</p>
-<p style="margin:2px 0 0" class="small">${f.email ? `Would like an answer at <a href="mailto:${encodeURIComponent(f.email).replace("%40", "@")}">${esc(f.email)}</a>` : `<span class="muted">Didn't ask for an answer</span>`}</p>
+<p style="margin:2px 0 0" class="small">${f.email ? `Would like an answer at <a href="mailto:${encodeURIComponent(f.email).replaceAll("%40", "@")}">${esc(f.email)}</a>` : `<span class="muted">Didn't ask for an answer</span>`}</p>
 ${f.done_at ? `<p class="small muted">Done ${esc(when(f.done_at))} by ${esc(f.done_by ?? "")}</p>` : `<div class="actions"><form method="post" action="/admin/feedback/${esc(f.id)}/done"><button type="submit">Done</button></form></div>`}
 </article>`;
       const title = done ? "Feedback that's done" : "Feedback";
