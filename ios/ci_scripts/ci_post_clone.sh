@@ -1,6 +1,6 @@
 #!/bin/sh
 # Xcode Cloud: the Xcode project is generated from project.yml, so make it before building.
-# Build numbers start at 1001, so they never meet the ones from GitHub Actions (run number + 100).
+# Build numbers start at 1001, so they never meet the ones from GitHub Actions (run number + 200).
 # Apple wants rising numbers within one version: upload a version from one of the two only.
 set -eu
 brew install xcodegen
