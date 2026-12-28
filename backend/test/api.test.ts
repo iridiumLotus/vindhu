@@ -1081,6 +1081,121 @@ describe("audit fixes", () => {
     expect((await call("GET", "/v1/discover?lookingFor=", man.token)).status).toBe(400);
   });
 
+  describe("looking for friends", () => {
+    const friends = { lookingFor: "friendship", friendsOwnGender: true };
+    const ids = (r: { body: { profiles: { id: string }[] } }) => r.body.profiles.map((p) => p.id);
+    const discover = async (who: { token: string }, query = "") => ids(await call("GET", `/v1/discover?limit=50${query}`, who.token));
+    const box = async (who: { token: string }, name: string) =>
+      (await call("GET", `/v1/interests?box=${name}`, who.token)).body.interests.map((i: { profile: { id: string } }) => i.profile.id);
+    const save = (who: { token: string }, profile: object) => call("PUT", "/v1/me/profile", who.token, profile);
+    const mine = async (who: { token: string }) => (await call("GET", "/v1/me", who.token)).body.profile;
+
+    it("is with your own gender, and apart from everyone else", async () => {
+      const [a, b] = [await signUp("fr1", { ...person("Friend A", "female"), ...friends }), await signUp("fr2", { ...person("Friend B", "female"), ...friends })];
+      const m = await signUp("fr3", { ...person("Friend M", "male"), ...friends });
+      const [bride, groom] = [await signUp("fr5", person("Bride", "female")), await signUp("fr6", person("Groom", "male"))];
+      expect(await discover(a)).toEqual([b.id]);
+      expect(await discover(m)).toEqual([]);
+      expect(await discover(groom)).toContain(bride.id);
+      for (const who of [a, b, m]) {
+        expect(await discover(groom)).not.toContain(who.id);
+        expect(await discover(bride)).not.toContain(who.id);
+      }
+      // Nor any other way, in either direction.
+      for (const [from, to] of [[groom, a], [a, groom], [bride, a], [a, bride], [m, a], [bride, m]]) {
+        expect((await call("GET", `/v1/profiles/${to.id}`, from.token)).status).toBe(404);
+        expect((await call("PUT", `/v1/favorites/${to.id}`, from.token)).status).toBe(404);
+        expect((await call("POST", `/v1/interests/${to.id}`, from.token)).status).toBe(404);
+      }
+      // Friends can do everything the others can.
+      expect((await call("GET", `/v1/profiles/${b.id}`, a.token)).status).toBe(200);
+      expect((await call("PUT", `/v1/favorites/${b.id}`, a.token)).status).toBe(200);
+      expect(ids(await call("GET", "/v1/favorites", a.token))).toEqual([b.id]);
+      expect((await call("POST", `/v1/interests/${b.id}`, a.token)).body).toEqual({ status: "sent" });
+      expect(await box(b, "received")).toEqual([a.id]);
+      expect((await call("POST", `/v1/interests/${a.id}/accept`, b.token)).body.status).toBe("matched");
+      // Blocking someone out of reach doesn't tell who they are.
+      await call("POST", `/v1/blocks/${m.id}`, bride.token);
+      expect((await call("GET", "/v1/blocks", bride.token)).body.blocked).toEqual([]);
+    });
+
+    it("is all a married woman can look for, whatever the app sends", async () => {
+      const groom = await signUp("mw1", person("Groom", "male"));
+      const wife = await signUp("mw2", { ...person("Wife", "female"), maritalStatus: "married", lookingFor: "marriage" });
+      expect(await mine(wife)).toMatchObject({ maritalStatus: "married", lookingFor: "friendship", friends: true });
+      // The gender in later saves counts for nothing, so it can't get round it either.
+      const again = await save(wife, { ...person("Wife", "male"), maritalStatus: "married", lookingFor: "second_wife" });
+      expect(again.body).toMatchObject({ gender: "female", lookingFor: "friendship", friends: true });
+      expect(await discover(groom)).not.toContain(wife.id);
+      expect(await discover(wife)).not.toContain(groom.id);
+      expect((await call("POST", `/v1/interests/${groom.id}`, wife.token)).status).toBe(404);
+      expect((await call("POST", `/v1/interests/${wife.id}`, groom.token)).status).toBe(404);
+      // A married man still looks for whom he says.
+      const man = await signUp("mw3", { ...person("Husband", "male"), maritalStatus: "married", lookingFor: "second_wife" });
+      expect(await mine(man)).toMatchObject({ lookingFor: "second_wife", friends: false });
+      // Not married after all: back among the others.
+      expect((await save(wife, person("Wife", "female"))).body).toMatchObject({ maritalStatus: "never_married", friends: false });
+      expect(await discover(groom)).toContain(wife.id);
+    });
+
+    it("leaves those who chose it before where they were, until their app has told them", async () => {
+      const him = await signUp("old1", { ...person("Earlier", "male"), lookingFor: "friendship" });
+      const [her, pal] = [await signUp("old2", person("Hers", "female")), await signUp("old3", { ...person("Pal", "male"), ...friends })];
+      expect(await mine(him)).toMatchObject({ lookingFor: "friendship", friends: false });
+      expect(await discover(her)).toContain(him.id);
+      expect(await discover(him)).toContain(her.id);
+      expect(await discover(pal)).not.toContain(him.id);
+      // Nobody else is told which of the two it is.
+      expect((await call("GET", `/v1/profiles/${him.id}`, her.token)).body.friends).toBeUndefined();
+      await save(him, { ...person("Earlier", "male"), ...friends });
+      expect(await discover(her)).not.toContain(him.id);
+      expect(await discover(pal)).toContain(him.id);
+      // Later saves from an older app don't put him back.
+      expect((await save(him, { ...person("Earlier", "male"), lookingFor: "friendship" })).body.friends).toBe(true);
+      expect((await save(him, { ...person("Earlier", "male"), lookingFor: "not_sure" })).body.friends).toBe(false);
+    });
+
+    it("puts open interests out of reach when one of the two changes, and keeps matches", async () => {
+      const her = await signUp("ch1", person("Changes", "female"));
+      const [one, two, three] = [await signUp("ch2", person("One", "male")), await signUp("ch3", person("Two", "male")), await signUp("ch4", person("Three", "male"))];
+      for (const man of [one, two, three]) await call("POST", `/v1/interests/${her.id}`, man.token);
+      await call("PUT", `/v1/favorites/${one.id}`, her.token);
+      await call("PUT", `/v1/favorites/${two.id}`, her.token);
+      const { matchId } = (await call("POST", `/v1/interests/${one.id}/accept`, her.token)).body;
+      await call("POST", `/v1/interests/${three.id}/decline`, her.token);
+      await save(her, { ...person("Changes", "female"), maritalStatus: "married" });
+      expect(await box(her, "received")).toEqual([]);
+      expect(await box(two, "sent")).toEqual([]);
+      expect((await call("POST", `/v1/interests/${two.id}/accept`, her.token)).status).toBe(404);
+      expect((await call("POST", `/v1/interests/${two.id}`, her.token)).status).toBe(404);
+      expect((await call("DELETE", `/v1/interests/${three.id}/decline`, her.token)).status).toBe(404);
+      expect((await call("GET", `/v1/profiles/${two.id}`, her.token)).status).toBe(404);
+      // The match goes on for both, with its profile and as a favourite.
+      expect((await call("GET", "/v1/matches", one.token)).body.matches.map((m: { id: string }) => m.id)).toEqual([matchId]);
+      expect((await call("GET", `/v1/profiles/${her.id}`, one.token)).status).toBe(200);
+      expect(ids(await call("GET", "/v1/favorites", her.token))).toEqual([one.id]);
+      // Changed back: what was open is open again.
+      await save(her, person("Changes", "female"));
+      expect(await box(her, "received")).toEqual([two.id]);
+      expect((await call("POST", `/v1/interests/${two.id}/accept`, her.token)).body.status).toBe("matched");
+    });
+
+    it("doesn't let a filter kept by an older app leave Discover empty", async () => {
+      const [a, b] = [await signUp("fl1", { ...person("Filter A", "female"), ...friends }), await signUp("fl2", { ...person("Filter B", "female"), ...friends })];
+      const [groom, bride] = [await signUp("fl3", person("Groom", "male")), await signUp("fl4", person("Bride", "female"))];
+      expect(await discover(a, "&lookingFor=marriage")).toContain(b.id);
+      expect(await discover(groom, "&lookingFor=friendship")).toContain(bride.id);
+      expect(await discover(groom, "&lookingFor=friendship,not_sure")).not.toContain(bride.id);
+    });
+
+    it("moves married women there who were saved before", async () => {
+      const wife = await signUp("mig", person("Before", "female"));
+      await ownDb.query("UPDATE profiles SET marital_status = 'married', looking_for = 'marriage', friends = false WHERE user_id = $1", [wife.id]);
+      await migrate(ownDb);
+      expect(await mine(wife)).toMatchObject({ lookingFor: "friendship", friends: true });
+    });
+  });
+
   it("takes a report that someone hides being married", async () => {
     const him = await signUp("hider", person("Hider", "male"));
     const her = await signUp("reporter", person("Reporter", "female"));

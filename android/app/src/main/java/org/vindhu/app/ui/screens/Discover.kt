@@ -187,6 +187,8 @@ fun DiscoverScreen(
     /** I'm hidden myself: said here too, so a break isn't forgotten. */
     onBreak: Boolean = false,
     checkedOnly: Boolean = false,
+    /** I'm looking for friends: everyone here is too, and of my own gender. */
+    friends: Boolean = false,
     onMatch: () -> Unit = {},
 ) {
     val repo = LocalContainer.current.repository
@@ -194,7 +196,7 @@ fun DiscoverScreen(
     val online by LocalContainer.current.connectivity.online.collectAsState()
     val prefs = LocalContext.current.let { remember { it.getSharedPreferences("discover", Context.MODE_PRIVATE) } }
     // Kept across tab switches and restarts.
-    var filter by remember { mutableStateOf(loadFilter(prefs)) }
+    var filter by remember(friends) { mutableStateOf(loadFilter(prefs).let { if (friends) it.copy(lookingFor = emptySet()) else it }) }
     val profiles = memory.profiles
     var openId by remember { mutableStateOf<String?>(null) }
     // Remembered before the cards are drawn, so a new list starts at its first card.
@@ -321,7 +323,11 @@ fun DiscoverScreen(
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         CenteredMessage(
                             "That's everyone for now",
-                            if (filtering) "Your filters may be leaving people out." else "Vindhu is new and still small. Check back later.",
+                            when {
+                                filtering -> "Your filters may be leaving people out."
+                                friends -> "Here you only see ${if (myGender == "female") "women" else "men"} who are looking for friends, like you. Check back later."
+                                else -> "Vindhu is new and still small. Check back later."
+                            },
                         )
                         if (filtering) ActionButton("Clear filters", { applyFilter(DiscoverFilter()) })
                     }
@@ -402,10 +408,13 @@ fun DiscoverScreen(
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = LocalPalette.current.base,
         ) {
-            FilterSheet(filter, lookingForOptions(if (myGender == "female") "male" else "female"), ::applyFilter)
+            FilterSheet(filter, if (friends) emptyList() else seekingOptions(if (myGender == "female") "male" else "female"), ::applyFilter)
         }
     }
 }
+
+/** What people in Discover can be looking for. Not friendship: those are only shown to each other. */
+private fun seekingOptions(gender: String) = lookingForOptions(gender).filter { it.first != "friendship" }
 
 private fun loadFilter(prefs: SharedPreferences) = DiscoverFilter(
     prefs.getInt("minAge", DiscoverFilter().minAge),
@@ -414,7 +423,7 @@ private fun loadFilter(prefs: SharedPreferences) = DiscoverFilter(
     prefs.getString("atoll", null),
     // Only answers still offered, so a hidden one can't keep filtering.
     prefs.getStringSet("maritalStatus", null).orEmpty().filter { v -> MaritalOptions.any { it.first == v } }.toSet(),
-    prefs.getStringSet("lookingFor", null).orEmpty().filter { v -> lookingForOptions("male").any { it.first == v } }.toSet(),
+    prefs.getStringSet("lookingFor", null).orEmpty().filter { v -> seekingOptions("male").any { it.first == v } }.toSet(),
 )
 
 private fun saveFilter(prefs: SharedPreferences, f: DiscoverFilter) {
@@ -519,8 +528,10 @@ private fun FilterSheet(current: DiscoverFilter, seekingOptions: List<Pair<Strin
         }
         Spacer(Modifier.height(20.dp))
         FilterChoices("Status", MaritalOptions, marital, side) { marital = it }
-        Spacer(Modifier.height(16.dp))
-        FilterChoices("Looking for", seekingOptions, seeking, side) { seeking = it }
+        if (seekingOptions.isNotEmpty()) {
+            Spacer(Modifier.height(16.dp))
+            FilterChoices("Looking for", seekingOptions, seeking, side) { seeking = it }
+        }
         Spacer(Modifier.height(20.dp))
         ActionButton("Show people", { onApply(chosen()) }, side.fillMaxWidth(), prominent = true)
     }

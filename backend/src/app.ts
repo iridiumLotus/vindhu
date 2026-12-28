@@ -5,7 +5,7 @@ import jwt from "@fastify/jwt";
 import rateLimit from "@fastify/rate-limit";
 import { z } from "zod";
 import type { Config } from "./config.js";
-import type { Db } from "./db.js";
+import { canMeet, type Db } from "./db.js";
 import { matrixLocalpart, matrixUserId, oneTimePassword, roomProblem, userIdFromMxid, type MatrixAdmin } from "./matrix.js";
 import { LogMailer, normalizeEmail, type Mailer } from "./mail.js";
 import { deleteAccountPage, idCheckDonePage, privacyPage, TERMS_VERSION, termsPage } from "./pages.js";
@@ -159,6 +159,8 @@ const profileInput = z.object({
   heightCm: z.number().int().min(120).max(230).nullable().optional(),
   maritalStatus: MARITAL_STATUS,
   lookingFor: LOOKING_FOR.default("marriage"),
+  /** Sent by apps that say friendship is with your own gender. Without it, "friendship" is what it was before. */
+  friendsOwnGender: z.boolean().default(false),
   about: z.string().transform(cleanText).pipe(z.string().max(500)).default(""),
   /** Show "Anonymous" instead of the name until both people share names in a chat. */
   nameHidden: z.boolean().default(false),
@@ -188,6 +190,7 @@ interface ProfileRow {
   marital_status: string;
   about: string;
   looking_for: string;
+  friends: boolean;
   name_hidden: boolean;
   art: number | null;
   art_hue: number | null;
@@ -204,7 +207,7 @@ interface ProfileRow {
 }
 
 const PROFILE_COLS = `p.user_id, p.display_name, p.gender, p.birth_date, p.atoll, p.island, p.job, p.education,
-  p.height_cm, p.marital_status, p.about, p.looking_for, p.name_hidden, p.art, p.art_hue, p.details, p.interests, p.paused,
+  p.height_cm, p.marital_status, p.about, p.looking_for, p.friends, p.name_hidden, p.art, p.art_hue, p.details, p.interests, p.paused,
   p.id_checked_at IS NOT NULL AS id_checked, p.full_name, p.checked_only, date_part('year', age(p.birth_date))::int AS age`;
 
 /**
@@ -238,7 +241,7 @@ function publicProfile(r: ProfileRow, nameVisible = false) {
 
 /** My own profile. Only I'm told of a break, or that I only see verified people: to others I'm just not there. Nobody else gets the full name. */
 const ownProfile = (r: ProfileRow) => ({
-  ...publicProfile(r, true), birthDate: isoDate(r.birth_date), paused: r.paused, checkedOnly: r.checked_only, fullName: r.id_checked ? r.full_name : null,
+  ...publicProfile(r, true), birthDate: isoDate(r.birth_date), friends: r.friends, paused: r.paused, checkedOnly: r.checked_only, fullName: r.id_checked ? r.full_name : null,
 });
 
 function isoDate(d: string | Date): string {
@@ -491,6 +494,16 @@ export async function buildApp(deps: AppDeps) {
   async function isBlockedEitherWay(a: string, b: string): Promise<boolean> {
     const rows = await db.query(
       "SELECT 1 FROM blocks WHERE (blocker = $1 AND blocked = $2) OR (blocker = $2 AND blocked = $1)",
+      [a, b],
+    );
+    return rows.length > 0;
+  }
+
+  /** Whether the two can meet (see canMeet), or are matched already: changing what you look for doesn't end a chat. */
+  async function mayMeet(a: string, b: string): Promise<boolean> {
+    const rows = await db.query(
+      `SELECT 1 FROM profiles a JOIN profiles b ON b.user_id = $2 WHERE a.user_id = $1
+         AND (${canMeet("a", "b")} OR EXISTS (SELECT 1 FROM matches m WHERE m.user_a = LEAST(a.user_id, b.user_id) AND m.user_b = GREATEST(a.user_id, b.user_id)))`,
       [a, b],
     );
     return rows.length > 0;
@@ -1141,8 +1154,10 @@ export async function buildApp(deps: AppDeps) {
     p.island = swap(p.island, saved?.island, "");
     if (p.about !== saved?.about) p.about = cleanAbout(englishLetters(p.about), isRude);
     await db.query(
-      `INSERT INTO profiles (user_id, display_name, gender, birth_date, atoll, island, job, education, height_cm, marital_status, about, looking_for, name_hidden, art, art_hue, details, interests)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, COALESCE($16::jsonb, '{}'), COALESCE($17::text[], '{}'))
+      `INSERT INTO profiles (user_id, display_name, gender, birth_date, atoll, island, job, education, height_cm, marital_status, about, looking_for, name_hidden, art, art_hue, details, interests, friends)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
+         CASE WHEN $3::text = 'female' AND $10::text = 'married' THEN 'friendship' ELSE $12::text END, $13, $14, $15, COALESCE($16::jsonb, '{}'), COALESCE($17::text[], '{}'),
+         ($3::text = 'female' AND $10::text = 'married') OR ($12::text = 'friendship' AND $19::boolean))
        ON CONFLICT (user_id) DO UPDATE SET
          -- The badge says the birth date is on their ID card, so it stays, and the name only becomes one
          -- compared with the full name above.
@@ -1152,12 +1167,17 @@ export async function buildApp(deps: AppDeps) {
          height_cm = EXCLUDED.height_cm, marital_status = EXCLUDED.marital_status, about = EXCLUDED.about,
          name_hidden = EXCLUDED.name_hidden, art = EXCLUDED.art, art_hue = EXCLUDED.art_hue,
          details = COALESCE($16::jsonb, profiles.details), interests = COALESCE($17::text[], profiles.interests),
-         -- Wife options stay tied to the gender fixed at first save.
-         looking_for = CASE WHEN profiles.gender = 'female' AND EXCLUDED.looking_for IN ('second_wife', 'third_wife', 'fourth_wife')
-                            THEN profiles.looking_for ELSE EXCLUDED.looking_for END,
+         -- Both stay tied to the gender fixed at first save: wife options are only for men, and a married
+         -- woman can only look for friends (see friends in db.ts). $12 is what was asked for.
+         looking_for = CASE WHEN profiles.gender = 'female' AND EXCLUDED.marital_status = 'married' THEN 'friendship'
+                            WHEN profiles.gender = 'female' AND $12::text IN ('second_wife', 'third_wife', 'fourth_wife') THEN profiles.looking_for
+                            ELSE $12::text END,
+         friends = CASE WHEN profiles.gender = 'female' AND EXCLUDED.marital_status = 'married' THEN true
+                        WHEN profiles.gender = 'female' AND $12::text IN ('second_wife', 'third_wife', 'fourth_wife') THEN profiles.friends
+                        ELSE $12::text = 'friendship' AND ($19::boolean OR profiles.friends) END,
          updated_at = now()`,
       [req.uid, p.displayName, p.gender, p.birthDate, p.atoll, p.island, p.job, p.education, p.heightCm ?? null, p.maritalStatus, p.about, p.lookingFor, p.nameHidden, p.art, p.artHue,
-        p.details ? JSON.stringify(p.details) : null, p.interests ?? null, saved?.id_checked ? saved.full_name : null],
+        p.details ? JSON.stringify(p.details) : null, p.interests ?? null, saved?.id_checked ? saved.full_name : null, p.friendsOwnGender],
     );
     // A public name is shown to every match, so it counts as shared with them for good. Otherwise
     // someone could turn their name public for a moment to read a match's shared name, then hide
@@ -1385,14 +1405,16 @@ export async function buildApp(deps: AppDeps) {
       .parse(req.query);
     const me = await myProfile(req.uid);
     if (!me) return reply.code(409).send({ error: "profile_required" });
-    const want = me.gender === "male" ? "female" : "male";
+    // Everyone looking for friends is looking for just that. Older apps still offer it as a filter for the
+    // rest, where nobody is left to find with it: a saved one must not leave Discover empty for good.
+    const looking = me.friends ? [] : (q.lookingFor ?? []).filter((l) => l !== "friendship");
     const [afterTime, afterId] = q.cursor ? q.cursor.split("|") : [null, null];
     const rows = await db.query<ProfileRow & { cursor: string }>(
       `SELECT ${PROFILE_COLS},
          EXISTS (SELECT 1 FROM favorites f WHERE f.user_id = $1 AND f.target_id = p.user_id) AS favorite,
          to_char(p.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') || '|' || p.user_id AS cursor
-       FROM profiles p JOIN users u ON u.id = p.user_id
-       WHERE p.user_id <> $1 AND NOT u.banned AND NOT p.paused AND p.gender = $2
+       FROM profiles p JOIN users u ON u.id = p.user_id JOIN profiles me ON me.user_id = $1
+       WHERE p.user_id <> $1 AND NOT u.banned AND NOT p.paused AND ${canMeet("p", "me")}
          AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.blocker = $1 AND b.blocked = p.user_id) OR (b.blocker = p.user_id AND b.blocked = $1))
          AND NOT EXISTS (SELECT 1 FROM interests i WHERE (i.from_user = $1 AND i.to_user = p.user_id) OR (i.from_user = p.user_id AND i.to_user = $1 AND i.status = 'pending'))
          AND NOT EXISTS (SELECT 1 FROM matches m WHERE (m.user_a = $1 AND m.user_b = p.user_id) OR (m.user_b = $1 AND m.user_a = p.user_id))
@@ -1403,18 +1425,18 @@ export async function buildApp(deps: AppDeps) {
          AND ($10::text[] IS NULL OR p.marital_status = ANY($10))
          AND ($11::text[] IS NULL OR p.looking_for = ANY($11))
          -- One of us only wants verified people: then only if the other is.
-         AND (NOT p.checked_only OR $13::boolean) AND (NOT $14::boolean OR p.id_checked_at IS NOT NULL)
+         AND (NOT p.checked_only OR me.id_checked_at IS NOT NULL) AND (NOT me.checked_only OR p.id_checked_at IS NOT NULL)
          -- The store reviewers' account never shows up for real users.
          AND ($7::text IS NULL OR u.email IS DISTINCT FROM $7)
          -- Our own test accounts show up only for each other and the store reviewers.
-         AND (u.email IS NULL OR u.email <> ALL($12::text[])
-           OR EXISTS (SELECT 1 FROM users v WHERE v.id = $1 AND (v.email = ANY($12) OR v.email = $7)))
+         AND (u.email IS NULL OR u.email <> ALL($2::text[])
+           OR EXISTS (SELECT 1 FROM users v WHERE v.id = $1 AND (v.email = ANY($2) OR v.email = $7)))
          -- Keyset paging: everything after the last profile of the previous page.
          AND ($8::timestamp IS NULL OR (p.updated_at AT TIME ZONE 'UTC', p.user_id) < ($8::timestamp, $9::uuid))
        ORDER BY p.updated_at DESC, p.user_id DESC
        LIMIT $6`,
-      [req.uid, want, q.minAge, q.maxAge, q.atoll ?? null, q.limit, config.reviewEmail, afterTime, afterId,
-        q.maritalStatus ?? null, q.lookingFor ?? null, config.hiddenEmails ?? [], me.id_checked, me.checked_only],
+      [req.uid, config.hiddenEmails ?? [], q.minAge, q.maxAge, q.atoll ?? null, q.limit, config.reviewEmail, afterTime, afterId,
+        q.maritalStatus ?? null, looking.length ? looking : null],
     );
     const last = rows.length === q.limit ? cursors.seal(rows[rows.length - 1].cursor) : null;
     return { profiles: rows.map((r) => publicProfile(r)), nextCursor: last };
@@ -1427,7 +1449,7 @@ export async function buildApp(deps: AppDeps) {
     if (await isBlockedEitherWay(req.uid, id)) return reply.code(404).send({ error: "not_found" });
     const p = await myProfile(id);
     // Like Discover: only profiles you could be shown there (or your own).
-    if (!p || (id !== req.uid && p.gender === me.gender) || (await isBanned(id)) || (await outOfSight(req.uid, id)) || (await keptApart(req.uid, id))) {
+    if (!p || (id !== req.uid && !(await mayMeet(req.uid, id))) || (await isBanned(id)) || (await outOfSight(req.uid, id)) || (await keptApart(req.uid, id))) {
       return reply.code(404).send({ error: "not_found" });
     }
     return publicProfile(p, await nameVisibleTo(id, req.uid));
@@ -1449,7 +1471,7 @@ export async function buildApp(deps: AppDeps) {
       const me = await myProfile(req.uid);
       if (!me) return reply.code(409).send({ error: "profile_required" });
       const them = await myProfile(target);
-      if (!them || them.gender === me.gender || (await isBanned(target)) || (await isBlockedEitherWay(req.uid, target))) {
+      if (!them || !(await mayMeet(req.uid, target)) || (await isBanned(target)) || (await isBlockedEitherWay(req.uid, target))) {
         return reply.code(404).send({ error: "not_found" });
       }
       // The store review account only reaches our own test accounts once REVIEW_CONTACTS is set.
@@ -1515,7 +1537,9 @@ export async function buildApp(deps: AppDeps) {
     const rows = await db.query<ProfileRow & { status: string; sent_at: Date }>(
       `SELECT ${PROFILE_COLS}, i.status, i.created_at AS sent_at
        FROM interests i JOIN profiles p ON p.user_id = i.${theirs} JOIN users u ON u.id = p.user_id
-       WHERE i.${mine} = $1 AND i.status = 'pending' AND NOT u.banned
+         JOIN profiles me ON me.user_id = $1
+       -- One of us looks for friends since, and the other doesn't: kept out of the way, until that's changed back.
+       WHERE i.${mine} = $1 AND i.status = 'pending' AND NOT u.banned AND ${canMeet("p", "me")}
          AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.blocker = $1 AND b.blocked = p.user_id) OR (b.blocker = p.user_id AND b.blocked = $1))
        ORDER BY i.created_at DESC`,
       [req.uid],
@@ -1528,7 +1552,7 @@ export async function buildApp(deps: AppDeps) {
   app.post("/v1/interests/:id/accept", { preHandler: authenticate }, async (req, reply) => {
     const from = uuid.parse((req.params as { id: string }).id);
     return pairTurn(req.uid, from, async () => {
-      if ((await isBanned(from)) || (await isBlockedEitherWay(req.uid, from)) || !(await reviewerMayReach(req.uid, from))) {
+      if ((await isBanned(from)) || (await isBlockedEitherWay(req.uid, from)) || !(await mayMeet(req.uid, from)) || !(await reviewerMayReach(req.uid, from))) {
         return reply.code(404).send({ error: "not_found" });
       }
       const rows = await db.query(
@@ -1558,7 +1582,7 @@ export async function buildApp(deps: AppDeps) {
   app.delete("/v1/interests/:id/decline", { preHandler: authenticate }, async (req, reply) => {
     const from = uuid.parse((req.params as { id: string }).id);
     return pairTurn(req.uid, from, async () => {
-      if ((await isBanned(from)) || (await isBlockedEitherWay(req.uid, from))) return reply.code(404).send({ error: "not_found" });
+      if ((await isBanned(from)) || (await isBlockedEitherWay(req.uid, from)) || !(await mayMeet(req.uid, from))) return reply.code(404).send({ error: "not_found" });
       const rows = await db.query(
         `UPDATE interests SET status = 'pending', declined_at = NULL WHERE from_user = $1 AND to_user = $2 AND status = 'declined'
            AND declined_at > now() - interval '5 minutes' RETURNING 1`,
@@ -1603,7 +1627,7 @@ export async function buildApp(deps: AppDeps) {
     const me = await myProfile(req.uid);
     if (!me) return reply.code(409).send({ error: "profile_required" });
     const them = await myProfile(target);
-    if (!them || them.gender === me.gender || (await isBanned(target)) || (await isBlockedEitherWay(req.uid, target)) || (await outOfSight(req.uid, target)) || (await keptApart(req.uid, target))) {
+    if (!them || !(await mayMeet(req.uid, target)) || (await isBanned(target)) || (await isBlockedEitherWay(req.uid, target)) || (await outOfSight(req.uid, target)) || (await keptApart(req.uid, target))) {
       return reply.code(404).send({ error: "not_found" });
     }
     await db.query("INSERT INTO favorites (user_id, target_id) VALUES ($1, $2) ON CONFLICT DO NOTHING", [req.uid, target]);
@@ -1622,12 +1646,13 @@ export async function buildApp(deps: AppDeps) {
          CASE WHEN EXISTS (SELECT 1 FROM matches m WHERE (m.user_a = $1 AND m.user_b = p.user_id) OR (m.user_b = $1 AND m.user_a = p.user_id)) THEN 'matched'
               WHEN EXISTS (SELECT 1 FROM interests i WHERE i.from_user = $1 AND i.to_user = p.user_id) THEN 'sent' END AS contact
        FROM favorites f JOIN profiles p ON p.user_id = f.target_id
-         JOIN users u ON u.id = p.user_id
+         JOIN users u ON u.id = p.user_id JOIN profiles me ON me.user_id = $1
        WHERE f.user_id = $1 AND NOT u.banned
+         -- Someone I can't meet any more (or not yet again) only stays in the list as a match.
+         AND (${canMeet("p", "me")} OR EXISTS (SELECT 1 FROM matches m WHERE (m.user_a = $1 AND m.user_b = p.user_id) OR (m.user_b = $1 AND m.user_a = p.user_id)))
          -- Someone taking a break is back in the list when they are, unless there's more between us. The
          -- same while one of us only wants verified people and the other isn't.
-         AND ((NOT p.paused AND NOT EXISTS (SELECT 1 FROM profiles me WHERE me.user_id = $1
-             AND ((p.checked_only AND me.id_checked_at IS NULL) OR (me.checked_only AND p.id_checked_at IS NULL))))
+         AND ((NOT p.paused AND NOT ((p.checked_only AND me.id_checked_at IS NULL) OR (me.checked_only AND p.id_checked_at IS NULL)))
            -- Also one I declined just now, as in keptApart: leaving them out would tell.
            OR EXISTS (SELECT 1 FROM interests i WHERE (i.status = 'pending' AND i.from_user = $1 AND i.to_user = p.user_id)
              OR (i.from_user = p.user_id AND i.to_user = $1 AND (i.status = 'pending' OR (i.status = 'declined' AND i.declined_at > now() - interval '5 minutes'))))
@@ -1846,11 +1871,11 @@ export async function buildApp(deps: AppDeps) {
            CASE WHEN v.visible THEN p.art END, CASE WHEN v.visible THEN p.art_hue END
          FROM users u LEFT JOIN profiles p ON p.user_id = u.id
          CROSS JOIN LATERAL (SELECT p.user_id IS NOT NULL AND NOT u.banned AND u.email IS DISTINCT FROM $5 AND NOT $6::boolean
-           AND EXISTS (SELECT 1 FROM profiles me WHERE me.user_id = $1 AND me.gender <> p.gender)
            AND NOT EXISTS (SELECT 1 FROM blocks r WHERE r.blocker = u.id AND r.blocked = $1) AS visible) v
          WHERE u.id = $2 ON CONFLICT DO NOTHING`,
         // The name as I saw it: a hidden one only if we had shared names.
-        [req.uid, target, ANONYMOUS, await nameVisibleTo(target, req.uid), config.reviewEmail, (await outOfSight(req.uid, target)) || (await keptApart(req.uid, target))],
+        [req.uid, target, ANONYMOUS, await nameVisibleTo(target, req.uid), config.reviewEmail,
+          !(await mayMeet(req.uid, target)) || (await outOfSight(req.uid, target)) || (await keptApart(req.uid, target))],
       );
       return part(req.uid, target);
     });

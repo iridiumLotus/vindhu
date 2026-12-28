@@ -77,6 +77,7 @@ import org.vindhu.app.ui.MAX_INTERESTS
 import org.vindhu.app.ui.Dv
 import org.vindhu.app.ui.LocalContainer
 import org.vindhu.app.ui.MaritalOptions
+import org.vindhu.app.ui.friendshipNote
 import org.vindhu.app.ui.lookingForOptions
 import org.vindhu.app.ui.statusMismatch
 import org.vindhu.app.ui.components.ART_HUES
@@ -139,7 +140,7 @@ fun ProfileEditScreen(
     var height by rememberSaveable { mutableFloatStateOf((existing?.heightCm ?: 165).toFloat()) }
     var heightSet by rememberSaveable { mutableStateOf(existing?.heightCm != null) }
     var marital by rememberSaveable { mutableStateOf(existing?.maritalStatus ?: "") }
-    var lookingFor by rememberSaveable { mutableStateOf(existing?.lookingFor ?: "marriage") }
+    var chosenLookingFor by rememberSaveable { mutableStateOf(existing?.lookingFor ?: "marriage") }
     var nameHidden by rememberSaveable { mutableStateOf(existing?.nameHidden ?: false) }
     var art by rememberSaveable { mutableStateOf(existing?.art) }
     var artHue by rememberSaveable { mutableStateOf(existing?.artHue) }
@@ -153,8 +154,9 @@ fun ProfileEditScreen(
 
     // Only these are required; everything else can stay empty.
     val valid = name.isNotBlank() && gender.isNotEmpty() && birthDate.isNotEmpty() && marital.isNotEmpty()
-    val lookingForChoices = lookingForOptions(gender)
-    if (lookingForChoices.none { it.first == lookingFor }) lookingFor = "marriage"
+    val lookingForChoices = lookingForOptions(gender, marital)
+    // What was chosen, or the first answer while that one isn't offered: tapping Married by mistake doesn't change it for good.
+    val lookingFor = (lookingForChoices.firstOrNull { it.first == chosenLookingFor } ?: lookingForChoices.first()).first
 
     // Everything on the form, to tell whether leaving would lose something.
     val answers = listOf(
@@ -356,7 +358,12 @@ fun ProfileEditScreen(
                         modifier = Modifier.padding(start = 6.dp, top = 6.dp))
                 }
             }
-            Field("Looking for", Dv.LOOKING_FOR) { Choices(lookingForChoices, lookingFor) { lookingFor = it } }
+            Field("Looking for", Dv.LOOKING_FOR) {
+                Choices(lookingForChoices, lookingFor) { chosenLookingFor = it }
+                friendshipNote(gender, marital, lookingFor)?.let {
+                    Text(it, style = MaterialTheme.typography.labelSmall, color = palette.textMuted, modifier = Modifier.padding(start = 6.dp, top = 6.dp))
+                }
+            }
             Field("About you (optional)", Dv.ABOUT) {
                 TextInput(about, { about = englishLetters(it).take(500) }, "What matters to you? What are you looking for?",
                     singleLine = false, minLines = 4)

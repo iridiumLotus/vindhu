@@ -10,8 +10,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.vindhu.app.AppContainer
 import org.vindhu.app.data.ApiException
+import org.vindhu.app.data.DemoData
 import org.vindhu.app.data.IdCheckOffer
 import org.vindhu.app.data.Profile
+import org.vindhu.app.data.toInput
 import org.vindhu.app.data.userMessage
 
 sealed interface AppState {
@@ -29,7 +31,7 @@ sealed interface AppState {
 }
 
 /** Screens a demo launch can open on (used for store screenshots: `adb shell am start -e demo chats ...`). */
-enum class DemoStart { Discover, Detail, Interests, Chats, Chat, Photo, Verify, Me, IdCheck, GetVerified, Feedback, Welcome, Terms, Profile }
+enum class DemoStart { Discover, Detail, Interests, Chats, Chat, Photo, Verify, Me, IdCheck, GetVerified, Feedback, Friends, FriendsNotice, Welcome, Terms, Profile }
 
 /** The badge is offered once, after a first profile, and only when a check could start right away. */
 internal fun offersBadge(firstProfile: Boolean, offer: IdCheckOffer?, checked: Boolean) = firstProfile && offer?.left == true && !checked
@@ -134,6 +136,7 @@ class AppViewModel(val container: AppContainer, launchDemo: DemoStart? = null, p
     }
 
     fun startDemo(start: DemoStart = DemoStart.Discover) {
+        DemoData.friends = when (start) { DemoStart.Friends -> true; DemoStart.FriendsNotice -> false; else -> null }
         container.enterDemo()
         demoStart = start
         viewModelScope.launch {
@@ -178,6 +181,20 @@ class AppViewModel(val container: AppContainer, launchDemo: DemoStart? = null, p
                 .onSuccess { (state as? AppState.Ready)?.let { state = AppState.Ready(it.me.copy(paused = paused)) } }
                 .onFailure { error = it.userMessage("Couldn't change that. Check your connection and try again.") }
             changingBreak = false
+        }
+    }
+
+    /** Friendship is what they still want, now that it's with their own gender. */
+    fun keepFriendship(onChanged: () -> Unit) {
+        val me = (state as? AppState.Ready)?.me ?: return
+        viewModelScope.launch {
+            runCatching { container.repository.saveProfile(me.toInput()) }
+                .onSuccess { saved ->
+                    // Only this: something else may have been changed here since.
+                    (state as? AppState.Ready)?.let { state = AppState.Ready(it.me.copy(friends = saved.friends)) }
+                    onChanged()
+                }
+                .onFailure { error = it.userMessage("Couldn't change that. Check your connection and try again.") }
         }
     }
 

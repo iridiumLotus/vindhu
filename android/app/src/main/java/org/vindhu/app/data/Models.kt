@@ -37,6 +37,11 @@ data class Profile(
     val checkedOnly: Boolean? = null,
     /** Only on my own profile, with the badge: the full name I gave for it. Others never get it. */
     val fullName: String? = null,
+    /**
+     * Only on my own profile: I'm among those looking for friends, who only meet others there of their
+     * own gender. False with "friendship" for someone who chose it when it still meant the opposite one.
+     */
+    val friends: Boolean? = null,
 )
 
 @Serializable
@@ -58,6 +63,13 @@ data class ProfileInput(
     /** Null keeps what is saved (the sign-up form doesn't ask for these). */
     val details: Map<String, String>? = null,
     val interests: List<String>? = null,
+    /** Tells the server that whoever chose "friendship" here was told it's with their own gender. */
+    val friendsOwnGender: Boolean = true,
+)
+
+/** The whole profile as it is, to save it again. */
+fun Profile.toInput() = ProfileInput(
+    displayName, gender, birthDate.orEmpty(), atoll, island, job, education, heightCm, maritalStatus, about, lookingFor, nameHidden, art, artHue,
 )
 
 @Serializable

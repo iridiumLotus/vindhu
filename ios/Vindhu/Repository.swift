@@ -108,6 +108,13 @@ final class DemoRepository: VindhuRepository {
     private var blockedPeople: [Profile] = []
     private var hidden: Set<String> = []
 
+    /// Looking for friends: true with their own gender, false from before that. Nil: not looking for friends.
+    init(friends: Bool? = nil) {
+        guard let friends else { return }
+        myProfile?.lookingFor = "friendship"
+        myProfile?.friends = friends
+    }
+
     var isDemo: Bool { true }
     private func pause() async { try? await Task.sleep(for: .milliseconds(250)) }
 
@@ -129,6 +136,7 @@ final class DemoRepository: VindhuRepository {
         p.idChecked = myProfile?.idChecked
         p.checkedOnly = myProfile?.checkedOnly
         p.fullName = myProfile?.fullName
+        p.friends = i.lookingFor == "friendship"
         myProfile = p
         return p
     }
@@ -160,7 +168,7 @@ final class DemoRepository: VindhuRepository {
     func discover(_ f: DiscoverFilter, cursor: String?) async throws -> DiscoverPage {
         await pause()
         let matched = Set(matchList.map(\.profile.id))
-        let page: [Profile] = profiles
+        let page: [Profile] = (myProfile?.friends == true ? DemoData.friendProfiles : profiles)
             .filter { !sent.contains($0.id) && !hidden.contains($0.id) && !matched.contains($0.id) }
             .filter { (f.minAge...f.maxAge).contains($0.age) }
             .filter { myProfile?.checkedOnly != true || $0.idChecked == true }
@@ -180,7 +188,7 @@ final class DemoRepository: VindhuRepository {
     func interests(_ box: InterestBox) async throws -> [Interest] {
         await pause()
         switch box {
-        case .received: return received
+        case .received: return myProfile?.friends == true ? [] : received
         case .sent: return profiles.filter { sent.contains($0.id) }.map { Interest(profile: $0, status: "pending", sentAt: "") }
         }
     }
@@ -251,6 +259,16 @@ enum DemoData {
         job: "Software engineer", education: "Degree", heightCm: 175, maritalStatus: "never_married",
         about: "Quiet weekends, early fishing trips and good books. Looking for someone kind to build a home with.",
         birthDate: "1996-02-14")
+
+    /// The others looking for friends, for a man.
+    static let friendProfiles: [Profile] = [
+        Profile(id: "f1", displayName: "Ibrahim", gender: "male", age: 31, atoll: "Seenu", island: "Hithadhoo",
+                job: "Marine engineer", education: "Degree", heightCm: 178, maritalStatus: "married",
+                about: "New in the capital and looking for people to fish and play football with.", lookingFor: "friendship"),
+        Profile(id: "f2", displayName: "Yoosuf", gender: "male", age: 28, atoll: "Kaafu", island: "Malé",
+                job: "Teacher", education: "Degree", heightCm: 171, maritalStatus: "never_married",
+                about: "Coffee, books and long walks. Always up for a game of chess.", lookingFor: "friendship"),
+    ]
 
     static let profiles: [Profile] = [
         Profile(id: "p1", displayName: "Aishath", gender: "female", age: 28, atoll: "Gnaviyani", island: "Fuvahmulah",

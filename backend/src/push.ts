@@ -1,7 +1,7 @@
 import { createPrivateKey, createSign, sign, type KeyObject } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { connect, constants, type ClientHttp2Session } from "node:http2";
-import type { Db } from "./db.js";
+import { canMeet, type Db } from "./db.js";
 import { RELAY_MARK, type Relay } from "./relay.js";
 
 /**
@@ -387,7 +387,8 @@ export function createNotifier(options: {
       `SELECT 1 FROM users u WHERE u.id = ANY($2::uuid[]) AND NOT u.banned
          AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.blocker = u.id AND b.blocked = $1) OR (b.blocker = $1 AND b.blocked = u.id))
          AND (EXISTS (SELECT 1 FROM matches m WHERE m.user_a = LEAST(u.id, $1) AND m.user_b = GREATEST(u.id, $1))
-           OR EXISTS (SELECT 1 FROM interests i WHERE i.from_user = u.id AND i.to_user = $1 AND i.status = 'pending'))
+           OR EXISTS (SELECT 1 FROM interests i JOIN profiles a ON a.user_id = i.from_user JOIN profiles b ON b.user_id = i.to_user
+             WHERE i.from_user = u.id AND i.to_user = $1 AND i.status = 'pending' AND ${canMeet("a", "b")}))
        LIMIT 1`,
       [uid, [...from]],
     );

@@ -268,6 +268,8 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
         )
     }
     var confirmSignOut by rememberSaveable { mutableStateOf(false) }
+    // Asked again the next time the app is opened, if they leave it open.
+    var friendsAsked by rememberSaveable { mutableStateOf(false) }
 
     val chat = vm.container.chat
     val repo = vm.container.repository
@@ -320,7 +322,12 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
             return
         }
         Overlay.EditProfile, Overlay.AddMore -> {
-            ProfileEditScreen(existing = me, onSaved = { vm.onProfileSaved(it); overlay = null }, onBack = { overlay = null }, startAtMore = o == Overlay.AddMore)
+            ProfileEditScreen(existing = me, onSaved = {
+                // Other people from now on.
+                if (it.friends != me.friends) discover.reset()
+                vm.onProfileSaved(it)
+                overlay = null
+            }, onBack = { overlay = null }, startAtMore = o == Overlay.AddMore)
             return
         }
         Overlay.Security -> {
@@ -352,7 +359,7 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
             AnimatedContent(tab, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "tab") { t ->
                 when (t) {
                     Tab.Discover -> DiscoverScreen(
-                        discover, notices, work, myGender = me.gender, onBreak = me.paused == true, checkedOnly = me.checkedOnly == true, openFirst = vm.demoStart == DemoStart.Detail,
+                        discover, notices, work, myGender = me.gender, onBreak = me.paused == true, checkedOnly = me.checkedOnly == true, friends = me.friends == true, openFirst = vm.demoStart == DemoStart.Detail,
                         onMatch = { matchedNow++ },
                     )
                     Tab.Interests -> InterestsScreen(
@@ -415,6 +422,25 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
         org.vindhu.app.ui.screens.FullScreenPage({ gettingBadge = false }) {
             IdCheckScreen(vm.idCheck, me.displayName, checked = me.idChecked, onChecked = vm::reloadProfile, onBack = { gettingBadge = false }, refresh = vm::refreshIdCheck)
         }
+    }
+
+    // They chose friendship when it still meant the opposite gender. Until they answer, nothing changes for them.
+    if (me.lookingFor == "friendship" && me.friends == false && !friendsAsked) {
+        val them = if (me.gender == "female") "women" else "men"
+        AlertDialog(
+            onDismissRequest = { friendsAsked = true },
+            title = { Text("Friendship has changed") },
+            text = {
+                Text(
+                    "You chose Friendship. It's now with your own gender: you'll see other $them looking for friends, and only they will see you. " +
+                        "Your matches and chats stay.\n\nLooking for someone to marry? Change your answer instead.",
+                )
+            },
+            confirmButton = {
+                TextButton({ friendsAsked = true; vm.keepFriendship(onChanged = discover::reset) }) { Text("Keep Friendship") }
+            },
+            dismissButton = { TextButton({ friendsAsked = true; overlay = Overlay.EditProfile }) { Text("Change it") } },
+        )
     }
 
     if (confirmSignOut) {

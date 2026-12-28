@@ -34,6 +34,9 @@ struct Profile: Codable, Identifiable, Hashable {
     var checkedOnly: Bool?
     /// Only on my own profile, with the badge: the full name I gave for it. Others never get it.
     var fullName: String?
+    /// Only on my own profile: I'm among those looking for friends, who only meet others there of their
+    /// own gender. False with "friendship" for someone who chose it when it still meant the opposite one.
+    var friends: Bool?
 
     /// Shown instead of "I'm interested" to someone already asked or matched.
     var contactLine: String? {
@@ -93,6 +96,17 @@ struct ProfileInput: Codable {
     /// Nil keeps what is saved (the sign-up form doesn't ask for these).
     var details: [String: String]?
     var interests: [String]?
+    /// Tells the server that whoever chose "friendship" here was told it's with their own gender.
+    var friendsOwnGender: Bool = true
+}
+
+extension Profile {
+    /// The whole profile as it is, to save it again.
+    var asInput: ProfileInput {
+        ProfileInput(displayName: displayName, gender: gender, birthDate: birthDate ?? "", atoll: atoll, island: island, job: job,
+                     education: education, heightCm: heightCm, maritalStatus: maritalStatus, about: about, lookingFor: lookingFor,
+                     nameHidden: nameHidden, art: art, artHue: artHue)
+    }
 }
 
 struct Me: Codable {
@@ -338,20 +352,26 @@ let maritalOptions: [(String, String)] = [
     ("widowed", "Widowed"),
 ] + (showMultipleWivesOptions ? [("married", "Married")] : [])
 
-/// Wife options only make sense for men; the API enforces the same rule.
-func lookingForOptions(gender: String) -> [(String, String)] {
+/// Wife options only make sense for men, and a married woman can only look for friends; the API enforces the same rules.
+func lookingForOptions(gender: String, maritalStatus: String = "") -> [(String, String)] {
+    if gender == "female" && maritalStatus == "married" { return [("friendship", "Friendship")] }
     let wives: [(String, String)] = showMultipleWivesOptions && gender == "male"
         ? [("second_wife", "Second wife"), ("third_wife", "Third wife"), ("fourth_wife", "Fourth wife")]
         : []
     return [("marriage", "Marriage")] + wives + [("not_sure", "Not sure yet"), ("friendship", "Friendship")]
 }
 
+/// Said under "Looking for" when it's friendship; nil when there's nothing to say.
+func friendshipNote(gender: String, maritalStatus: String, lookingFor: String) -> String? {
+    guard lookingFor == "friendship", !gender.isEmpty else { return nil }
+    if gender == "male" { return "You'll see other men looking for friends, and only they will see you." }
+    return (maritalStatus == "married" ? "Married women can make friends here. " : "")
+        + "You'll see other women looking for friends, and only they will see you."
+}
+
 /// What to ask before saving when status and "looking for" don't fit together; nil when they do.
 func statusMismatch(gender: String, maritalStatus: String, lookingFor: String) -> String? {
     guard showMultipleWivesOptions else { return nil }
-    if maritalStatus == "married" && gender == "female" {
-        return "You said you're married. If that isn't right, change your status."
-    }
     if maritalStatus == "married" && lookingFor == "marriage" {
         return "You said you're married. If you're looking for a second, third or fourth wife, choose that under Looking for, so people know before they match with you."
     }

@@ -24,7 +24,7 @@ struct VindhuApp: App {
 /// `xcrun simctl launch booted org.vindhu.app -demo chats -theme dark`
 /// (`-theme dark|light` overrides the Me → Appearance choice.)
 enum DemoStart: String {
-    case discover, detail, interests, chats, chat, photo, verify, me, idcheck, getverified, badge, feedback, welcome, terms, profile
+    case discover, detail, interests, chats, chat, photo, verify, me, idcheck, getverified, badge, feedback, friends, friendsnotice, welcome, terms, profile
 }
 
 @MainActor
@@ -151,7 +151,7 @@ final class AppModel {
     }
 
     func startDemo(_ start: DemoStart = .discover) {
-        demoRepo = DemoRepository()
+        demoRepo = DemoRepository(friends: start == .friends ? true : start == .friendsnotice ? false : nil)
         demoChat = DemoChatService()
         isDemo = true
         demoStart = start

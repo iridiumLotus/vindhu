@@ -8,6 +8,8 @@ struct DiscoverView: View {
     /// I'm hidden myself: said here too, so a break isn't forgotten.
     var onBreak = false
     var checkedOnly = false
+    /// I'm looking for friends: everyone here is too, and of my own gender.
+    var friends = false
     /// People accepted, declined or blocked on other screens: they no longer belong here.
     var answered: [String] = []
     /// People whose star was taken away on the Interests screen.
@@ -45,7 +47,16 @@ struct DiscoverView: View {
     @State private var openId: String?
 
     /// What the people shown here can be looking for: they're the opposite gender.
-    private var seekingOptions: [(String, String)] { lookingForOptions(gender: myGender == "female" ? "male" : "female") }
+    /// Not friendship: those are only shown to each other, so there's nothing to choose between.
+    private var seekingOptions: [(String, String)] {
+        friends ? [] : lookingForOptions(gender: myGender == "female" ? "male" : "female").filter { $0.0 != "friendship" }
+    }
+
+    private var nobodyHere: String {
+        if filtering { return "Your filters may be leaving people out." }
+        if friends { return "Here you only see \(myGender == "female" ? "women" : "men") who are looking for friends, like you. Check back later." }
+        return "Vindhu is new and still small. Check back later."
+    }
 
     private var filter: DiscoverFilter {
         DiscoverFilter(minAge: minAge, maxAge: maxAge, atoll: atoll.isEmpty ? nil : atoll,
@@ -71,7 +82,7 @@ struct DiscoverView: View {
                 ContentUnavailableView {
                     Label("That's everyone for now", systemImage: "sparkles")
                 } description: {
-                    Text(filtering ? "Your filters may be leaving people out." : "Vindhu is new and still small. Check back later.").foregroundStyle(Palette.muted)
+                    Text(nobodyHere).foregroundStyle(Palette.muted)
                 } actions: {
                     if filtering { Button("Clear filters") { apply(DiscoverFilter()) }.buttonStyle(.bordered) }
                 }
@@ -177,9 +188,10 @@ struct DiscoverView: View {
         var filter: DiscoverFilter
         var attempt: Int
         var reload: Int
+        var friends: Bool
     }
 
-    private var key: LoadKey { LoadKey(filter: filter, attempt: attempt, reload: reload) }
+    private var key: LoadKey { LoadKey(filter: filter, attempt: attempt, reload: reload, friends: friends) }
 
     private var subtitle: String {
         if onBreak { return "You're taking a break: nobody new sees you" }
@@ -352,7 +364,7 @@ private struct FilterSheet: View {
                     .pickerStyle(.menu)
                 }
                 choices("Status", maritalOptions, $filter.maritalStatus)
-                choices("Looking for", seekingOptions, $filter.lookingFor)
+                if !seekingOptions.isEmpty { choices("Looking for", seekingOptions, $filter.lookingFor) }
                 Button {
                     onApply(filter)
                 } label: {

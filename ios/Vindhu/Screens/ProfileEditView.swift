@@ -8,6 +8,8 @@ struct ProfileEditView: View {
     var existing: Profile?
     /// Opens at the optional answers.
     var startAtMore = false
+    /// There's no Back in a sheet.
+    var inSheet = false
     var onSaved: ((Profile) -> Void)?
 
     @State private var name = ""
@@ -66,9 +68,15 @@ struct ProfileEditView: View {
         return out
     }
 
+    /// What was chosen, or the first answer while that one isn't offered: tapping Married by mistake doesn't change it for good.
+    private var seeking: String {
+        let offered = lookingForOptions(gender: gender, maritalStatus: marital)
+        return offered.contains { $0.0 == lookingFor } ? lookingFor : offered[0].0
+    }
+
     /// Everything on the form as one text.
     private var answers: String {
-        var all: [String] = [name, gender, atoll, island, job, education, marital, lookingFor, about]
+        var all: [String] = [name, gender, atoll, island, job, education, marital, seeking, about]
         all.append(birthDate.map(Self.isoDay.string(from:)) ?? "")
         all.append(heightSet ? "\(Int(height))" : "")
         all.append("\(nameHidden)")
@@ -127,8 +135,8 @@ struct ProfileEditView: View {
 
     /// Saves, after a question if status and looking for don't fit together.
     private func check() {
-        let changed = marital != existing?.maritalStatus || lookingFor != existing?.lookingFor
-        mismatch = changed ? statusMismatch(gender: gender, maritalStatus: marital, lookingFor: lookingFor) : nil
+        let changed = marital != existing?.maritalStatus || seeking != existing?.lookingFor
+        mismatch = changed ? statusMismatch(gender: gender, maritalStatus: marital, lookingFor: seeking) : nil
         if mismatch == nil { Task { await save() } }
     }
 
@@ -143,8 +151,11 @@ struct ProfileEditView: View {
                     ToolbarItem(placement: .topBarLeading) {
                         Button("Back", systemImage: "chevron.left") { confirmDiscard = true }
                     }
+                } else if inSheet {
+                    ToolbarItem(placement: .topBarLeading) { Button("Close", systemImage: "xmark") { dismiss() } }
                 }
             }
+            .interactiveDismissDisabled(changed)
             .alert("Discard changes?", isPresented: $confirmDiscard) {
                 Button("Discard", role: .destructive) { dismiss() }
                 Button("Keep editing", role: .cancel) {}
@@ -272,7 +283,13 @@ struct ProfileEditView: View {
                         Text("Choose one. It's shown on your profile.").font(.caption2).foregroundStyle(Palette.of(scheme).accent)
                     }
                 }
-                field("Looking for", Dv.lookingFor) { Choices(options: lookingForOptions(gender: gender), selection: $lookingFor) }
+                field("Looking for", Dv.lookingFor) {
+                    Choices(options: lookingForOptions(gender: gender, maritalStatus: marital),
+                            selection: Binding(get: { seeking }, set: { lookingFor = $0 }))
+                    if let note = friendshipNote(gender: gender, maritalStatus: marital, lookingFor: seeking) {
+                        Text(note).font(.caption2).foregroundStyle(Palette.muted)
+                    }
+                }
                 field("About you (optional)", Dv.about) {
                     TextField("What matters to you? What are you looking for?", text: $about, axis: .vertical)
                         .limited($about, to: 500)
@@ -334,7 +351,6 @@ struct ProfileEditView: View {
             Button("Save as it is") { Task { await save() } }
         } message: { Text($0) }
         .onAppear(perform: load)
-        .onChange(of: gender) { _, _ in keepLookingForValid() }
         .englishLetters($name, saved: existing?.displayName)
         .englishLetters($island, saved: existing?.island)
         .englishLetters($job, saved: existing?.job)
@@ -351,11 +367,6 @@ struct ProfileEditView: View {
         .font(.subheadline)
         .foregroundStyle(Palette.muted)
         .frame(maxWidth: .infinity, minHeight: 44)
-    }
-
-    /// Falls back to "marriage" when the current choice isn't offered (hidden options, or a gender change).
-    private func keepLookingForValid() {
-        if !lookingForOptions(gender: gender).contains(where: { $0.0 == lookingFor }) { lookingFor = "marriage" }
     }
 
     /// Tapping the chosen answer again clears it.
@@ -389,7 +400,6 @@ struct ProfileEditView: View {
         about = p.about
         details = p.details ?? [:]
         interests = p.interests ?? []
-        keepLookingForValid()
         // Read back once these are set.
         DispatchQueue.main.async { loadedAnswers = answers }
     }
@@ -402,7 +412,7 @@ struct ProfileEditView: View {
         let input = ProfileInput(displayName: name.trimmed, gender: gender, birthDate: Self.isoDay.string(from: birthDate),
                                  atoll: atoll, island: island.trimmed, job: job.trimmed, education: education.trimmed,
                                  heightCm: heightSet ? Int(height) : nil, maritalStatus: marital, about: about.trimmed,
-                                 lookingFor: lookingFor, nameHidden: nameHidden, art: art, artHue: artHue,
+                                 lookingFor: seeking, nameHidden: nameHidden, art: art, artHue: artHue,
                                  details: existing == nil ? nil : details, interests: existing == nil ? nil : interests)
         do {
             let saved = try await model.repository.saveProfile(input)

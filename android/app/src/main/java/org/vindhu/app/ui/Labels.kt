@@ -63,8 +63,9 @@ val MaritalOptions = listOf(
     "widowed" to "Widowed",
 ) + if (SHOW_MULTIPLE_WIVES_OPTIONS) listOf("married" to "Married") else emptyList()
 
-/** Wife options only make sense for men; the API enforces the same rule. */
-fun lookingForOptions(gender: String): List<Pair<String, String>> {
+/** Wife options only make sense for men, and a married woman can only look for friends; the API enforces the same rules. */
+fun lookingForOptions(gender: String, maritalStatus: String = ""): List<Pair<String, String>> {
+    if (gender == "female" && maritalStatus == "married") return listOf("friendship" to "Friendship")
     val wives = if (SHOW_MULTIPLE_WIVES_OPTIONS && gender == "male") {
         listOf("second_wife" to "Second wife", "third_wife" to "Third wife", "fourth_wife" to "Fourth wife")
     } else {
@@ -73,11 +74,17 @@ fun lookingForOptions(gender: String): List<Pair<String, String>> {
     return listOf("marriage" to "Marriage") + wives + listOf("not_sure" to "Not sure yet", "friendship" to "Friendship")
 }
 
+/** Said under "Looking for" when it's friendship; null when there's nothing to say. */
+fun friendshipNote(gender: String, maritalStatus: String, lookingFor: String): String? = when {
+    lookingFor != "friendship" || gender.isEmpty() -> null
+    gender == "male" -> "You'll see other men looking for friends, and only they will see you."
+    maritalStatus == "married" -> "Married women can make friends here. You'll see other women looking for friends, and only they will see you."
+    else -> "You'll see other women looking for friends, and only they will see you."
+}
+
 /** What to ask before saving when status and "looking for" don't fit together; null when they do. */
 fun statusMismatch(gender: String, maritalStatus: String, lookingFor: String): String? = when {
     !SHOW_MULTIPLE_WIVES_OPTIONS -> null
-    maritalStatus == "married" && gender == "female" ->
-        "You said you're married. If that isn't right, change your status."
     maritalStatus == "married" && lookingFor == "marriage" ->
         "You said you're married. If you're looking for a second, third or fourth wife, choose that under Looking for, so people know before they match with you."
     maritalStatus != "married" && lookingFor in setOf("second_wife", "third_wife", "fourth_wife") ->

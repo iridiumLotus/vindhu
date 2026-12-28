@@ -117,6 +117,7 @@ private fun String.inPieces(size: Int): List<String> = buildList {
 class DemoRepository : VindhuRepository {
     private var myProfile: Profile? = DemoData.me.copy(paused = false)
     private val profiles = DemoData.profiles.toMutableList()
+    private val friendProfiles = DemoData.friendProfiles
     private val favorites = mutableSetOf(DemoData.profiles[1].id)
     private val sent = mutableSetOf<String>()
     private val received = DemoData.received.toMutableList()
@@ -140,6 +141,7 @@ class DemoRepository : VindhuRepository {
             lookingFor = input.lookingFor, nameHidden = input.nameHidden, art = input.art, artHue = input.artHue,
             details = input.details ?: myProfile?.details.orEmpty(), interests = input.interests ?: myProfile?.interests.orEmpty(),
             paused = myProfile?.paused ?: false, idChecked = myProfile?.idChecked ?: false, checkedOnly = myProfile?.checkedOnly, fullName = myProfile?.fullName,
+            friends = input.lookingFor == "friendship",
         )
         myProfile = p
         return p
@@ -168,7 +170,7 @@ class DemoRepository : VindhuRepository {
         pause()
         val matched = matches.map { it.profile.id }.toSet()
         return DiscoverPage(
-            profiles
+            (if (myProfile?.friends == true) friendProfiles else profiles)
                 .filter { it.id !in sent && it.id !in matched && it.id !in hidden && it.age in filter.minAge..filter.maxAge }
                 .filter { myProfile?.checkedOnly != true || it.idChecked }
                 .filter { filter.atoll == null || it.atoll == filter.atoll }
@@ -188,7 +190,7 @@ class DemoRepository : VindhuRepository {
     override suspend fun interests(box: InterestBox): List<Interest> {
         pause()
         return when (box) {
-            InterestBox.Received -> received.toList()
+            InterestBox.Received -> if (myProfile?.friends == true) emptyList() else received.toList()
             InterestBox.Sent -> profiles.filter { it.id in sent }.map { Interest(it, "pending", "2026-11-28T10:00:00Z") }
         }
     }

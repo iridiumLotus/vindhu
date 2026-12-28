@@ -62,6 +62,38 @@ struct RootView: View {
     }
 }
 
+/// For those who chose friendship when it still meant the opposite gender. Until they answer, nothing changes for them.
+private struct FriendshipNotice: ViewModifier {
+    @Environment(AppModel.self) private var model
+    @Binding var me: Profile
+    @State private var asking = false
+    @State private var editing = false
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear { if me.lookingFor == "friendship", me.friends == false { asking = true } }
+            .alert("Friendship has changed", isPresented: $asking) {
+                Button("Keep Friendship") { Task { await keep() } }
+                Button("Change it") { editing = true }
+            } message: {
+                Text("You chose Friendship. It's now with your own gender: you'll see other \(me.gender == "female" ? "women" : "men") looking for friends, "
+                    + "and only they will see you. Your matches and chats stay.\n\nLooking for someone to marry? Change your answer instead.")
+            }
+            .sheet(isPresented: $editing) {
+                NavigationStack { ProfileEditView(existing: me, inSheet: true) { me = $0 } }
+            }
+    }
+
+    private func keep() async {
+        do {
+            // Only this: something else may have been changed here since.
+            me.friends = try await model.repository.saveProfile(me.asInput).friends
+        } catch {
+            model.error = "Couldn't change that. Check your connection and try again."
+        }
+    }
+}
+
 private struct SignedOutFlow: View {
     @Environment(AppModel.self) private var model
     @State private var path: [String] = []
@@ -121,7 +153,8 @@ struct MainTabs: View {
     var body: some View {
         TabView(selection: $tab) {
             Tab("Discover", systemImage: "sparkles", value: MainTab.discover) {
-                NavigationStack { DiscoverView(myGender: me.gender, openFirst: model.demoStart == .detail || model.demoStart == .badge, onBreak: me.paused == true, checkedOnly: me.checkedOnly == true, answered: answered,
+                NavigationStack { DiscoverView(myGender: me.gender, openFirst: model.demoStart == .detail || model.demoStart == .badge, onBreak: me.paused == true, checkedOnly: me.checkedOnly == true,
+                                               friends: me.friends == true, answered: answered,
                                                unstarred: unstarred, reload: comebacks,
                                                onMatch: { matchedNow += 1 }, notices: notices) }
             }
@@ -146,6 +179,7 @@ struct MainTabs: View {
         // Offer to save a new recovery key, or ask for it on a new phone.
         .overlay { BackupPrompts() }
         .modifier(NotificationDialogs())
+        .modifier(FriendshipNotice(me: $me))
         .tint(Palette.tint)
         // Chat gets ready on its own while the app is open, so the other person can write before a chat is opened here.
         .task(id: "\(scenePhase == .active)-\(matchedNow)") {

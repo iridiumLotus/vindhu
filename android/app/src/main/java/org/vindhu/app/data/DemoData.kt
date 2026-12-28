@@ -18,7 +18,12 @@ object DemoData {
     /** Set before entering demo mode. */
     var asWoman = false
 
-    val me get() = if (asWoman) Women.me else Men.me
+    /** Looking for friends: true with their own gender, false from before that. Null: not looking for friends. */
+    var friends: Boolean? = null
+
+    val me get() = (if (asWoman) Women.me else Men.me).let { if (friends == null) it else it.copy(lookingFor = "friendship", friends = friends) }
+    /** The others looking for friends: those the other demo is shown. */
+    val friendProfiles get() = (if (asWoman) Men.profiles else Women.profiles).take(3).map { it.copy(id = "f" + it.id, lookingFor = "friendship") }
     val profiles get() = if (asWoman) Women.profiles else Men.profiles
     val received get() = if (asWoman) Women.received else Men.received
     val matches get() = if (asWoman) Women.matches else Men.matches

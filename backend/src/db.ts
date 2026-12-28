@@ -28,6 +28,12 @@ export function pgDb(url: string): Db {
   };
 }
 
+/**
+ * Whether two profiles, `a` and `b` in the query, can meet: people looking for friends with their own
+ * gender, everyone else with the opposite one. The one rule for Discover and everything after it.
+ */
+export const canMeet = (a: string, b: string) => `(${a}.friends = ${b}.friends AND (${a}.gender = ${b}.gender) = ${a}.friends)`;
+
 export const SCHEMA = /* sql */ `
 CREATE TABLE IF NOT EXISTS users (
   id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -396,6 +402,14 @@ ALTER TABLE id_checks ADD COLUMN IF NOT EXISTS unused boolean NOT NULL DEFAULT f
 CREATE UNIQUE INDEX IF NOT EXISTS id_checks_one_open ON id_checks (user_id) WHERE result IS NULL;
 CREATE INDEX IF NOT EXISTS id_checks_user ON id_checks (user_id);
 CREATE INDEX IF NOT EXISTS id_checks_inbox ON id_checks (inbox);
+
+-- Whether someone is among those looking for friends: they only meet others there of their own
+-- gender, and everyone else only meets the opposite one. True with 'friendship' in looking_for, except
+-- for those who chose it when it still meant the opposite gender: they stay where they are until
+-- they're asked in the app. Married women can only be here.
+ALTER TABLE profiles ADD COLUMN IF NOT EXISTS friends boolean NOT NULL DEFAULT false;
+UPDATE profiles SET looking_for = 'friendship', friends = true
+WHERE gender = 'female' AND marital_status = 'married' AND NOT (friends AND looking_for = 'friendship');
 
 -- Which HASH_KEY_FILE this database was used with (see hashKey.ts): something made with the key, never the key. One row.
 CREATE TABLE IF NOT EXISTS hash_key_check (
