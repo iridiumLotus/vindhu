@@ -174,7 +174,8 @@ struct ProfileDetailView: View {
                                     FactChip(icon: "checkmark.seal", text: "Verified", strong: true)
                                     Image(systemName: "info.circle").font(.footnote).foregroundStyle(Palette.muted).padding(.trailing, 8)
                                 }
-                                .contentShape(.rect)
+                                // Easier to hit than the small words are high.
+                                .contentShape(.rect.inset(by: -12))
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel("Verified")
