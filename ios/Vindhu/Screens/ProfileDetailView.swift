@@ -181,13 +181,13 @@ struct ProfileDetailView: View {
                             .accessibilityLabel("Verified")
                             .accessibilityHint("What this means")
                         }
-                        if profile.nameHidden { FactChip(icon: "eye.slash", text: "Name hidden") }
-                        if !profile.place.isEmpty { FactChip(icon: "mappin", text: profile.place) }
+                        if profile.nameHidden { FactChip(icon: "eye.slash", text: "Name hidden", wraps: true) }
+                        if !profile.place.isEmpty { FactChip(icon: "mappin", text: profile.place, wraps: true) }
                         if let cm = profile.heightCm { FactChip(icon: "ruler", text: "\(cm) cm") }
                         if !profile.job.isBlank { FactChip(icon: "briefcase", text: profile.job, wraps: true) }
                         if !profile.education.isBlank { FactChip(icon: "graduationcap", text: profile.education, wraps: true) }
-                        FactChip(icon: "person", text: profile.maritalLabel)
-                        FactChip(icon: "heart", text: seekingPhrase(profile.lookingFor))
+                        FactChip(icon: "person", text: profile.maritalLabel, wraps: true)
+                        FactChip(icon: "heart", text: seekingPhrase(profile.lookingFor), wraps: true)
                     }
                     if !profile.about.isBlank {
                         Text(profile.about)

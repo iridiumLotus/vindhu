@@ -193,8 +193,11 @@ struct ChipFlow: Layout {
         var current = Line()
         for index in subviews.indices {
             var size = subviews[index].sizeThatFits(.unspecified)
-            // A chip wider than the whole line gets the full line and truncates.
-            size.width = min(size.width, maxWidth)
+            // A chip wider than the whole line gets the full line, and the height to wrap in if it may.
+            if size.width > maxWidth {
+                size = subviews[index].sizeThatFits(ProposedViewSize(width: maxWidth, height: nil))
+                size.width = min(size.width, maxWidth)
+            }
             if !current.items.isEmpty, current.width + spacing + size.width > maxWidth {
                 lines.append(current)
                 current = Line()

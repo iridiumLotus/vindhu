@@ -566,9 +566,10 @@ struct FactChip: View {
     var text: String
     var wraps = false
     var strong = false
+    @ScaledMetric var gap: CGFloat = 6
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: gap) {
             Image(systemName: icon)
                 .font(.footnote)
                 .iconWidth(16)
