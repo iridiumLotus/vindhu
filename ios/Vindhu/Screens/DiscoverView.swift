@@ -157,6 +157,14 @@ struct DiscoverView: View {
             }
         }
         .task(id: key) { await load() }
+        // Among other people now (looking for friends, or no longer): nobody from before stays on screen.
+        .onChange(of: friends) {
+            profiles = []
+            nextCursor = nil
+            moreError = nil
+            openId = nil
+            loading = true
+        }
         // Not under an open profile: it would close.
         .onReturn { if openId == nil { await load(quietly: true) } }
         .onChange(of: answered) { old, new in

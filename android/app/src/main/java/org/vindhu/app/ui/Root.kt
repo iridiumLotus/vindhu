@@ -324,7 +324,7 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
         Overlay.EditProfile, Overlay.AddMore -> {
             ProfileEditScreen(existing = me, onSaved = {
                 // Other people from now on.
-                if (it.friends != me.friends) discover.reset()
+                if (it.friends != me.friends) discover.startOver()
                 vm.onProfileSaved(it)
                 overlay = null
             }, onBack = { overlay = null }, startAtMore = o == Overlay.AddMore)
@@ -437,7 +437,7 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
                 )
             },
             confirmButton = {
-                TextButton({ friendsAsked = true; vm.keepFriendship(onChanged = discover::reset) }) { Text("Keep Friendship") }
+                TextButton({ friendsAsked = true; vm.keepFriendship(onChanged = discover::startOver) }) { Text("Keep Friendship") }
             },
             dismissButton = { TextButton({ friendsAsked = true; overlay = Overlay.EditProfile }) { Text("Change it") } },
         )

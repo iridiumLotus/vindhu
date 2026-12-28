@@ -173,6 +173,13 @@ class DiscoverMemory {
 
     /** Loads again the next time Discover opens. */
     fun reset() { loadedFor = null }
+
+    /** I'm among other people now (looking for friends, or no longer): nobody from before stays on screen. */
+    fun startOver() {
+        reset()
+        profiles.clear()
+        nextCursor = null
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -200,7 +207,7 @@ fun DiscoverScreen(
     val profiles = memory.profiles
     var openId by remember { mutableStateOf<String?>(null) }
     // Remembered before the cards are drawn, so a new list starts at its first card.
-    val loader = rememberLoader(filter) {
+    val loader = rememberLoader(filter, friends) {
         if (!memory.has(filter)) repo.discover(filter).let {
             // Not under a profile that was opened meanwhile: it would close. Next time, then.
             if (openId == null || profiles.isEmpty()) memory.loaded(filter, it.profiles, it.nextCursor)
