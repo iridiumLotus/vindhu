@@ -22,6 +22,8 @@ struct IdCheckView: View {
     @State private var page: CheckPage?
 
     private var open: Bool { check?.state == "open" }
+    /// One that's open already can still be finished.
+    private var noneLeft: Bool { model.idCheck?.left == false && !open }
 
     var body: some View {
         ScrollViewReader { scroll in
@@ -33,6 +35,7 @@ struct IdCheckView: View {
         }
         .appBackground()
         .navigationTitle("ID check")
+        .task { _ = await model.refreshIdCheck() }
         .task(id: "\(scenePhase == .active)-\(open)-\(retries)-\(page == nil)") { await watch() }
         .fullScreenCover(item: $page) { SafariPage(url: $0.url) { page = nil }.ignoresSafeArea() }
         // Left, or signed out: the page doesn't open any more.
@@ -68,16 +71,9 @@ struct IdCheckView: View {
 
     @ViewBuilder
     private func offered(_ offer: IdCheckOffer, _ check: IdCheck) -> some View {
-        if let news = idCheckNews(check) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(news.title).font(.headline)
-                Text(news.text).font(.subheadline).foregroundStyle(Palette.muted)
-            }
-            .padding(20)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .surface(20)
-            .accessibilityElement(children: .combine)
-        }
+        if let news = idCheckNews(check) { notice(news.title, news.text) }
+        // Before someone types their name for nothing.
+        if noneLeft { notice("No ID checks right now", "Only a few can be done each month. Try again later.") }
         points("The \"Verified\" badge", [
             "It shows that your ID card belongs to you, and that the name, birth date and sex on your profile are on it.",
             "It doesn't show that someone is single or honest. Nothing else on your profile is checked.",
@@ -92,6 +88,11 @@ struct IdCheckView: View {
         Link("Privacy policy", destination: URL(string: "https://vindhu.date/privacy")!)
             .font(.subheadline)
             .padding(.horizontal, 6)
+        if !noneLeft { form(offer) }
+    }
+
+    @ViewBuilder
+    private func form(_ offer: IdCheckOffer) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Your full name, as it is on your card").font(.headline).padding(.horizontal, 6)
             TextField("Full name", text: $fullName)
@@ -101,7 +102,7 @@ struct IdCheckView: View {
                 .onChange(of: fullName) { _, new in if new.count > 100 { fullName = String(new.prefix(100)) } }
                 .fieldStyle()
                 .accessibilityLabel("Your full name, as it is on your card")
-            Text("Only you see it. Your name for others, \"\(me.displayName)\", has to be part of it. You can change that one under Edit profile.")
+            Text("Only you see it. Your name for others, \"\(me.displayName)\", has to be part of it. You can change that one under Me, Edit profile.")
                 .font(.footnote).foregroundStyle(Palette.muted).padding(.horizontal, 6)
         }
         if let error { Text(error).font(.subheadline).foregroundStyle(.red).padding(.horizontal, 6) }
@@ -115,6 +116,17 @@ struct IdCheckView: View {
             .font(.footnote)
             .foregroundStyle(Palette.muted)
             .padding(.horizontal, 6)
+    }
+
+    private func notice(_ title: String, _ text: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.headline)
+            Text(text).font(.subheadline).foregroundStyle(Palette.muted)
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .surface(20)
+        .accessibilityElement(children: .combine)
     }
 
     private func points(_ title: String, _ points: [String]) -> some View {
@@ -237,7 +249,7 @@ private func idCheckMismatch(_ wrong: [String]) -> String {
     }
     var text = [which]
     if named.isEmpty || named.contains("full name") { text.append("Write your full name below exactly as it is on the card.") }
-    if named.isEmpty || named.contains("birth date") { text.append("Correct your birth date under Edit profile.") }
+    if named.isEmpty || named.contains("birth date") { text.append("Correct your birth date under Me, Edit profile.") }
     if named.isEmpty || named.contains("sex") { text.append("If the sex on your profile is wrong, write to feedback@vindhu.date.") }
     return text.joined(separator: " ")
 }
@@ -250,7 +262,7 @@ private func idCheckMessage(_ error: Error) -> String {
     case "try_later": "ID checks aren't working right now. Try again later."
     case "not_offered": "ID checks aren't offered right now."
     case "full_name_invalid": "Write your full name in English letters, as it is on your card. No numbers or emoji."
-    case "name_not_in_full_name": "The name others see has to be part of your full name. Check your full name, or change the other one first under Edit profile."
+    case "name_not_in_full_name": "The name others see has to be part of your full name. Check your full name, or change the other one first under Me, Edit profile."
     default: friendlyMessage(error, fallback: "Couldn't start the check. Try again.")
     }
 }

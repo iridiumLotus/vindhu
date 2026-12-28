@@ -164,11 +164,15 @@ fun VindhuRoot(vm: AppViewModel) {
                         onSignOut = { vm.signOut() }, onDeleteAccount = vm::deleteAccount,
                     )
                 }
-                is AppState.Ready -> if (vm.offeringIdCheck) GetVerifiedFlow(vm, s.me) else key(vm.userId) {
-                    MainScaffold(vm, s)
-                    // Over every screen, so a match's verification request shows wherever you are.
-                    org.vindhu.app.ui.screens.VerificationOverlay(vm.container.chat)
-                    org.vindhu.app.ui.screens.NotificationDialogs()
+                is AppState.Ready -> key(vm.userId) {
+                    if (vm.offeringIdCheck) {
+                        GetVerifiedFlow(vm, s.me)
+                    } else {
+                        MainScaffold(vm, s)
+                        // Over every screen, so a match's verification request shows wherever you are.
+                        org.vindhu.app.ui.screens.VerificationOverlay(vm.container.chat)
+                        org.vindhu.app.ui.screens.NotificationDialogs()
+                    }
                 }
             }
 
@@ -229,13 +233,12 @@ private fun SignedOutFlow(vm: AppViewModel) {
 /** Right after sign-up: the offer of a badge, and the check itself if they want it now. */
 @Composable
 private fun GetVerifiedFlow(vm: AppViewModel, me: Profile) {
-    var checking by rememberSaveable { mutableStateOf(false) }
-    val close = { if (me.idChecked) vm.idCheckOfferDone() else checking = false }
-    BackHandler { if (checking) close() else vm.idCheckOfferDone() }
-    if (checking) {
-        IdCheckScreen(vm.idCheck, me.displayName, checked = me.idChecked, onChecked = vm::reloadProfile, onBack = close)
+    val close = { if (me.idChecked) vm.idCheckOfferDone() else vm.checkFromOffer(false) }
+    BackHandler { if (vm.checkingFromOffer) close() else vm.idCheckOfferDone() }
+    if (vm.checkingFromOffer) {
+        IdCheckScreen(vm.idCheck, me.displayName, checked = me.idChecked, onChecked = vm::reloadProfile, onBack = close, refresh = vm::refreshIdCheck)
     } else {
-        GetVerifiedScreen(vm.idCheck, onStart = { checking = true }, onSkip = vm::idCheckOfferDone)
+        GetVerifiedScreen(vm.idCheck, onStart = { vm.checkFromOffer(true) }, onSkip = vm::idCheckOfferDone)
     }
 }
 
@@ -329,7 +332,7 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
             return
         }
         Overlay.IdCheck -> {
-            IdCheckScreen(vm.idCheck, me.displayName, checked = me.idChecked, onChecked = vm::reloadProfile, onBack = { overlay = null })
+            IdCheckScreen(vm.idCheck, me.displayName, checked = me.idChecked, onChecked = vm::reloadProfile, onBack = { overlay = null }, refresh = vm::refreshIdCheck)
             return
         }
         Overlay.Feedback -> {
@@ -339,9 +342,12 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
         null -> Unit
     }
 
+    // From someone's profile: on top of it, so that Back leads there again.
+    var gettingBadge by rememberSaveable { mutableStateOf(false) }
+
     Box(Modifier.fillMaxSize()) {
         // Under "Verified" on someone's profile. Null when there's nothing to offer.
-        val getBadge = if (vm.idCheck?.left == true && !me.idChecked) ({ overlay = Overlay.IdCheck }) else null
+        val getBadge = if (vm.idCheck?.left == true && !me.idChecked) ({ gettingBadge = true }) else null
         CompositionLocalProvider(LocalGetBadge provides getBadge) { Box(Modifier.fillMaxSize()) {
             AnimatedContent(tab, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "tab") { t ->
                 when (t) {
@@ -372,6 +378,7 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
                         onBreak = vm::setPaused,
                         idCheckOffered = vm.idCheck != null,
                         onIdCheck = { overlay = Overlay.IdCheck },
+                        onOpened = vm::refreshIdCheck,
                         changingCheckedOnly = vm.changingCheckedOnly,
                         onCheckedOnly = { vm.setCheckedOnly(it, onChanged = discover::reset) },
                         onEdit = { overlay = Overlay.EditProfile },
@@ -402,6 +409,12 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
         )
         // Discover and Interests show them themselves, below or on an open profile.
         if (tab == Tab.Chats || tab == Tab.Me) NoticeHost(notices, Modifier.align(Alignment.TopCenter))
+    }
+
+    if (gettingBadge) {
+        org.vindhu.app.ui.screens.FullScreenPage({ gettingBadge = false }) {
+            IdCheckScreen(vm.idCheck, me.displayName, checked = me.idChecked, onChecked = vm::reloadProfile, onBack = { gettingBadge = false }, refresh = vm::refreshIdCheck)
+        }
     }
 
     if (confirmSignOut) {

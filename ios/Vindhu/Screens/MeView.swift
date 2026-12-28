@@ -109,6 +109,13 @@ struct MeView: View {
         }
         .tabScreen("Me", subtitle: me.paused == true ? "You're taking a break" : model.isDemo ? "Demo mode · sample data" : "How others see you")
         .appBackground()
+        .task {
+            guard me.idChecked != true, let now = await model.refreshIdCheck() else { return }
+            // Only this: something else may have been changed here since it was asked.
+            me.idChecked = true
+            me.fullName = now.fullName
+            me.checkedOnly = now.checkedOnly
+        }
         .alert("Vindhu", isPresented: Binding(get: { breakError != nil }, set: { if !$0 { breakError = nil } })) {
             Button("OK") {}
         } message: {

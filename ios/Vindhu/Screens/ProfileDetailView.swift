@@ -252,7 +252,7 @@ struct ProfileDetailView: View {
             if canGetBadge { Button("Get yours") { gettingBadge = true } }
             Button("OK", role: .cancel) {}
         } message: {
-            Text("Their ID card belongs to them, and the name, birth date and sex on their profile are on it.\n\nIt doesn't show that someone is single or honest. Nothing else on their profile is checked.")
+            Text("Their ID card belongs to them, and the name, age and sex on their profile match it.\n\nIt doesn't show that someone is single or honest. Nothing else on their profile is checked.")
         }
         .navigationDestination(isPresented: $gettingBadge) {
             if let viewer { IdCheckView(me: viewer) }

@@ -68,7 +68,11 @@ import org.vindhu.app.ui.theme.LocalPalette
  * comes from Vindhu's server.
  */
 @Composable
-fun IdCheckScreen(offer: IdCheckOffer?, name: String, checked: Boolean, onChecked: suspend () -> Unit, onBack: () -> Unit) {
+fun IdCheckScreen(
+    offer: IdCheckOffer?, name: String, checked: Boolean, onChecked: suspend () -> Unit, onBack: () -> Unit,
+    /** Asks whether any checks are left. */
+    refresh: suspend () -> Unit = {},
+) {
     val palette = LocalPalette.current
     val repo = LocalContainer.current.repository
     val uri = LocalUriHandler.current
@@ -84,6 +88,9 @@ fun IdCheckScreen(offer: IdCheckOffer?, name: String, checked: Boolean, onChecke
     var fullName by rememberSaveable { mutableStateOf("") }
     var filledIn by rememberSaveable { mutableStateOf(false) }
     val open = check?.state == "open"
+    // One that's open already can still be finished.
+    val noneLeft = offer?.left == false && !open
+    LaunchedEffect(Unit) { refresh() }
 
     // How the check went is said at the top, and the button that started it is at the bottom.
     LaunchedEffect(check?.state) { if (idCheckNews(check) != null) scroll.animateScrollTo(0) }
@@ -157,7 +164,7 @@ fun IdCheckScreen(offer: IdCheckOffer?, name: String, checked: Boolean, onChecke
             offer == null -> CenteredMessage("Not offered right now", "ID checks aren't offered right now.")
             check == null -> Loading()
             else -> Column(Modifier.verticalScroll(scroll).padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                idCheckNews(check)?.let { (title, text) ->
+                listOfNotNull(idCheckNews(check), NoneLeft.takeIf { noneLeft }).forEach { (title, text) ->
                     Panel(Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }, shape = RoundedCornerShape(20.dp)) {
                         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(title, style = MaterialTheme.typography.titleMedium, color = palette.text)
@@ -177,21 +184,21 @@ fun IdCheckScreen(offer: IdCheckOffer?, name: String, checked: Boolean, onChecke
                     "Your full name, birth date and sex can't be changed afterwards. The name others see can be any part of your full name. If the card says you're under 18, your account is closed.",
                 ))
                 TextButton({ uri.openUri("https://vindhu.date/privacy") }) { Text("Privacy policy") }
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!noneLeft) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Your full name, as it is on your card", style = MaterialTheme.typography.titleMedium, color = palette.text, modifier = Modifier.padding(horizontal = 6.dp))
                     TextInput(fullName, { fullName = englishLetters(it).take(100) }, "Full name",
                         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, autoCorrectEnabled = false), label = "Your full name, as it is on your card")
                     Text(
-                        "Only you see it. Your name for others, \"$name\", has to be part of it. You can change that one under Edit profile.",
+                        "Only you see it. Your name for others, \"$name\", has to be part of it. You can change that one under Me, Edit profile.",
                         style = MaterialTheme.typography.bodySmall, color = palette.textMuted, modifier = Modifier.padding(horizontal = 6.dp),
                     )
                 }
                 error?.let { Text(it, color = palette.danger, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(horizontal = 6.dp).semantics { liveRegion = LiveRegionMode.Polite }) }
-                ActionButton(
+                if (!noneLeft) ActionButton(
                     when { starting -> "Opening…"; open -> "Continue the check"; else -> "I agree, start the check" },
                     ::start, Modifier.fillMaxWidth(), prominent = true, enabled = !starting && fullName.isNotBlank(),
                 )
-                Text(
+                if (!noneLeft) Text(
                     "Opens a page of ${offer.by} here in the app. Have your card ready.",
                     style = MaterialTheme.typography.bodySmall, color = palette.textMuted, modifier = Modifier.padding(horizontal = 6.dp),
                 )
@@ -216,6 +223,9 @@ private fun Points(title: String, points: List<String>) {
     }
 }
 
+/** Said at the top, before someone types their name for nothing. */
+private val NoneLeft = "No ID checks right now" to "Only a few can be done each month. Try again later."
+
 /** What to say about how the last check stands, as a title and a line; null when there's nothing to say. */
 internal fun idCheckNews(check: IdCheck?): Pair<String, String>? = when (check?.state) {
     "open" -> "Your check is open" to "Finish it on the page that opens, then close it. The result shows here and can take a few minutes."
@@ -236,7 +246,7 @@ private fun idCheckMismatch(wrong: List<String>): String {
     return listOfNotNull(
         which,
         if (named.isEmpty() || "full name" in named) "Write your full name below exactly as it is on the card." else null,
-        if (named.isEmpty() || "birth date" in named) "Correct your birth date under Edit profile." else null,
+        if (named.isEmpty() || "birth date" in named) "Correct your birth date under Me, Edit profile." else null,
         if (named.isEmpty() || "sex" in named) "If the sex on your profile is wrong, write to feedback@vindhu.date." else null,
     ).joinToString(" ")
 }
@@ -248,6 +258,6 @@ internal fun Throwable.idCheckMessage(): String = when ((this as? ApiException)?
     "try_later" -> "ID checks aren't working right now. Try again later."
     "not_offered" -> "ID checks aren't offered right now."
     "full_name_invalid" -> "Write your full name in English letters, as it is on your card. No numbers or emoji."
-    "name_not_in_full_name" -> "The name others see has to be part of your full name. Check your full name, or change the other one first under Edit profile."
+    "name_not_in_full_name" -> "The name others see has to be part of your full name. Check your full name, or change the other one first under Me, Edit profile."
     else -> userMessage("Couldn't start the check. Try again.")
 }

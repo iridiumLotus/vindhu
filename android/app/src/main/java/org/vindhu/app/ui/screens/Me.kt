@@ -1,5 +1,6 @@
 package org.vindhu.app.ui.screens
 
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -61,14 +62,14 @@ import org.vindhu.app.ui.LocalContainer
 import org.vindhu.app.ui.components.ScreenHeader
 import org.vindhu.app.ui.glass.Panel
 import org.vindhu.app.ui.theme.LocalPalette
-import androidx.compose.material.icons.rounded.Verified
+import androidx.compose.material.icons.outlined.Verified
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.foundation.ScrollState
 
 @Composable
 fun MeScreen(
     me: Profile, scroll: ScrollState, changingBreak: Boolean, onBreak: (Boolean) -> Unit,
-    idCheckOffered: Boolean, onIdCheck: () -> Unit, changingCheckedOnly: Boolean, onCheckedOnly: (Boolean) -> Unit,
+    idCheckOffered: Boolean, onIdCheck: () -> Unit, onOpened: suspend () -> Unit, changingCheckedOnly: Boolean, onCheckedOnly: (Boolean) -> Unit,
     onEdit: () -> Unit, onAddMore: () -> Unit, onSecurity: () -> Unit, onBlocked: () -> Unit, onFeedback: () -> Unit, onSignOut: () -> Unit, onDelete: () -> Unit,
 ) {
     val palette = LocalPalette.current
@@ -77,6 +78,7 @@ fun MeScreen(
     val themeMode by container.themeSettings.mode.collectAsState(initial = ThemeMode.System)
     val scope = rememberCoroutineScope()
     var confirmDelete by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { onOpened() }
 
     // Scrolls below the status bar, so the card never slides under the clock.
     Column(Modifier.fillMaxSize().statusBarsPadding().verticalScroll(scroll)) {
@@ -87,7 +89,7 @@ fun MeScreen(
         // Here rather than on the card, which is what others see.
         if (idCheckOffered && !me.idChecked) {
             Panel(Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp).fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
-                MenuRow(Icons.Rounded.Verified, "Not verified yet", about = "Only you see this. The badge is optional.", onClick = onIdCheck)
+                MenuRow(Icons.Outlined.Verified, "Not verified yet", about = "Only you see this. The badge is optional.", onClick = onIdCheck)
             }
         }
         Spacer(Modifier.height(16.dp))

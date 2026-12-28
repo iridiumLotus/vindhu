@@ -15,19 +15,21 @@ struct GetVerifiedView: View {
 
     private var card: String {
         let card = model.idCheck?.card ?? ""
-        return card.isEmpty ? "ID card" : card
+        return card.isEmpty ? "national ID card" : card
     }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                Text("Your profile is ready. If you like, add a badge that shows it's really you.").foregroundStyle(Palette.muted)
+                // Not the bar's title, which would be cut off with large text.
+                Text("Get verified (optional)").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader).padding(.top, 24).padding(.bottom, -12)
+                Text("Your profile is ready. If you like, you can add the \"Verified\" badge to it.").foregroundStyle(Palette.muted)
 
                 VStack(alignment: .leading, spacing: 18) {
                     rule("checkmark.seal", "Why it helps", "People see \"Verified\" on your profile, so they know the name, age and sex on it are the ones on your ID card.")
                     rule("person.text.rectangle", "What you need", "Your \(card) and a selfie. Other IDs don't work.")
                     rule("eye.slash", "What others see", "Only the badge. Not your full name, and nothing else from your card.")
-                    rule("clock", "Now, later or never", "It's your choice. You can do it any time under Me.")
+                    rule("clock", "Now, later or never", "It's your choice. You can also do it later, under Me.")
                 }
                 .padding(20)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -48,7 +50,7 @@ struct GetVerifiedView: View {
             .padding(.horizontal, 20)
         }
         .appBackground()
-        .navigationTitle("Get verified (optional)")
+        .toolbar(.hidden, for: .navigationBar)
         .navigationDestination(isPresented: $checking) { IdCheckView(me: $me) }
         // Back from a check that worked: nothing left to offer.
         .onChange(of: checking) { if !checking, me.idChecked == true { model.idCheckOfferDone(me) } }

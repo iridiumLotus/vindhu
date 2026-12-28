@@ -179,6 +179,13 @@ final class AppModel {
         state = .ready(p)
     }
 
+    /// Whether a check can be started now, and the profile if the badge came meanwhile: a result can take minutes, and nobody has to wait for it.
+    func refreshIdCheck() async -> Profile? {
+        guard idCheck != nil, let now = try? await repository.me(), !Task.isCancelled else { return nil }
+        idCheck = now.idCheck
+        return now.profile?.idChecked == true ? now.profile : nil
+    }
+
     /// Skipped, or done: on to the app.
     func idCheckOfferDone(_ me: Profile) {
         state = .ready(me)

@@ -3,6 +3,7 @@ package org.vindhu.app.ui
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
@@ -30,7 +31,10 @@ sealed interface AppState {
 /** Screens a demo launch can open on (used for store screenshots: `adb shell am start -e demo chats ...`). */
 enum class DemoStart { Discover, Detail, Interests, Chats, Chat, Photo, Verify, Me, IdCheck, GetVerified, Feedback, Welcome, Terms, Profile }
 
-class AppViewModel(val container: AppContainer, launchDemo: DemoStart? = null) : ViewModel() {
+/** The badge is offered once, after a first profile, and only when a check could start right away. */
+internal fun offersBadge(firstProfile: Boolean, offer: IdCheckOffer?, checked: Boolean) = firstProfile && offer?.left == true && !checked
+
+class AppViewModel(val container: AppContainer, launchDemo: DemoStart? = null, private val saved: SavedStateHandle = SavedStateHandle()) : ViewModel() {
     var state by mutableStateOf<AppState>(AppState.Loading)
         private set
 
@@ -44,9 +48,13 @@ class AppViewModel(val container: AppContainer, launchDemo: DemoStart? = null) :
 
     /**
      * Someone just made their profile: the "Verified" badge is offered once, before anything else opens. Not kept, so it never comes back.
-     * Above `init`, which sets it straight away.
+     * These two are above `init`, which sets them straight away.
      */
     var offeringIdCheck by mutableStateOf(false)
+        private set
+
+    /** They went on from that offer to the check. Kept, for their account only: Android may close the app while the check's page is on top. */
+    var checkingFromOffer by mutableStateOf(false)
         private set
 
     init {
@@ -82,15 +90,27 @@ class AppViewModel(val container: AppContainer, launchDemo: DemoStart? = null) :
     var idCheck by mutableStateOf<IdCheckOffer?>(null)
         private set
 
-    fun idCheckOfferDone() { offeringIdCheck = false }
+    fun checkFromOffer(on: Boolean) {
+        checkingFromOffer = on
+        saved[CHECKING] = if (on) userId else null
+    }
+
+    fun idCheckOfferDone() {
+        checkFromOffer(false)
+        offeringIdCheck = false
+    }
 
     private suspend fun loadMe(): AppState = try {
         offeringIdCheck = false
+        checkingFromOffer = false
         val me = container.repository.me()
         container.signedInAs(me.matrixUserId)
         userId = me.userId
         idCheck = me.idCheck
         if (!container.demo) container.notifications.signedIn(me.userId, me.notifications)
+        val checking = me.termsAccepted && me.profile != null && saved.get<String>(CHECKING) == me.userId
+        checkFromOffer(checking)
+        offeringIdCheck = checking
         if (me.termsAccepted) signedInState(me.profile) else AppState.NeedsTerms(me.profile)
     } catch (e: CancellationException) {
         throw e
@@ -142,8 +162,7 @@ class AppViewModel(val container: AppContainer, launchDemo: DemoStart? = null) :
     }
 
     fun onProfileSaved(profile: Profile) {
-        // A first profile, not a changed one.
-        if (state == AppState.NeedsProfile) offeringIdCheck = idCheck?.left == true && !profile.idChecked
+        offeringIdCheck = offersBadge(firstProfile = state == AppState.NeedsProfile, idCheck, profile.idChecked)
         state = AppState.Ready(profile)
     }
 
@@ -166,6 +185,17 @@ class AppViewModel(val container: AppContainer, launchDemo: DemoStart? = null) :
     suspend fun reloadProfile() {
         val profile = container.repository.me().profile ?: return
         if (state is AppState.Ready) state = AppState.Ready(profile)
+    }
+
+    /** Whether a check can be started now, and whether the badge came meanwhile: a result can take minutes, and nobody has to wait for it. */
+    suspend fun refreshIdCheck() {
+        if (idCheck == null || (state as? AppState.Ready)?.me?.idChecked != false) return
+        val now = runCatching { container.repository.me() }.getOrNull() ?: return
+        val ready = state as? AppState.Ready ?: return
+        if (now.userId != userId) return
+        idCheck = now.idCheck
+        // Only this: something else may have been changed here since it was asked.
+        now.profile?.takeIf { it.idChecked }?.let { state = AppState.Ready(ready.me.copy(idChecked = true, fullName = it.fullName, checkedOnly = it.checkedOnly)) }
     }
 
     /** While the server is told about seeing only verified people. */
@@ -225,4 +255,6 @@ class AppViewModel(val container: AppContainer, launchDemo: DemoStart? = null) :
             deleting = false
         }
     }
+
+    private companion object { const val CHECKING = "idCheckFromOffer" }
 }
