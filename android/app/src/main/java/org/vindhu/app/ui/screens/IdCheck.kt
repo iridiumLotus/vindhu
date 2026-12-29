@@ -224,7 +224,7 @@ private fun Points(title: String, points: List<String>) {
 }
 
 /** Said at the top, before someone types their name for nothing. */
-private val NoneLeft = "No ID checks right now" to "Only a few can be done each month. Try again later."
+private val NoneLeft = "No ID checks right now" to "Try again later."
 
 /** What to say about how the last check stands, as a title and a line; null when there's nothing to say. */
 internal fun idCheckNews(check: IdCheck?): Pair<String, String>? = when (check?.state) {

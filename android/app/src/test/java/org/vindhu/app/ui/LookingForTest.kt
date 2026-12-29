@@ -6,6 +6,9 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.vindhu.app.data.DemoData
+import org.vindhu.app.data.friendshipUnanswered
+import org.vindhu.app.data.toInput
 
 class LookingForTest {
     private fun offered(gender: String, status: String) = lookingForOptions(gender, status).map { it.first }
@@ -34,6 +37,18 @@ class LookingForTest {
         assertFalse(friendshipNote("female", "divorced", "friendship")!!.contains("Married"))
         assertNull(friendshipNote("female", "never_married", "marriage"))
         assertNull(friendshipNote("", "", "friendship"))
+    }
+
+    @Test
+    fun `only an answer moves someone who chose friendship before it changed`() {
+        val before = DemoData.me.copy(lookingFor = "friendship", friends = false)
+        assertTrue(before.friendshipUnanswered)
+        assertFalse(before.copy(friends = true).friendshipUnanswered)
+        assertFalse(before.copy(lookingFor = "marriage").friendshipUnanswered)
+        // A server that doesn't know about it says nothing.
+        assertFalse(before.copy(friends = null).friendshipUnanswered)
+        // Saving the profile as it is doesn't answer for them.
+        assertFalse(before.toInput().friendsOwnGender)
     }
 
     @Test

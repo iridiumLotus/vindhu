@@ -87,11 +87,14 @@ struct ProfileInput: Codable {
     /// Nil keeps what is saved (the sign-up form doesn't ask for these).
     var details: [String: String]?
     var interests: [String]?
-    /// Tells the server that whoever chose "friendship" here was told it's with their own gender.
-    var friendsOwnGender: Bool = true
+    /// Tells the server that whoever chose "friendship" here was told it's with their own gender. Only when they were: it answers for them.
+    var friendsOwnGender: Bool = false
 }
 
 extension Profile {
+    /// Chose friendship when it still meant the opposite gender, and hasn't answered since.
+    var friendshipUnanswered: Bool { lookingFor == "friendship" && friends == false }
+
     /// The whole profile as it is, to save it again.
     var asInput: ProfileInput {
         ProfileInput(displayName: displayName, gender: gender, birthDate: birthDate ?? "", atoll: atoll, island: island, job: job,

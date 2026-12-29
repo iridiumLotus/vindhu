@@ -66,23 +66,30 @@ struct RootView: View {
 private struct FriendshipNotice: ViewModifier {
     @Environment(AppModel.self) private var model
     @Binding var me: Profile
+    @Environment(\.scenePhase) private var phase
+    /// Answered. Asked again the next time the app is opened, until the server has an answer.
     @State private var asked = false
     @State private var asking = false
+    @State private var keeping = false
     @State private var editing = false
 
     func body(content: Content) -> some View {
         content
             // After everything about notifications: iOS can lose one of two that open together.
-            .task(id: model.notifications.unsettled) {
-                guard !asked, !model.notifications.unsettled, me.lookingFor == "friendship", me.friends == false else { return }
+            .task(id: phase == .active && !model.notifications.unsettled) {
+                guard phase == .active, !model.notifications.unsettled, me.friendshipUnanswered else { return }
                 try? await Task.sleep(for: .milliseconds(600))
-                guard !Task.isCancelled else { return }
-                asked = true
+                guard !Task.isCancelled, !asked, !editing, !keeping, me.friendshipUnanswered else { return }
                 asking = true
             }
+            .onChange(of: phase) {
+                guard phase == .background else { return }
+                asked = false
+                asking = false
+            }
             .alert("Friendship has changed", isPresented: $asking) {
-                Button("Keep Friendship") { Task { await keep() } }
-                Button("Change it") { editing = true }
+                Button("Keep Friendship") { asked = true; Task { await keep() } }
+                Button("Change it") { asked = true; editing = true }
             } message: {
                 Text("You chose Friendship. It's now with your own gender: you'll see other \(me.gender == "female" ? "women" : "men") looking for friends, "
                     + "and only they will see you. Your matches and chats stay. Interests nobody has answered yet are hidden.\n\nLooking for someone to marry? Change your answer instead.")
@@ -93,12 +100,18 @@ private struct FriendshipNotice: ViewModifier {
     }
 
     private func keep() async {
+        keeping = true
+        defer { keeping = false }
         do {
-            // As it is on the server now: it may have been edited on another phone.
-            guard let now = try await model.repository.me().profile else { return }
-            // Only this: something else may have been changed here since.
-            me.friends = try await model.repository.saveProfile(now.asInput).friends
+            // As it is on the server now: it may have been edited, or answered, on another phone.
+            guard let now = try await model.repository.me().profile, now.id == me.id else { return }
+            guard now.friendshipUnanswered else { me = now; return }
+            var input = now.asInput
+            input.friendsOwnGender = true
+            me = try await model.repository.saveProfile(input)
         } catch {
+            // Not while the question is still closing: iOS can lose one that opens then.
+            try? await Task.sleep(for: .milliseconds(600))
             model.error = "Couldn't save that. Vindhu asks again the next time you open it."
         }
     }

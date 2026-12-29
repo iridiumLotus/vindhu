@@ -62,7 +62,15 @@ struct InterestsView: View {
         .navigationDestination(item: $openId) { id in
             if let p = rows.first(where: { $0.id == id }) { detail(p) }
         }
-        .task(id: tab) { await load(quietly: loadedTab == tab) }
+        .task(id: "\(tab)-\(friends)") { await load(quietly: loadedTab == tab) }
+        // Among other people now: nobody from before stays on screen.
+        .onChange(of: friends) {
+            rows = []
+            openId = nil
+            accepting = nil
+            loadedTab = nil
+            loading = true
+        }
         .onReturn { await load(quietly: true) }
         .onChange(of: NetworkMonitor.shared.isOnline) { _, online in
             if online && loadError != nil { Task { await load() } }
@@ -302,7 +310,7 @@ struct InterestsView: View {
             case "sent": try await model.repository.interests(.sent).map(\.profile)
             default: try await model.repository.favorites()
             }
-            guard list == tab else { return }
+            guard list == tab, !Task.isCancelled else { return }
             rows = people
             loadedTab = list
             // Withdrawn or gone while their profile was open.

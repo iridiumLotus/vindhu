@@ -1136,6 +1136,10 @@ describe("audit fixes", () => {
       // Not married after all: back among the others.
       expect((await save(wife, person("Wife", "female"))).body).toMatchObject({ maritalStatus: "never_married", friends: false });
       expect(await discover(groom)).toContain(wife.id);
+      // Nor does an older app, sending back the "friendship" it was given, leave her among the friends.
+      await save(wife, { ...person("Wife", "female"), maritalStatus: "married" });
+      expect((await save(wife, { ...person("Wife", "female"), maritalStatus: "divorced", lookingFor: "friendship" })).body).toMatchObject({ lookingFor: "friendship", friends: false });
+      expect(await discover(groom)).toContain(wife.id);
     });
 
     it("leaves those who chose it before where they were, until their app has told them", async () => {
@@ -1208,8 +1212,10 @@ describe("audit fixes", () => {
       expect(await box(b, "received")).toEqual([]);
       expect(await box(a, "sent")).toEqual([]);
       expect((await call("POST", `/v1/interests/${a.id}/accept`, b.token)).status).toBe(404);
-      // It can still be taken back.
-      expect((await call("DELETE", `/v1/interests/${b.id}`, a.token)).status).toBe(200);
+      // It can still be taken back, but the answer is the one for someone who left: it mustn't tell what b looks for now.
+      expect((await call("DELETE", `/v1/interests/${b.id}`, a.token)).status).toBe(404);
+      await save(b, { ...person("Leaves B", "female"), ...friends });
+      expect(await box(b, "received")).toEqual([]);
     });
   });
 

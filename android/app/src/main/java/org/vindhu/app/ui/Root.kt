@@ -107,6 +107,9 @@ import androidx.compose.material3.CircularProgressIndicator
 import org.vindhu.app.ui.glass.Panel
 import androidx.compose.foundation.layout.Spacer
 import org.vindhu.app.data.Profile
+import org.vindhu.app.data.friendshipUnanswered
+import androidx.activity.compose.LocalActivity
+import androidx.lifecycle.compose.LifecycleEventEffect
 import org.vindhu.app.data.InterestBox
 import androidx.compose.runtime.key
 import androidx.compose.material3.SnackbarHostState
@@ -269,8 +272,9 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
         )
     }
     var confirmSignOut by rememberSaveable { mutableStateOf(false) }
-    // Asked again the next time the app is opened, if they leave it open.
-    var friendsAsked by rememberSaveable { mutableStateOf(false) }
+    // Left the app, not just turned it or changed its theme.
+    val activity = LocalActivity.current
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { if (activity?.isChangingConfigurations != true) vm.friendsAsked = false }
 
     val chat = vm.container.chat
     val repo = vm.container.repository
@@ -429,10 +433,10 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
     }
 
     // They chose friendship when it still meant the opposite gender. Until they answer, nothing changes for them.
-    if (me.lookingFor == "friendship" && me.friends == false && !friendsAsked) {
+    if (me.friendshipUnanswered && !vm.friendsAsked && !vm.keepingFriendship && !gettingBadge) {
         val them = if (me.gender == "female") "women" else "men"
         AlertDialog(
-            onDismissRequest = { friendsAsked = true },
+            onDismissRequest = { vm.friendsAsked = true },
             title = { Text("Friendship has changed") },
             text = {
                 Text(
@@ -441,9 +445,9 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
                 )
             },
             confirmButton = {
-                TextButton({ friendsAsked = true; vm.keepFriendship(onChanged = discover::startOver) }) { Text("Keep Friendship") }
+                TextButton({ vm.friendsAsked = true; vm.keepFriendship(onChanged = discover::startOver) }) { Text("Keep Friendship") }
             },
-            dismissButton = { TextButton({ friendsAsked = true; overlay = Overlay.EditProfile }) { Text("Change it") } },
+            dismissButton = { TextButton({ vm.friendsAsked = true; overlay = Overlay.EditProfile }) { Text("Change it") } },
         )
     }
 

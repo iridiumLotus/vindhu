@@ -658,6 +658,8 @@ describe("store review account", () => {
       expect((await inj("POST", `/v1/blocks/${stranger.id}`, reviewer.token)).blocked).toBe(true);
       expect((await inj("GET", "/v1/discover", reviewer.token)).profiles.map((p: { id: string }) => p.id)).not.toContain(stranger.id);
       expect((await inj("GET", "/v1/blocks", reviewer.token)).blocked.map((b: { id: string }) => b.id)).toEqual([stranger.id]);
+      // She doesn't notice.
+      expect((await inj("POST", `/v1/interests/${reviewer.id}`, stranger.token)).status).toBe("sent");
       await inj("DELETE", `/v1/blocks/${stranger.id}`, reviewer.token);
       expect((await inj("GET", "/v1/discover", reviewer.token)).profiles.map((p: { id: string }) => p.id)).toContain(stranger.id);
       // The other way round nothing changes: members don't see it. Accepting and incoming interests stay limited.
@@ -667,6 +669,8 @@ describe("store review account", () => {
       await db.query("INSERT INTO interests (from_user, to_user, status) VALUES ($1, $2, 'pending') ON CONFLICT DO NOTHING", [stranger.id, reviewer.id]);
       const acc = await limited.inject({ method: "POST", url: `/v1/interests/${stranger.id}/accept`, remoteAddress: "10.7.1.3", headers: { authorization: `Bearer ${reviewer.token}` } });
       expect(acc.statusCode).toBe(404);
+      const no = await limited.inject({ method: "POST", url: `/v1/interests/${stranger.id}/decline`, remoteAddress: "10.7.1.4", headers: { authorization: `Bearer ${reviewer.token}` } });
+      expect(no.statusCode).toBe(404);
       // Real users still see each other as usual.
       expect((await inj("GET", "/v1/discover", helper.token)).profiles.length).toBeGreaterThan(0);
       expect((await inj("POST", `/v1/interests/${helper.id}`, reviewer.token)).status).toBe("sent");

@@ -73,7 +73,7 @@ struct IdCheckView: View {
     private func offered(_ offer: IdCheckOffer, _ check: IdCheck) -> some View {
         if let news = idCheckNews(check) { notice(news.title, news.text) }
         // Before someone types their name for nothing.
-        if noneLeft { notice("No ID checks right now", "Only a few can be done each month. Try again later.") }
+        if noneLeft { notice("No ID checks right now", "Try again later.") }
         points("The \"Verified\" badge", [
             "It shows that your ID card belongs to you, and that the name, birth date and sex on your profile are on it.",
             "It doesn't show that someone is single or honest. Nothing else on your profile is checked.",

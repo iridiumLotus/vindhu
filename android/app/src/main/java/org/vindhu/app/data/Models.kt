@@ -63,9 +63,12 @@ data class ProfileInput(
     /** Null keeps what is saved (the sign-up form doesn't ask for these). */
     val details: Map<String, String>? = null,
     val interests: List<String>? = null,
-    /** Tells the server that whoever chose "friendship" here was told it's with their own gender. */
-    val friendsOwnGender: Boolean = true,
+    /** Tells the server that whoever chose "friendship" here was told it's with their own gender. Only when they were: it answers for them. */
+    val friendsOwnGender: Boolean = false,
 )
+
+/** Chose friendship when it still meant the opposite gender, and hasn't answered since. */
+val Profile.friendshipUnanswered get() = lookingFor == "friendship" && friends == false
 
 /** The whole profile as it is, to save it again. */
 fun Profile.toInput() = ProfileInput(

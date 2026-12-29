@@ -180,7 +180,7 @@ struct ProfileEditView: View {
             VStack(alignment: .leading, spacing: 14) {
                 Text("\(ContactWords(friends: existing?.friends == true).shownTo) Please write in English letters.").foregroundStyle(Palette.muted)
                 if existing == nil {
-                    Text("Profiles have no photos. People see a flower instead. Later you can choose another flower or a sea picture. You can only send photos in a chat, after you match.").foregroundStyle(Palette.muted)
+                    Text("Profiles have no photos. People see a flower instead. Later you can choose another flower or a sea picture. You can only send photos in a chat.").foregroundStyle(Palette.muted)
                 }
 
                 field("Name", Dv.name) {
@@ -402,7 +402,7 @@ struct ProfileEditView: View {
         heightSet = p.heightCm != nil
         marital = p.maritalStatus
         lookingFor = p.lookingFor
-        friendshipUnanswered = p.lookingFor == "friendship" && p.friends == false
+        friendshipUnanswered = p.friendshipUnanswered
         nameHidden = p.nameHidden
         art = p.art
         artHue = p.artHue

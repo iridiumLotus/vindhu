@@ -1130,7 +1130,8 @@ export async function buildApp(deps: AppDeps) {
     return { termsAccepted: true };
   });
 
-  app.put("/v1/me/profile", { preHandler: authenticate }, async (req, reply) => {
+  // Limited: a save can put someone among other people (friends or not), and on top in Discover.
+  app.put("/v1/me/profile", { preHandler: authenticate, config: { rateLimit: { max: 60, timeWindow: "1 hour", keyGenerator: perAccount } } }, async (req, reply) => {
     const p = profileInput.parse(req.body);
     // Letters of other scripts are dropped, and rude text is saved as something silly instead. Only
     // text that changed is checked: the apps send the whole profile with every save, and a word
@@ -1174,7 +1175,9 @@ export async function buildApp(deps: AppDeps) {
                             ELSE $12::text END,
          friends = CASE WHEN profiles.gender = 'female' AND EXCLUDED.marital_status = 'married' THEN true
                         WHEN profiles.gender = 'female' AND $12::text IN ('second_wife', 'third_wife', 'fourth_wife') THEN profiles.friends
-                        ELSE $12::text = 'friendship' AND ($19::boolean OR profiles.friends) END,
+                        -- Not chosen by a woman who was married until now: an older app only sends back what it was given.
+                        ELSE $12::text = 'friendship' AND ($19::boolean
+                          OR (profiles.friends AND NOT (profiles.gender = 'female' AND profiles.marital_status = 'married'))) END,
          updated_at = now()`,
       [req.uid, p.displayName, p.gender, p.birthDate, p.atoll, p.island, p.job, p.education, p.heightCm ?? null, p.maritalStatus, p.about, p.lookingFor, p.nameHidden, p.art, p.artHue,
         p.details ? JSON.stringify(p.details) : null, p.interests ?? null, saved?.id_checked ? saved.full_name : null, p.friendsOwnGender],
@@ -1471,12 +1474,11 @@ export async function buildApp(deps: AppDeps) {
       const me = await myProfile(req.uid);
       if (!me) return reply.code(409).send({ error: "profile_required" });
       const them = await myProfile(target);
-      if (!them || !(await mayMeet(req.uid, target)) || (await isBanned(target)) || (await isBlockedEitherWay(req.uid, target))) {
-        return reply.code(404).send({ error: "not_found" });
-      }
-      // The store review account only reaches our own test accounts once REVIEW_CONTACTS is set.
+      if (!them || !(await mayMeet(req.uid, target)) || (await isBanned(target))) return reply.code(404).send({ error: "not_found" });
+      // The store review account only reaches our own test accounts once REVIEW_CONTACTS is set. Before looking
+      // at blocks: nobody else notices one of its own.
       if (!(await reviewerMayReach(req.uid, target)) || !(await reviewerMayReach(target, req.uid))) return { status: "sent" };
-      if ((await outOfSight(req.uid, target)) || (await keptApart(req.uid, target))) return reply.code(404).send({ error: "not_found" });
+      if ((await isBlockedEitherWay(req.uid, target)) || (await outOfSight(req.uid, target)) || (await keptApart(req.uid, target))) return reply.code(404).send({ error: "not_found" });
       const [already] = await db.query<{ id: string }>("SELECT id FROM matches WHERE user_a = LEAST($1::uuid, $2::uuid) AND user_b = GREATEST($1::uuid, $2::uuid)", [req.uid, target]);
       if (already) return { status: "matched", matchId: already.id };
       // Changed their mind about someone they hid or declined.
@@ -1527,7 +1529,9 @@ export async function buildApp(deps: AppDeps) {
       }
       return deleted;
     });
-    if (rows.length === 0) return reply.code(404).send({ error: "not_found" });
+    // Taken back, but not said when they can't meet: it's hidden from the list then, and would tell that they
+    // look for friends now (or no longer).
+    if (rows.length === 0 || !(await mayMeet(req.uid, target))) return reply.code(404).send({ error: "not_found" });
     return { withdrawn: true };
   });
 
@@ -1569,7 +1573,7 @@ export async function buildApp(deps: AppDeps) {
   app.post("/v1/interests/:id/decline", { preHandler: authenticate }, async (req, reply) => {
     const from = uuid.parse((req.params as { id: string }).id);
     // Nor one that's hidden while they can't meet: it would be gone for good.
-    if ((await isBanned(from)) || !(await mayMeet(req.uid, from))) return reply.code(404).send({ error: "not_found" });
+    if ((await isBanned(from)) || !(await mayMeet(req.uid, from)) || !(await reviewerMayReach(req.uid, from))) return reply.code(404).send({ error: "not_found" });
     const rows = await db.query(
       "UPDATE interests SET status = 'declined', declined_at = now() WHERE from_user = $1 AND to_user = $2 AND status = 'pending' RETURNING 1",
       [from, req.uid],
@@ -1583,7 +1587,7 @@ export async function buildApp(deps: AppDeps) {
   app.delete("/v1/interests/:id/decline", { preHandler: authenticate }, async (req, reply) => {
     const from = uuid.parse((req.params as { id: string }).id);
     return pairTurn(req.uid, from, async () => {
-      if ((await isBanned(from)) || (await isBlockedEitherWay(req.uid, from)) || !(await mayMeet(req.uid, from))) return reply.code(404).send({ error: "not_found" });
+      if ((await isBanned(from)) || (await isBlockedEitherWay(req.uid, from)) || !(await mayMeet(req.uid, from)) || !(await reviewerMayReach(req.uid, from))) return reply.code(404).send({ error: "not_found" });
       const rows = await db.query(
         `UPDATE interests SET status = 'pending', declined_at = NULL WHERE from_user = $1 AND to_user = $2 AND status = 'declined'
            AND declined_at > now() - interval '5 minutes' RETURNING 1`,

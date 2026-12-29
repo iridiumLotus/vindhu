@@ -100,7 +100,7 @@ fun InterestsScreen(
     val open = remember { AtomicBoolean(true) }
     DisposableEffect(Unit) { onDispose { open.set(false) } }
     var tab by rememberSaveable { mutableStateOf(InterestTab.Received) }
-    val loader = rememberLoader(tab, reload) {
+    val loader = rememberLoader(tab, reload, friends) {
         when (tab) {
             InterestTab.Received -> repo.interests(InterestBox.Received).map { it.profile }
             InterestTab.Sent -> repo.interests(InterestBox.Sent).map { it.profile }
@@ -194,6 +194,12 @@ fun InterestsScreen(
                 .onSuccess { drop(p); onAnswered(p.id) }
                 .onFailure { snackbar.notice(it.userMessage("Couldn't block. Try again.")) }
         }
+    }
+    // Among other people now: nobody from before stays open.
+    LaunchedEffect(friends) {
+        rows.clear()
+        openId = null
+        accepting = null
     }
     LaunchedEffect(loader.value) {
         loader.value?.let {

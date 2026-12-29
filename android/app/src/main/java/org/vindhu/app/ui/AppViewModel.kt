@@ -13,6 +13,7 @@ import org.vindhu.app.data.ApiException
 import org.vindhu.app.data.DemoData
 import org.vindhu.app.data.IdCheckOffer
 import org.vindhu.app.data.Profile
+import org.vindhu.app.data.friendshipUnanswered
 import org.vindhu.app.data.toInput
 import org.vindhu.app.data.userMessage
 
@@ -153,6 +154,7 @@ class AppViewModel(val container: AppContainer, launchDemo: DemoStart? = null, p
     fun onSignedIn(token: String) {
         viewModelScope.launch {
             container.store.setApiToken(token)
+            friendsAsked = false
             state = loadMe()
         }
     }
@@ -184,17 +186,36 @@ class AppViewModel(val container: AppContainer, launchDemo: DemoStart? = null, p
         }
     }
 
+    /** Whether "Friendship has changed" was answered or closed. Asked again the next time the app is opened, until the server has an answer. */
+    var friendsAsked by mutableStateOf(false)
+    /** While the server is told that they keep it. */
+    var keepingFriendship by mutableStateOf(false)
+        private set
+
     /** Friendship is what they still want, now that it's with their own gender. */
     fun keepFriendship(onChanged: () -> Unit) {
+        if (keepingFriendship) return
+        keepingFriendship = true
+        val who = userId
         viewModelScope.launch {
-            // As it is on the server now: it may have been edited on another phone.
-            runCatching { container.repository.saveProfile(checkNotNull(container.repository.me().profile).toInput()) }
-                .onSuccess { saved ->
-                    // Only this: something else may have been changed here since.
-                    (state as? AppState.Ready)?.let { state = AppState.Ready(it.me.copy(friends = saved.friends)) }
-                    onChanged()
+            runCatching {
+                // As it is on the server now: it may have been edited, or answered, on another phone.
+                val now = container.repository.me()
+                val profile = checkNotNull(now.profile)
+                when {
+                    now.userId != who -> null
+                    profile.friendshipUnanswered -> container.repository.saveProfile(profile.toInput().copy(friendsOwnGender = true))
+                    else -> profile
                 }
-                .onFailure { error = "Couldn't save that. Vindhu asks again the next time you open it." }
+            }
+                .onSuccess { saved ->
+                    if (saved != null && userId == who && state is AppState.Ready) {
+                        state = AppState.Ready(saved)
+                        onChanged()
+                    }
+                }
+                .onFailure { if (userId == who) error = "Couldn't save that. Vindhu asks again the next time you open it." }
+            keepingFriendship = false
         }
     }
 

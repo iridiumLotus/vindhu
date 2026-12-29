@@ -70,6 +70,7 @@ import kotlinx.coroutines.launch
 import org.vindhu.app.data.ApiException
 import org.vindhu.app.data.Profile
 import org.vindhu.app.data.ProfileInput
+import org.vindhu.app.data.friendshipUnanswered
 import org.vindhu.app.ui.Atolls
 import org.vindhu.app.ui.DetailFields
 import org.vindhu.app.ui.InterestOptions
@@ -144,7 +145,7 @@ fun ProfileEditScreen(
     var marital by rememberSaveable { mutableStateOf(existing?.maritalStatus ?: "") }
     var chosenLookingFor by rememberSaveable { mutableStateOf(existing?.lookingFor ?: "marriage") }
     // They chose friendship when it still meant the opposite gender: only choosing it again says they want what it is now.
-    var friendshipUnanswered by rememberSaveable { mutableStateOf(existing?.lookingFor == "friendship" && existing.friends == false) }
+    var friendshipUnanswered by rememberSaveable { mutableStateOf(existing?.friendshipUnanswered == true) }
     var nameHidden by rememberSaveable { mutableStateOf(existing?.nameHidden ?: false) }
     var art by rememberSaveable { mutableStateOf(existing?.art) }
     var artHue by rememberSaveable { mutableStateOf(existing?.artHue) }
@@ -240,7 +241,7 @@ fun ProfileEditScreen(
             }
             Text("${ContactWords(friends = existing?.friends == true).shownTo} Please write in English letters.", style = MaterialTheme.typography.bodyMedium, color = palette.textMuted)
             if (existing == null) {
-                Text("Profiles have no photos. People see a flower instead. Later you can choose another flower or a sea picture. You can only send photos in a chat, after you match.", style = MaterialTheme.typography.bodyMedium, color = palette.textMuted,
+                Text("Profiles have no photos. People see a flower instead. Later you can choose another flower or a sea picture. You can only send photos in a chat.", style = MaterialTheme.typography.bodyMedium, color = palette.textMuted,
                     modifier = Modifier.padding(top = 8.dp))
             }
             Spacer(Modifier.height(20.dp))
