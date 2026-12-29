@@ -23,6 +23,8 @@ export interface IdCard {
   /** YYYY-MM-DD */
   birthDate: string;
   gender: "male" | "female";
+  /** It has run out. No badge, but whose it is still counts: someone too young, or banned before. */
+  expired?: true;
 }
 
 /**
@@ -164,18 +166,18 @@ export class DiditChecker implements IdChecker {
       if (c.issuing_state !== this.settings.country) return "issuing_state";
       if (number.length < 4) return "document_number";
       if (!isDate(birthDate)) return "date_of_birth";
-      // Their workflow refuses these too, unless someone sets it otherwise. Only if the day is over everywhere, and not if it can't be read.
-      const until = String(c.expiration_date ?? "");
-      if (isDate(until) && Date.parse(until) + 36 * 3600_000 < Date.now()) return "expiration_date";
       if (!gender) return "gender";
       if (cardWords(name).length === 0) return "name";
-      return { number, name, birthDate, gender };
+      // Their workflow refuses these too, unless someone sets it otherwise. Only if they send the date, and that day is over everywhere.
+      const until = String(c.expiration_date ?? "");
+      const expired = isDate(until) && Date.parse(until) + 36 * 3600_000 < Date.now();
+      return { number, name, birthDate, gender, ...(expired ? { expired } : {}) };
     });
     const [first] = cards;
     if (!first) return "id";
     // Not the name: two pictures of one card can be read a letter apart.
     const same = (c: IdCard | string) => typeof c === "string" || typeof first === "string" ? c === first
-      : c.number === first.number && c.birthDate === first.birthDate && c.gender === first.gender;
+      : c.number === first.number && c.birthDate === first.birthDate && c.gender === first.gender && c.expired === first.expired;
     return cards.every(same) ? first : "cards differ";
   }
 
@@ -318,6 +320,8 @@ export function nameFits(name: string, card: string): boolean {
 /** In 30 days: how many checks someone can start, and how many of them can come to a no. They cost money, half ones too. */
 const STARTS = 5;
 const NOES = 3;
+/** And how many in one day, so it takes more than a couple of people to use up everyone's. */
+const STARTS_A_DAY = 3;
 /** After this many failures in a row to have one deleted, no new ones are started until it works. */
 const STUCK_AFTER = 3;
 export type Period = "day" | "month";
@@ -350,7 +354,7 @@ export interface IdChecks {
   /** Whether a check can be started now: not when today's or this month's are used up. */
   left(): Promise<boolean>;
   /** For the moderators: how many are used or open, of how many. `by` set another limit than the `usual` one, until `next`. */
-  limits(): Promise<Record<Period, { used: number; max: number; usual: number; by: string | null; next: string }>>;
+  limits(): Promise<Record<Period, { used: number; max: number; usual: number; by: string | null; next: Date }>>;
   /** Another limit, for today or this month only. */
   setLimit(period: Period, max: number, by: string): Promise<void>;
   status(uid: string): Promise<IdCheckState>;
@@ -435,6 +439,10 @@ export function createIdChecks(deps: {
     if (me && me.born !== card.birthDate) wrong.push("birth_date");
     if (me && me.gender !== card.gender) wrong.push("sex");
     await tellOfBanned(uid, hash);
+    if (card.expired) {
+      warn(undefined, "an ID check came to a no: expiration_date");
+      return void (await end(token, "failed"));
+    }
     // One card for each account, and one account for each card. An account that is back under its old
     // address has its card from the start: another card would leave the first one free to begin again.
     try {
@@ -572,7 +580,7 @@ export function createIdChecks(deps: {
 
     async limits() {
       const [use] = await db.query<Use>(`SELECT ${USE} FROM id_checks`);
-      const rows = await db.query<{ period: Period; next: string; by: string | null }>(
+      const rows = await db.query<{ period: Period; next: Date; by: string | null }>(
         `SELECT p.period, date_trunc(p.period, now()) + ('1 ' || p.period)::interval AS next, l.set_by AS by
          FROM (VALUES ('day'), ('month')) p (period) LEFT JOIN id_check_limits l ON l.period = p.period AND l.since = date_trunc(p.period, now())`);
       const one = (p: Period) => ({ used: use![p], max: limit(use!, p), usual: usual[p], ...rows.find((r) => r.period === p)! });
@@ -616,16 +624,19 @@ export function createIdChecks(deps: {
       let use: Use | undefined;
       // Counted and written down one at a time, or many at once would all still fit under the limit.
       const no = await inTurn("id checks", async () => {
-        const [used] = await db.query<Use & { noes: number; mine: number }>(
+        const [used] = await db.query<Use & { noes: number; mine: number; today: number }>(
           `WITH c AS (SELECT *, (user_id = $1 OR inbox = $2) AND started_at > now() - interval '30 days' AS mine FROM id_checks)
            SELECT count(*) FILTER (WHERE mine AND result IN ('failed', 'mismatch'))::int AS noes,
              count(*) FILTER (WHERE mine AND result IS DISTINCT FROM 'not_started')::int AS mine,
+             count(*) FILTER (WHERE mine AND result IS DISTINCT FROM 'not_started' AND started_at >= date_trunc('day', now()))::int AS today,
              ${USE}
            FROM c`,
           [uid, inbox],
         );
         if (used!.stuck) return "try_later" as const;
         if (used!.noes >= NOES || used!.mine >= STARTS) return "too_many_tries" as const;
+        // The apps say "in about a month" for too_many_tries.
+        if (used!.today >= STARTS_A_DAY) return "try_later" as const;
         const over = reached(used!);
         if (over) {
           tellNoneLeft(used!, over);

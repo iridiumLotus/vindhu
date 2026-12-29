@@ -73,6 +73,8 @@ describe("the badge", () => {
   const mine = async (p: Person) => (await call("GET", "/v1/me", p.token)).body.profile;
   const fullNames = async () => (await db.query<{ full_name: string | null }>("SELECT full_name FROM profiles")).map((r) => r.full_name);
   const state = async (p: Person) => (await call("GET", "/v1/me/id-check", p.token)).body;
+  /** As if all of it was a day ago: someone can only start a few a day. */
+  const nextDay = () => db.query("UPDATE id_checks SET started_at = started_at - interval '1 day'");
   const says = (seen: Seen) => company.seen.set(company.started.at(-1)!, seen);
   const card = (number: string, gender: "male" | "female", birthDate = born, name = "TEST PERSON"): Seen => ({ state: "yes", card: { number, name, gender, birthDate } });
   async function checked(p: Person, number = `N${people}`) {
@@ -180,6 +182,7 @@ describe("the badge", () => {
       says(seen);
       await state(p);
       expect(await fullNames()).toEqual([null]);
+      await nextDay();
     }
   });
 
@@ -248,6 +251,7 @@ describe("the badge", () => {
     await start(p);
     says({ state: "over" });
     expect(await state(p)).toEqual({ state: "none" });
+    await nextDay();
     await start(p);
     says(card("A1", "male", "1990-05-13", "SOMEONE ELSE"));
     expect(await state(p)).toEqual({ state: "mismatch", wrong: ["name", "birth_date", "sex"] });
@@ -264,6 +268,7 @@ describe("the badge", () => {
       expect((await start(p)).status).toBe(200);
       says({ state: "over" });
       expect(await state(p)).toEqual({ state: "none" });
+      await nextDay();
     }
     expect(await start(p)).toMatchObject({ status: 429, body: { error: "too_many_tries" } });
   });
@@ -418,6 +423,7 @@ describe("the badge", () => {
         expect((await start(p!)).status).toBe(200);
         says({ state: "over", unused: true });
         expect(await state(p!)).toEqual({ state: "none" });
+        await nextDay();
       }
       expect((await start(p!)).status).toBe(429);
     });
@@ -544,6 +550,20 @@ describe("the badge", () => {
     });
   });
 
+  it("gives no badge for a card that ran out, but still acts on whose it is", async () => {
+    const ran = (number: string, birthDate = born) => { const c = card(number, "male", birthDate); return { ...c, card: { ...(c as { card: object }).card, expired: true } } as Seen; };
+    const banned = await checked(await person("male"), "E1");
+    await changeBan({ db, config, matrix, log: () => {} }, banned.id, true);
+    const [same, young] = [await person("male"), await person("male")];
+    await start(same); says(ran("E1"));
+    expect(await state(same)).toEqual({ state: "failed" });
+    expect((await mine(same)).idChecked).toBe(false);
+    expect(await db.query("SELECT reported FROM reports WHERE from_id_check")).toEqual([{ reported: same.id }]);
+    await start(young); says(ran("E2", `${new Date().getFullYear() - 16}-01-01`));
+    await state(young);
+    expect(await db.query("SELECT banned FROM users WHERE id = $1", [young.id])).toEqual([{ banned: true }]);
+  });
+
   describe("a day's limit", () => {
     const left = async (p: Person) => (await call("GET", "/v1/me", p.token)).body.idCheck.left;
     const notices = () => db.query<{ name: string; sent_at: Date }>("SELECT name, sent_at FROM notices");
@@ -552,6 +572,8 @@ describe("the badge", () => {
       method, url: "/admin/id-checks", remoteAddress: "192.168.1.5",
       headers: { cookie, host: "api.vindhu.test", ...(body === undefined ? {} : { "content-type": "application/x-www-form-urlencoded" }), ...headers }, ...(body === undefined ? {} : { payload: body }),
     });
+    const until = async (period: string) => (await admin("GET")).body.match(new RegExp(`value="${period}"><input type="hidden" name="until" value="([^"]+)"`))![1]!;
+    const set = async (period: string, max: number) => admin("POST", `period=${period}&max=${max}&until=${encodeURIComponent(await until(period))}`);
     const usual = config.idCheck!.daily;
     beforeEach(() => { config.idCheck!.daily = 2; });
     afterEach(() => { config.idCheck!.daily = usual; });
@@ -587,11 +609,11 @@ describe("the badge", () => {
       await vi.waitFor(async () => expect(await notices()).toHaveLength(1));
       const before = await admin("GET");
       expect(before.body).toContain("2 of 2 used or still open");
-      expect((await admin("POST", "period=day&max=3")).statusCode).toBe(303);
+      expect((await set("day", 3)).statusCode).toBe(303);
       expect(await notices()).toEqual([]);
       const after = await admin("GET");
       expect(after.body).toContain("2 of 3 used or still open");
-      expect(after.body).toContain("Set by mod@test.vindhu. Goes back to 2");
+      expect(after.body).toContain("Set by mod@test.vindhu. The usual limit of 2 is back: ");
       expect(await left(p)).toBe(true);
       expect((await start(p)).status).toBe(200);
       await vi.waitFor(async () => expect((await notices()).map((n) => n.name)).toEqual(["id-checks-used-up-day"]));
@@ -600,14 +622,27 @@ describe("the badge", () => {
       expect((await admin("GET")).body).toContain("3 of 2 used or still open");
     });
 
+    it("isn't used up by one person", async () => {
+      const p = await person("male");
+      for (let i = 0; i < 3; i++) {
+        expect((await start(p)).status).toBe(200);
+        await db.query("UPDATE id_checks SET result = 'dropped', url = NULL WHERE result IS NULL");
+      }
+      expect(await start(p)).toMatchObject({ status: 503, body: { error: "try_later" } });
+      expect((await start(await person("male"))).status).toBe(200);
+      await db.query("UPDATE id_checks SET started_at = started_at - interval '1 day'");
+      expect((await start(p)).status).toBe(200);
+    });
+
     it("doesn't get past the month's, which can be raised as well", async () => {
       await restart();
-      await admin("POST", "period=day&max=50");
+      await set("day", 50);
       for (let i = 0; i < 6; i++) expect((await start(await person("male"))).status).toBe(200);
       const p = await person("male");
       expect((await start(p)).body).toEqual({ error: "none_left" });
-      expect((await admin("GET")).body).toContain("Raise the month&#39;s limit too".replace("&#39;", "'"));
-      await admin("POST", "period=month&max=7");
+      expect((await admin("GET")).body).toContain("This month's checks are used up");
+      await set("month", 7);
+      expect((await admin("GET")).body).toContain("Only 1 left this month");
       expect((await start(p)).status).toBe(200);
       await db.query("UPDATE id_check_limits SET since = since - interval '1 month' WHERE period = 'month'");
       expect(await left(p)).toBe(false);
@@ -615,14 +650,17 @@ describe("the badge", () => {
 
     it("only takes a sensible number, from a moderator", async () => {
       for (const bad of ["period=day&max=-1", "period=day&max=1.5", "period=day&max=501", "period=day&max=", "period=year&max=5", "max=5", "period=day&max=1e2"]) {
-        const res = await admin("POST", bad);
+        const res = await admin("POST", `${bad}&until=${encodeURIComponent(await until("day"))}`);
         expect([bad, res.statusCode, res.body.includes("Not saved")]).toEqual([bad, 200, true]);
       }
       expect((await admin("POST", "period=day&max=5", { cookie: "" })).statusCode).toBe(401);
       expect((await admin("POST", "period=day&max=5", { origin: "https://evil.test" })).statusCode).toBe(403);
       expect((await admin("POST", "period=day&max=5", { "cf-connecting-ip": "203.0.113.7" })).statusCode).toBe(404);
       expect(await db.query("SELECT 1 FROM id_check_limits")).toEqual([]);
-      expect((await admin("POST", "period=day&max=0")).statusCode).toBe(303);
+      const old = await admin("POST", `period=day&max=5&until=${new Date(Date.parse(await until("day")) - 86_400_000).toISOString()}`);
+      expect([old.statusCode, old.body.includes("a new day has started")]).toEqual([200, true]);
+      expect(await db.query("SELECT 1 FROM id_check_limits")).toEqual([]);
+      expect((await set("day", 0)).statusCode).toBe(303);
       expect(await start(await person("male"))).toMatchObject({ status: 503, body: { error: "try_later" } });
     });
   });
@@ -1037,6 +1075,7 @@ describe("the badge", () => {
       await start(p);
       says({ state: "over" });
       await state(p);
+      await nextDay();
       if (i === 2) { await leave(p); p = await back(p); }
     }
     expect((await start(p)).body).toEqual({ error: "too_many_tries" });
@@ -1212,12 +1251,11 @@ describe("Didit, through the relay", () => {
       ["document_type", cards({ document_type: "Passport" })], ["issuing_state", cards({ issuing_state: "ESP" })], ["document_number", cards({ document_number: null })],
       ["date_of_birth", cards({ date_of_birth: null })], ["date_of_birth", cards({ date_of_birth: "12/05/1990" })], ["date_of_birth", cards({ date_of_birth: "1990-13-40" })], ["date_of_birth", cards({ date_of_birth: "1990-02-30" })],
       ["gender", cards({ gender: "U" })], ["name", cards({ full_name: null })], ["cards differ", { id_verifications: [card, { ...card, document_number: "B999999" }] }],
-      ["expiration_date", cards({ expiration_date: "2020-01-31" })],
     ] as const) expect([no, await look(decision(no))]).toEqual([no, { state: "no", why }]);
     // One that runs out today is still good, and without a date we can read Didit's own check has to do.
     const day = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10);
     for (const until of [day(0), day(400), null, "", "31/01/2020", "2020-02-31"]) expect([until, await look(decision(cards({ expiration_date: until })))]).toEqual([until, yes]);
-    expect(await look(decision(cards({ expiration_date: day(-3) })))).toEqual({ state: "no", why: "expiration_date" });
+    expect(await look(decision(cards({ expiration_date: day(-3) })))).toEqual({ ...yes, card: { ...yes.card, expired: true } });
     // Without the full name the two halves do, and the same card may be read a letter apart.
     expect(await look(decision({ id_verifications: [{ ...card, full_name: null, first_name: "TEST", last_name: "PERSON" }, { ...card, full_name: "TEST PERSOM" }] }))).toEqual(yes);
     expect(await look(decision({ status: "Not Started" }))).toEqual({ state: "open", unused: true });

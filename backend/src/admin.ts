@@ -622,18 +622,24 @@ ${f.done_at ? `<p class="small muted">Done ${esc(when(f.done_at))} by ${esc(f.do
     const title = "ID checks";
     if (!idChecks.offer) return send(reply, 200, adminPage(title, `<h1>${title}</h1><p class="card muted">They're off on this server.</p>`, who));
     const now = await idChecks.limits();
+    // With the zone: the day starts at midnight where the database is, which may be another time here.
+    const at = (d: Date) => new Date(d).toLocaleString("en-GB", { weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit", timeZoneName: "short" });
     const card = (p: Period, name: string, until: string) => {
       const { used, max, usual, by, next } = now[p];
       return `<section class="card"><h2 style="margin-top:0">${name}</h2>
 <p style="margin:0">${used} of ${max} used or still open${used >= max ? ` <span class="tag bad">none left</span>` : ""}</p>
-<p class="small muted" style="margin:2px 0 0">${by === null ? `Counts from 0 again ${esc(when(next))}.` : `Set by ${esc(by)}. Goes back to ${usual} ${esc(when(next))}.`}</p>
-<form method="post" action="/admin/id-checks" class="row" style="margin-top:12px"><input type="hidden" name="period" value="${p}">
+<p class="small muted" style="margin:2px 0 0">${by === null ? `Starts again from 0: ${esc(at(next))}.` : `Set by ${esc(by)}. The usual limit of ${usual} is back: ${esc(at(next))}.`}</p>
+<form method="post" action="/admin/id-checks" class="row" style="margin-top:12px"><input type="hidden" name="period" value="${p}"><input type="hidden" name="until" value="${esc(new Date(next).toISOString())}">
 <label for="${p}">Limit for ${until}</label><input type="number" id="${p}" name="max" required min="0" max="${MOST_ID_CHECKS}" step="1" value="${max}">
 <button type="submit">Save</button></form></section>`;
     };
-    const short = now.day.used < now.day.max && now.month.used >= now.month.max;
+    const left = (p: Period) => Math.max(0, now[p].max - now[p].used);
+    // Raising the one doesn't help while the other is reached.
+    const hint = left("month") === 0 && left("day") > 0 ? "This month's checks are used up, so nobody can start one today either. Raise the month's limit too."
+      : left("day") === 0 && left("month") > 0 ? "Today's checks are used up. To allow more now, raise today's limit."
+      : left("month") < left("day") ? `Only ${left("month")} left this month, so today can't go further than that. Raise the month's limit too if it should.` : "";
     return send(reply, 200, adminPage(title, `<h1>${title}</h1>${notice ? `<p class="notice">${esc(notice)}</p>` : ""}
-${short ? `<p class="notice">This month's checks are used up, so nobody can start one today either. Raise the month's limit too.</p>` : ""}
+${hint ? `<p class="notice">${hint}</p>` : ""}
 ${card("day", "Today", "today only")}${card("month", "This month", "this month only")}
 <p class="small muted">Both limits count for everyone together. ${esc(idChecks.offer.by)} charges for checks, so make sure there's enough credit there before you raise them. An open check that nobody uses is free again after about two hours. 0 stops new checks.</p>`, who));
   }
@@ -644,10 +650,14 @@ ${card("day", "Today", "today only")}${card("month", "This month", "this month o
     "/admin/id-checks",
     guarded(async (req, reply, who) => {
       const { success, data } = z.object({
-        period: z.enum(["day", "month"]), max: z.string().trim().regex(/^\d{1,6}$/).transform(Number).pipe(z.number().max(MOST_ID_CHECKS)),
+        period: z.enum(["day", "month"]), until: z.string(), max: z.string().trim().regex(/^\d{1,6}$/).transform(Number).pipe(z.number().max(MOST_ID_CHECKS)),
       }).safeParse(req.body);
       if (!success) return idChecksPage(reply, who, `Not saved: give a whole number from 0 to ${MOST_ID_CHECKS}.`);
-      if (idChecks.offer) await idChecks.setLimit(data.period, data.max, who);
+      if (idChecks.offer) {
+        // A page left open since yesterday: that number was meant for yesterday.
+        if (new Date((await idChecks.limits())[data.period].next).toISOString() !== data.until) return idChecksPage(reply, who, `Not saved: a new ${data.period} has started since you opened this page.`);
+        await idChecks.setLimit(data.period, data.max, who);
+      }
       return reply.redirect("/admin/id-checks", 303);
     }),
   );
