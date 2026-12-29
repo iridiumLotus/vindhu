@@ -1256,6 +1256,7 @@ describe("Didit, through the relay", () => {
     const day = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10);
     for (const until of [day(0), day(400), null, "", "31/01/2020", "2020-02-31"]) expect([until, await look(decision(cards({ expiration_date: until })))]).toEqual([until, yes]);
     expect(await look(decision(cards({ expiration_date: day(-3) })))).toEqual({ ...yes, card: { ...yes.card, expired: true } });
+    expect(await look(decision({ id_verifications: [card, { ...card, expiration_date: "2020-01-31" }] }))).toEqual({ ...yes, card: { ...yes.card, expired: true } });
     // Without the full name the two halves do, and the same card may be read a letter apart.
     expect(await look(decision({ id_verifications: [{ ...card, full_name: null, first_name: "TEST", last_name: "PERSON" }, { ...card, full_name: "TEST PERSOM" }] }))).toEqual(yes);
     expect(await look(decision({ status: "Not Started" }))).toEqual({ state: "open", unused: true });

@@ -177,8 +177,10 @@ export class DiditChecker implements IdChecker {
     if (!first) return "id";
     // Not the name: two pictures of one card can be read a letter apart.
     const same = (c: IdCard | string) => typeof c === "string" || typeof first === "string" ? c === first
-      : c.number === first.number && c.birthDate === first.birthDate && c.gender === first.gender && c.expired === first.expired;
-    return cards.every(same) ? first : "cards differ";
+      : c.number === first.number && c.birthDate === first.birthDate && c.gender === first.gender;
+    if (!cards.every(same)) return "cards differ";
+    // The date may only be readable on one of them.
+    return typeof first !== "string" && cards.some((c) => typeof c !== "string" && c.expired) ? { ...first, expired: true } : first;
   }
 
   /**
