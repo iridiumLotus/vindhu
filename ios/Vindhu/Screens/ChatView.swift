@@ -495,7 +495,7 @@ struct ChatView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This chat closes for both of you and can't be reopened. You may still see each other in Discover. To stop that, block them instead.")
+            Text("This chat closes for both of you and can't be reopened. To never see each other in Discover again, block them instead.")
         }
         .alert(unsendTitle, isPresented: unsendShown, presenting: unsending) { m in
             Button(isUnsent(m) ? "Delete" : "Unsend", role: .destructive) { unsend(m) }

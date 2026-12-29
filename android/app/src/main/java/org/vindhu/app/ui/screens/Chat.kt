@@ -713,7 +713,7 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
         AlertDialog(
             onDismissRequest = { confirmUnmatch = false },
             title = { Text(words.leaveTitle(match.profile.displayName)) },
-            text = { Text("This chat closes for both of you and can't be reopened. You may still see each other in Discover. To stop that, block them instead.") },
+            text = { Text("This chat closes for both of you and can't be reopened. To never see each other in Discover again, block them instead.") },
             confirmButton = {
                 TextButton({
                     confirmUnmatch = false

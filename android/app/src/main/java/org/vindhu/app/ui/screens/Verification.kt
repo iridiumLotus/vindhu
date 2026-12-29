@@ -255,7 +255,7 @@ fun VerifyInfoDialog(onDismiss: () -> Unit) {
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    "Your messages are locked on your phone and can only be unlocked on your match's phone. Vindhu's server " +
+                    "Your messages are locked on your phone and can only be unlocked on the other person's phone. Vindhu's server " +
                         "passes the locks between your phones, so in theory someone who controlled the server could swap in " +
                         "their own and read along without either of you noticing.",
                 )
@@ -265,7 +265,7 @@ fun VerifyInfoDialog(onDismiss: () -> Unit) {
                 )
                 Text(
                     "Compare them on a call or in person, not in the Vindhu chat, so the check can't be faked through the " +
-                        "same server. You only need to do it once. If your match's security key ever changes later, Vindhu warns you.",
+                        "same server. You only need to do it once. If their security key ever changes later, Vindhu warns you.",
                 )
                 Text("It's optional. Without it your chat is still end-to-end encrypted. $NOT_WHO")
                 Text("Tip: every emoji has a name, so you can read them aloud on a call.", style = MaterialTheme.typography.labelLarge)
