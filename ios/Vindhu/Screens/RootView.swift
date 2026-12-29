@@ -72,9 +72,9 @@ private struct FriendshipNotice: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            // After the question about notifications: iOS can lose one of two that open together.
-            .task(id: model.notifications.asking) {
-                guard !asked, !model.notifications.asking, me.lookingFor == "friendship", me.friends == false else { return }
+            // After everything about notifications: iOS can lose one of two that open together.
+            .task(id: model.notifications.unsettled) {
+                guard !asked, !model.notifications.unsettled, me.lookingFor == "friendship", me.friends == false else { return }
                 try? await Task.sleep(for: .milliseconds(600))
                 guard !Task.isCancelled else { return }
                 asked = true

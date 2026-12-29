@@ -21,6 +21,8 @@ final class Notifications {
     var blocked = false
     /// Why turning them on didn't work.
     var problem: String?
+    /// A question or message about them is open or may still come, iOS's own question included.
+    var unsettled: Bool { asking || busy || blocked || problem != nil }
 
     private let api: APIClient
     private let currentToken: () -> String?
