@@ -528,18 +528,19 @@ describe("moderating reports", () => {
     await db.query("DELETE FROM notices");
     sent.length = 0;
     const deps = { db, config, log: () => {} };
-    await notifyNoChecksLeft({ ...deps, mailer: { send: async () => { throw new Error("down"); } } as never }, 30);
+    await notifyNoChecksLeft({ ...deps, mailer: { send: async () => { throw new Error("down"); } } as never }, "month", 30);
     expect(await db.query("SELECT 1 FROM notices")).toEqual([]);
-    const left = () => sent.filter((m) => m.subject === "No ID checks left on Vindhu").length;
-    await notifyNoChecksLeft({ ...deps, mailer }, 30);
-    await notifyNoChecksLeft({ ...deps, mailer }, 30);
+    const left = () => sent.filter((m) => m.subject === "No ID checks left this month on Vindhu").length;
+    await notifyNoChecksLeft({ ...deps, mailer }, "month", 30);
+    await notifyNoChecksLeft({ ...deps, mailer }, "month", 30);
     expect(left()).toBe(config.adminEmails.length);
-    await db.query("UPDATE notices SET sent_at = now() - interval '23 hours'");
-    await notifyNoChecksLeft({ ...deps, mailer }, 30);
+    await db.query("UPDATE notices SET sent_at = date_trunc('day', now())");
+    await notifyNoChecksLeft({ ...deps, mailer }, "month", 30);
     expect(left()).toBe(config.adminEmails.length);
-    await db.query("UPDATE notices SET sent_at = now() - interval '25 hours'");
-    await notifyNoChecksLeft({ ...deps, mailer }, 30);
+    await db.query("UPDATE notices SET sent_at = date_trunc('day', now()) - interval '1 second'");
+    await notifyNoChecksLeft({ ...deps, mailer }, "month", 30);
     expect(left()).toBe(2 * config.adminEmails.length);
+    expect(sent.at(-1)!.text).toMatch(/All 30 ID checks for this month are used.*allow more for this month here: https?:\/\/\S+\/admin\/id-checks$/);
   });
 
   describe("report notices on Discord", () => {

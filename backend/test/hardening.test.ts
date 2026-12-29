@@ -1408,6 +1408,21 @@ describe("deleting an account and signing up again", () => {
     });
   });
 
+  it("has one limit for everything without its own, for each account", async () => {
+    const [busy, other] = [await person("Busy", "male"), await person("Calm", "male")];
+    const ask = async (url: string, p = busy) => (await call("GET", url, p.token)).status;
+    const spent = async () => { let n = 0; while (await ask("/v1/blocks") === 200) n++; return n; };
+    const statuses = await Promise.all(Array.from({ length: 150 }, (_, i) => ask(i % 2 ? "/v1/me" : "/v1/matches")));
+    expect(new Set(statuses)).toEqual(new Set([200]));
+    expect(await spent()).toBeLessThanOrEqual(150);
+    for (const url of ["/v1/me", "/v1/interests", "/v1/favorites", "/v1/matches", "/v1/blocks"]) expect([url, await ask(url), await ask(url, other)]).toEqual([url, 429, 200]);
+    expect((await call("GET", "/v1/me", busy.token)).body).toEqual({ error: "try_later" });
+    // Those with a limit of their own go on, and so do the chat server's questions, however many come from its one address.
+    expect(await ask("/v1/discover")).toBe(200);
+    const gate = await Promise.all(Array.from({ length: 320 }, () => app.inject({ method: "GET", url: "/internal/may-invite", remoteAddress: "10.0.0.9" })));
+    expect(gate.filter((r) => r.statusCode === 429)).toEqual([]);
+  });
+
   it("doesn't start the limits over", async () => {
     let b = await person("Limited", "male");
     const status = async () => (await call("POST", "/v1/reports", b.token, { userId: a.id, reason: "other", details: "x" })).status;

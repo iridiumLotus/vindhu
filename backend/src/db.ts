@@ -402,6 +402,13 @@ ALTER TABLE id_checks ADD COLUMN IF NOT EXISTS unused boolean NOT NULL DEFAULT f
 CREATE UNIQUE INDEX IF NOT EXISTS id_checks_one_open ON id_checks (user_id) WHERE result IS NULL;
 CREATE INDEX IF NOT EXISTS id_checks_user ON id_checks (user_id);
 CREATE INDEX IF NOT EXISTS id_checks_inbox ON id_checks (inbox);
+-- What a moderator set instead of the usual limit, for the one day or month that starts at "since".
+CREATE TABLE IF NOT EXISTS id_check_limits (
+  period  text PRIMARY KEY CHECK (period IN ('day', 'month')),
+  since   timestamptz NOT NULL,
+  max     int NOT NULL CHECK (max >= 0),
+  set_by  text NOT NULL
+);
 
 -- Whether someone is among those looking for friends: they only meet others there of their own
 -- gender, and everyone else only meets the opposite one. True with 'friendship' in looking_for, except

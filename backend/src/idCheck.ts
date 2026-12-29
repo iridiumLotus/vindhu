@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { changeBan, notifyModerators, notifyNoChecksLeft } from "./admin.js";
+import { changeBan, noticeAgain, notifyModerators, notifyNoChecksLeft } from "./admin.js";
 import { ageOn } from "./app.js";
 import type { Config } from "./config.js";
 import type { Db } from "./db.js";
@@ -164,6 +164,9 @@ export class DiditChecker implements IdChecker {
       if (c.issuing_state !== this.settings.country) return "issuing_state";
       if (number.length < 4) return "document_number";
       if (!isDate(birthDate)) return "date_of_birth";
+      // Their workflow refuses these too, unless someone sets it otherwise. Only if the day is over everywhere, and not if it can't be read.
+      const until = String(c.expiration_date ?? "");
+      if (isDate(until) && Date.parse(until) + 36 * 3600_000 < Date.now()) return "expiration_date";
       if (!gender) return "gender";
       if (cardWords(name).length === 0) return "name";
       return { number, name, birthDate, gender };
@@ -215,18 +218,21 @@ export interface IdCheckConfig {
   cardName: string;
   /** Checks a month for everyone together, so the bill has an end. */
   monthly: number;
+  /** And a day, so a few people can't use up the month's at once. */
+  daily: number;
 }
 
 /** Null when it isn't set up. Never logs the settings themselves. */
 export function parseIdCheck(env: Record<string, string | undefined>, warn: (m: string) => void = console.warn): IdCheckConfig | null {
   const [apiKey, workflowId, country, cardName] = [env.DIDIT_API_KEY, env.DIDIT_WORKFLOW_ID, env.ID_CHECK_COUNTRY, env.ID_CHECK_CARD_NAME].map((v) => v?.trim() ?? "");
   if (!apiKey) return null;
-  const monthly = Number(env.ID_CHECK_MONTHLY_LIMIT?.trim() || 30);
-  if (!/^[\x21-\x7e]+$/.test(apiKey) || !/^[\w-]+$/.test(workflowId) || !/^[A-Z]{3}$/.test(country) || !Number.isInteger(monthly) || monthly < 0) {
-    warn("ID checks need DIDIT_API_KEY, DIDIT_WORKFLOW_ID and ID_CHECK_COUNTRY (three letters), and a whole number if ID_CHECK_MONTHLY_LIMIT is set. They are off.");
+  const [monthly, daily] = [Number(env.ID_CHECK_MONTHLY_LIMIT?.trim() || 30), Number(env.ID_CHECK_DAILY_LIMIT?.trim() || 10)];
+  const whole = (n: number) => Number.isInteger(n) && n >= 0;
+  if (!/^[\x21-\x7e]+$/.test(apiKey) || !/^[\w-]+$/.test(workflowId) || !/^[A-Z]{3}$/.test(country) || !whole(monthly) || !whole(daily)) {
+    warn("ID checks need DIDIT_API_KEY, DIDIT_WORKFLOW_ID and ID_CHECK_COUNTRY (three letters), and whole numbers if ID_CHECK_MONTHLY_LIMIT or ID_CHECK_DAILY_LIMIT are set. They are off.");
     return null;
   }
-  return { apiKey, workflowId, country, cardName: cardName || "national ID card", monthly };
+  return { apiKey, workflowId, country, cardName: cardName || "national ID card", monthly, daily };
 }
 
 export function openIdChecker(config: IdCheckConfig | null, relay: Relay | "unusable" | null, warn: (m: string) => void = console.warn): IdChecker | undefined {
@@ -314,9 +320,14 @@ const STARTS = 5;
 const NOES = 3;
 /** After this many failures in a row to have one deleted, no new ones are started until it works. */
 const STUCK_AFTER = 3;
-/** Of all checks: how many count for this month, and whether deleting them is stuck. */
-const THIS_MONTH = `-- One that wasn't used is free again once its page can't be used any more, and until then it keeps its session.
-  count(*) FILTER (WHERE result IS DISTINCT FROM 'not_started' AND (NOT unused OR session_id IS NOT NULL) AND started_at >= date_trunc('month', now()))::int AS month,
+export type Period = "day" | "month";
+interface Use { day: number; month: number; day_max: number | null; month_max: number | null; stuck: boolean }
+/** One that wasn't used is free again once its page can't be used any more, and until then it keeps its session. */
+const counted = (p: Period) => `count(*) FILTER (WHERE result IS DISTINCT FROM 'not_started' AND (NOT unused OR session_id IS NOT NULL)
+  AND started_at >= date_trunc('${p}', now()))::int AS ${p},
+  (SELECT max FROM id_check_limits WHERE period = '${p}' AND since = date_trunc('${p}', now())) AS ${p}_max`;
+/** Of all checks: how many count for today and this month, what a moderator allowed instead of the usual, and whether deleting them is stuck. */
+const USE = `${counted("day")}, ${counted("month")},
   COALESCE(bool_or(delete_at IS NOT NULL AND delete_tries >= ${STUCK_AFTER}), false) AS stuck`;
 /** When a check has surely run out at the company too, so nothing can be added to it any more. */
 const OVER_AFTER = "2 hours";
@@ -336,8 +347,12 @@ export interface SignIn { at: number; works: () => Promise<boolean> }
 export interface IdChecks {
   /** `card` is what someone needs for it. */
   offer: { by: string; about: string; card: string } | null;
-  /** Whether a check can be started now: not when this month's are used up. */
+  /** Whether a check can be started now: not when today's or this month's are used up. */
   left(): Promise<boolean>;
+  /** For the moderators: how many are used or open, of how many. `by` set another limit than the `usual` one, until `next`. */
+  limits(): Promise<Record<Period, { used: number; max: number; usual: number; by: string | null; next: string }>>;
+  /** Another limit, for today or this month only. */
+  setLimit(period: Period, max: number, by: string): Promise<void>;
   status(uid: string): Promise<IdCheckState>;
   /**
    * Starts one, or goes on with the one that's open. `fullName` is what the card should say; apps from
@@ -364,7 +379,14 @@ export function createIdChecks(deps: {
   alarm: (message: string) => void;
 }): IdChecks {
   const { db, config, checker, inTurn, warn, alarm } = deps;
-  const monthly = config.idCheck?.monthly ?? 30;
+  const usual: Record<Period, number> = { day: config.idCheck?.daily ?? 10, month: config.idCheck?.monthly ?? 30 };
+  const limit = (use: Use, p: Period) => use[`${p}_max`] ?? usual[p];
+  /** Which limit is reached, with `more` checks on top. The month's first: another day doesn't help then. */
+  const reached = (use: Use, more = 0) => (["month", "day"] as const).find((p) => use[p] + more >= limit(use, p));
+  const tellNoneLeft = (use: Use, p: Period) => {
+    const log = (e: unknown) => warn(e, "notice about ID checks failed");
+    void notifyNoChecksLeft({ ...deps, log }, p, limit(use, p)).catch(log);
+  };
   const returnTo = `${config.matrix.publicUrl.replace(/\/+$/, "")}/id-check-done`;
   // Without the key nothing can be kept of a card, so no checks: the company is only still asked to delete the ones there were.
   const { hashKey } = config;
@@ -544,9 +566,27 @@ export function createIdChecks(deps: {
     offer: checker && hashKey ? { by: checker.by, about: checker.about, card: config.idCheck?.cardName ?? "" } : null,
 
     async left() {
-      const [used] = await db.query<{ month: number; stuck: boolean }>(`SELECT ${THIS_MONTH} FROM id_checks`);
-      return !used!.stuck && used!.month < monthly;
+      const [use] = await db.query<Use>(`SELECT ${USE} FROM id_checks`);
+      return !use!.stuck && !reached(use!);
     },
+
+    async limits() {
+      const [use] = await db.query<Use>(`SELECT ${USE} FROM id_checks`);
+      const rows = await db.query<{ period: Period; next: string; by: string | null }>(
+        `SELECT p.period, date_trunc(p.period, now()) + ('1 ' || p.period)::interval AS next, l.set_by AS by
+         FROM (VALUES ('day'), ('month')) p (period) LEFT JOIN id_check_limits l ON l.period = p.period AND l.since = date_trunc(p.period, now())`);
+      const one = (p: Period) => ({ used: use![p], max: limit(use!, p), usual: usual[p], ...rows.find((r) => r.period === p)! });
+      return { day: one("day"), month: one("month") };
+    },
+
+    setLimit: (period, max, by) => inTurn("id checks", async () => {
+      await db.query(
+        `INSERT INTO id_check_limits (period, since, max, set_by) VALUES ($1, date_trunc($1, now()), $2, $3)
+         ON CONFLICT (period) DO UPDATE SET since = EXCLUDED.since, max = EXCLUDED.max, set_by = EXCLUDED.set_by`,
+        [period, max, by],
+      );
+      await noticeAgain(db);
+    }),
 
     status: (uid) => inTurn(uid, async () => {
       await lookAgain(uid);
@@ -573,19 +613,25 @@ export function createIdChecks(deps: {
       }
       const token = randomBytes(16).toString("hex");
       const inbox = await deps.inbox(uid);
+      let use: Use | undefined;
       // Counted and written down one at a time, or many at once would all still fit under the limit.
       const no = await inTurn("id checks", async () => {
-        const [used] = await db.query<{ noes: number; mine: number; month: number; stuck: boolean }>(
+        const [used] = await db.query<Use & { noes: number; mine: number }>(
           `WITH c AS (SELECT *, (user_id = $1 OR inbox = $2) AND started_at > now() - interval '30 days' AS mine FROM id_checks)
            SELECT count(*) FILTER (WHERE mine AND result IN ('failed', 'mismatch'))::int AS noes,
              count(*) FILTER (WHERE mine AND result IS DISTINCT FROM 'not_started')::int AS mine,
-             ${THIS_MONTH}
+             ${USE}
            FROM c`,
           [uid, inbox],
         );
         if (used!.stuck) return "try_later" as const;
         if (used!.noes >= NOES || used!.mine >= STARTS) return "too_many_tries" as const;
-        if (used!.month >= monthly) return "none_left" as const;
+        const over = reached(used!);
+        if (over) {
+          tellNoneLeft(used!, over);
+          // The apps say "try again next month" for none_left.
+          return over === "month" ? "none_left" as const : "try_later" as const;
+        }
         // A new one every time, so having one deleted never takes a later one with it. Written down
         // first: if the answer gets lost, whatever was started is still deleted.
         await db.query(
@@ -593,17 +639,17 @@ export function createIdChecks(deps: {
            VALUES ($1, $2, $3, to_timestamp($4::float8), now() + interval '${OVER_AFTER}', now() + interval '${OVER_AFTER}')`,
           [token, uid, inbox, by.at],
         );
+        use = used!;
         return null;
       });
-      if (no === "none_left") {
-        const log = (e: unknown) => warn(e, "notice about ID checks failed");
-        void notifyNoChecksLeft({ ...deps, log }, monthly).catch(log);
-      }
       if (no) return { error: no };
       try {
         const { sessionId, url } = await checker.start(token, returnTo);
         await remember();
         await db.query("UPDATE id_checks SET session_id = $2, url = $3 WHERE token = $1", [token, sessionId, url]);
+        // The last one there was. Said now: the apps don't offer the check any more, so nobody may ever be turned away.
+        const last = use && reached(use, 1);
+        if (last) tellNoneLeft(use!, last);
         return { state: "open" as const, url, fullName };
       } catch (e) {
         warn(e, "starting an ID check failed");

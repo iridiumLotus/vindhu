@@ -78,6 +78,10 @@ const OTP_REFUSALS_BEFORE_SILENT = 3;
 const FEEDBACK_PER_DAY = 5;
 /** And everyone together, so that many accounts can't bury us in it either. */
 const FEEDBACK_PER_DAY_GLOBAL = 100;
+/** For each account, over all routes that have no limit of their own. */
+const REQUESTS_PER_MINUTE = 300;
+/** People a limit remembers. With fewer, a crowd could push someone out and give them their tries back. */
+const REMEMBERED = { cache: 50_000 };
 /** How long feedback is kept after a moderator marked it as done. */
 const FEEDBACK_DAYS = 90;
 /** How recent a sign-in must be to reset a chat account (moving to a new phone). */
@@ -359,7 +363,7 @@ export async function buildApp(deps: AppDeps) {
   // Set on each route: the plugin doesn't pass its own on to them. It has to come before the plugin.
   app.addHook("onRoute", (route) => {
     const limit = route.config?.rateLimit;
-    if (limit) route.config = { ...route.config, rateLimit: { cache: 50_000, ...limit } };
+    if (limit) route.config = { ...route.config, rateLimit: { ...REMEMBERED, ...limit } };
   });
   await app.register(rateLimit, {
     global: false,
@@ -415,6 +419,15 @@ export async function buildApp(deps: AppDeps) {
     }
     return rateLimitKey(req.ip);
   }
+
+  // The apps' routes without a limit of their own share this one: far more than the apps ever ask for, but
+  // nobody can keep the database busy for everyone else. Not /internal: all of the chat server's calls come from one address.
+  const overall = app.createRateLimit({ ...REMEMBERED, max: REQUESTS_PER_MINUTE, timeWindow: "1 minute", keyGenerator: perAccount });
+  app.addHook("onRequest", async (req, reply) => {
+    if (!req.routeOptions.url?.startsWith("/v1/") || req.routeOptions.config.rateLimit) return;
+    const asked = await overall(req);
+    if (!asked.isAllowed && asked.isExceeded) return reply.code(429).header("retry-after", asked.ttlInSeconds).send({ error: "try_later" });
+  });
 
   /** Whether a correctly signed token still counts: the account exists, isn't banned, and hasn't moved phones since. */
   const tokenWorks = async (token: { sub: string; iat?: number }) => (await signedIn(token)) !== null;
@@ -764,7 +777,7 @@ export async function buildApp(deps: AppDeps) {
 
   app.get("/health", async () => ({ ok: true }));
 
-  registerAdmin(app, { db, config, mailer, matrix, inTurn, leftHash: (email) => leftHash(email) });
+  registerAdmin(app, { db, config, mailer, matrix, inTurn, leftHash: (email) => leftHash(email), idChecks });
 
   /** For an UPDATE of `reports r`: opens the report again if [what] holds. */
   const reopenIf = (what: string) => `status = CASE WHEN ${what} THEN 'open' ELSE r.status END, closed_gone = r.closed_gone AND NOT ${what},

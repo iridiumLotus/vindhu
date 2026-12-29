@@ -16,7 +16,7 @@ const config: Config = {
   matrix: { internalUrl: "http://synapse", publicUrl: "https://api.vindhu.test", serverName: "vindhu.test", registrationSharedSecret: "s", passwordPepper: "p" },
   internalToken: "internal", contactEmail: "privacy@vindhu.test", siteUrl: "https://vindhu.test", smtpUrl: null,
   mailFrom: "Vindhu <privacy@vindhu.test>", reviewEmail: null, reviewCode: null, testEmails: [], adminEmails: ["mod@test.vindhu"],
-  idCheck: { apiKey: "k", workflowId: "w", country: "UTO", cardName: "Utopian ID card", monthly: 6 },
+  idCheck: { apiKey: "k", workflowId: "w", country: "UTO", cardName: "Utopian ID card", monthly: 6, daily: 6 },
 };
 
 describe("the badge", () => {
@@ -529,17 +529,101 @@ describe("the badge", () => {
       expect(await unused()).toEqual([false]);
     });
 
-    it("tells a moderator when someone is turned away, once a day", async () => {
+    it("tells a moderator when the last one is taken, once a day", async () => {
       const notices = () => db.query("SELECT name FROM notices");
-      for (let i = 0; i < 6; i++) await start(await person("male"));
+      for (let i = 0; i < 5; i++) await start(await person("male"));
+      await new Promise((r) => setTimeout(r, 50));
       expect(await notices()).toEqual([]);
-      expect((await start(await person("male"))).status).toBe(503);
-      await vi.waitFor(async () => expect(await notices()).toEqual([{ name: "id-checks-used-up" }]));
+      expect((await start(await person("male"))).status).toBe(200);
+      await vi.waitFor(async () => expect(await notices()).toEqual([{ name: "id-checks-used-up-month" }]));
       const sent = () => db.query("SELECT sent_at FROM notices");
       const first = await sent();
       expect((await start(await person("male"))).status).toBe(503);
       await new Promise((r) => setTimeout(r, 50));
       expect(await sent()).toEqual(first);
+    });
+  });
+
+  describe("a day's limit", () => {
+    const left = async (p: Person) => (await call("GET", "/v1/me", p.token)).body.idCheck.left;
+    const notices = () => db.query<{ name: string; sent_at: Date }>("SELECT name, sent_at FROM notices");
+    const cookie = `vindhu_admin=${makeSession(config.jwtSecret, "mod@test.vindhu")}`;
+    const admin = (method: "GET" | "POST", body?: string, headers: Record<string, string> = {}) => app.inject({
+      method, url: "/admin/id-checks", remoteAddress: "192.168.1.5",
+      headers: { cookie, host: "api.vindhu.test", ...(body === undefined ? {} : { "content-type": "application/x-www-form-urlencoded" }), ...headers }, ...(body === undefined ? {} : { payload: body }),
+    });
+    const usual = config.idCheck!.daily;
+    beforeEach(() => { config.idCheck!.daily = 2; });
+    afterEach(() => { config.idCheck!.daily = usual; });
+    /** The app reads the limits when it starts. */
+    const restart = async () => { await app.close(); app = await buildApp({ db, config, matrix, idChecker: checker }); };
+
+    it("stops at it, doesn't talk of next month, and starts over the next day", async () => {
+      await restart();
+      const p = await person("male");
+      await start(await person("male"));
+      expect(await left(p)).toBe(true);
+      await start(await person("male"));
+      expect(await left(p)).toBe(false);
+      expect(await start(p)).toMatchObject({ status: 503, body: { error: "try_later" } });
+      await vi.waitFor(async () => expect((await notices()).map((n) => n.name)).toEqual(["id-checks-used-up-day"]));
+      // One nobody used is free again when it runs out, so a few accounts can't take the whole day for nothing.
+      company.seen.set(company.started[0]!, { state: "over", unused: true });
+      await db.query("UPDATE id_checks SET expires_at = now(), delete_at = now()");
+      await sweep(); await db.query("UPDATE id_checks SET started_at = started_at - interval '3 minutes', looked_at = NULL"); await sweep();
+      if ((await db.query("SELECT 1 FROM id_checks WHERE started_at < date_trunc('day', now())")).length === 0) expect(await left(p)).toBe(true);
+      await db.query("UPDATE id_checks SET unused = false, started_at = date_trunc('day', now()) - interval '1 second'");
+      expect(await left(p)).toBe(true);
+      // Yesterday's notice doesn't hold back today's.
+      await db.query("UPDATE notices SET sent_at = date_trunc('day', now()) - interval '1 second'");
+      await start(await person("male")); await start(await person("male"));
+      await vi.waitFor(async () => expect((await notices())[0]!.sent_at.getTime()).toBeGreaterThan(Date.now() - 60_000));
+    });
+
+    it("can be raised by a moderator for the day, and is said again when that's used up too", async () => {
+      await restart();
+      const p = await person("male");
+      await start(await person("male")); await start(await person("male"));
+      await vi.waitFor(async () => expect(await notices()).toHaveLength(1));
+      const before = await admin("GET");
+      expect(before.body).toContain("2 of 2 used or still open");
+      expect((await admin("POST", "period=day&max=3")).statusCode).toBe(303);
+      expect(await notices()).toEqual([]);
+      const after = await admin("GET");
+      expect(after.body).toContain("2 of 3 used or still open");
+      expect(after.body).toContain("Set by mod@test.vindhu. Goes back to 2");
+      expect(await left(p)).toBe(true);
+      expect((await start(p)).status).toBe(200);
+      await vi.waitFor(async () => expect((await notices()).map((n) => n.name)).toEqual(["id-checks-used-up-day"]));
+      // Only for that day.
+      await db.query("UPDATE id_check_limits SET since = since - interval '1 day'");
+      expect((await admin("GET")).body).toContain("3 of 2 used or still open");
+    });
+
+    it("doesn't get past the month's, which can be raised as well", async () => {
+      await restart();
+      await admin("POST", "period=day&max=50");
+      for (let i = 0; i < 6; i++) expect((await start(await person("male"))).status).toBe(200);
+      const p = await person("male");
+      expect((await start(p)).body).toEqual({ error: "none_left" });
+      expect((await admin("GET")).body).toContain("Raise the month&#39;s limit too".replace("&#39;", "'"));
+      await admin("POST", "period=month&max=7");
+      expect((await start(p)).status).toBe(200);
+      await db.query("UPDATE id_check_limits SET since = since - interval '1 month' WHERE period = 'month'");
+      expect(await left(p)).toBe(false);
+    });
+
+    it("only takes a sensible number, from a moderator", async () => {
+      for (const bad of ["period=day&max=-1", "period=day&max=1.5", "period=day&max=501", "period=day&max=", "period=year&max=5", "max=5", "period=day&max=1e2"]) {
+        const res = await admin("POST", bad);
+        expect([bad, res.statusCode, res.body.includes("Not saved")]).toEqual([bad, 200, true]);
+      }
+      expect((await admin("POST", "period=day&max=5", { cookie: "" })).statusCode).toBe(401);
+      expect((await admin("POST", "period=day&max=5", { origin: "https://evil.test" })).statusCode).toBe(403);
+      expect((await admin("POST", "period=day&max=5", { "cf-connecting-ip": "203.0.113.7" })).statusCode).toBe(404);
+      expect(await db.query("SELECT 1 FROM id_check_limits")).toEqual([]);
+      expect((await admin("POST", "period=day&max=0")).statusCode).toBe(303);
+      expect(await start(await person("male"))).toMatchObject({ status: 503, body: { error: "try_later" } });
     });
   });
 
@@ -1128,7 +1212,12 @@ describe("Didit, through the relay", () => {
       ["document_type", cards({ document_type: "Passport" })], ["issuing_state", cards({ issuing_state: "ESP" })], ["document_number", cards({ document_number: null })],
       ["date_of_birth", cards({ date_of_birth: null })], ["date_of_birth", cards({ date_of_birth: "12/05/1990" })], ["date_of_birth", cards({ date_of_birth: "1990-13-40" })], ["date_of_birth", cards({ date_of_birth: "1990-02-30" })],
       ["gender", cards({ gender: "U" })], ["name", cards({ full_name: null })], ["cards differ", { id_verifications: [card, { ...card, document_number: "B999999" }] }],
+      ["expiration_date", cards({ expiration_date: "2020-01-31" })],
     ] as const) expect([no, await look(decision(no))]).toEqual([no, { state: "no", why }]);
+    // One that runs out today is still good, and without a date we can read Didit's own check has to do.
+    const day = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10);
+    for (const until of [day(0), day(400), null, "", "31/01/2020", "2020-02-31"]) expect([until, await look(decision(cards({ expiration_date: until })))]).toEqual([until, yes]);
+    expect(await look(decision(cards({ expiration_date: day(-3) })))).toEqual({ state: "no", why: "expiration_date" });
     // Without the full name the two halves do, and the same card may be read a letter apart.
     expect(await look(decision({ id_verifications: [{ ...card, full_name: null, first_name: "TEST", last_name: "PERSON" }, { ...card, full_name: "TEST PERSOM" }] }))).toEqual(yes);
     expect(await look(decision({ status: "Not Started" }))).toEqual({ state: "open", unused: true });
@@ -1194,14 +1283,14 @@ describe("Didit, through the relay", () => {
     const env = { DIDIT_API_KEY: "sk_very_secret", DIDIT_WORKFLOW_ID: "w-1", ID_CHECK_COUNTRY: "UTO" };
     const warn = (m: string) => warnings.push(m);
     const settings = parseIdCheck(env, warn);
-    expect(settings).toMatchObject({ country: "UTO", monthly: 30, cardName: "national ID card" });
+    expect(settings).toMatchObject({ country: "UTO", monthly: 30, daily: 10, cardName: "national ID card" });
     expect(openIdChecker(settings, relay(), warn)?.by).toBe("Didit");
     expect(warnings).toEqual([]);
     expect(parseIdCheck({}, warn)).toBeNull();
     expect(warnings).toEqual([]);
     for (const none of [null, "unusable"] as const) expect(openIdChecker(settings, none, warn)).toBeUndefined();
-    for (const wrong of [{ DIDIT_WORKFLOW_ID: "" }, { ID_CHECK_COUNTRY: "Utopia" }, { ID_CHECK_MONTHLY_LIMIT: "many" }, { DIDIT_API_KEY: "a b" }]) expect(parseIdCheck({ ...env, ...wrong }, warn)).toBeNull();
-    expect(warnings).toHaveLength(6);
+    for (const wrong of [{ DIDIT_WORKFLOW_ID: "" }, { ID_CHECK_COUNTRY: "Utopia" }, { ID_CHECK_MONTHLY_LIMIT: "many" }, { ID_CHECK_DAILY_LIMIT: "-1" }, { DIDIT_API_KEY: "a b" }]) expect(parseIdCheck({ ...env, ...wrong }, warn)).toBeNull();
+    expect(warnings).toHaveLength(7);
     expect(warnings.join()).not.toContain("secret");
   });
 });

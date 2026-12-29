@@ -6,6 +6,7 @@ import type { Db } from "./db.js";
 import { rateLimitKey, windowLimiter } from "./app.js";
 import { normalizeEmail, type Mailer } from "./mail.js";
 import { matrixUserId, userIdFromMxid, type MatrixAdmin } from "./matrix.js";
+import type { IdChecks, Period } from "./idCheck.js";
 import { escapeHtml as esc } from "./pages.js";
 import { RELAY_MARK, type Relay } from "./relay.js";
 
@@ -37,6 +38,8 @@ const BAN_DAYS = 7;
 /** New-report emails to moderators: at most one per this many minutes. */
 const REPORT_NOTICE_MINUTES = 15;
 const FEEDBACK_NOTICE_MINUTES = 60;
+/** The most ID checks the dashboard takes as a limit: they cost money, and a slip of the finger shouldn't cost much. */
+const MOST_ID_CHECKS = 500;
 
 export const REASONS: Record<string, string> = {
   fake_profile: "Fake profile",
@@ -157,13 +160,14 @@ HTTP (the LAN) browsers send no Sec-Fetch-Site either, so this keeps the real or
   @media (prefers-color-scheme: dark) { button.danger { color: #410e0b; } }
   button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
   @media (prefers-color-scheme: dark) { button.primary { color: #22102f; } }
-  input[type=email], input[type=text] { font: inherit; padding: 10px 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--card); color: var(--fg); width: 100%; max-width: 320px; }
+  input[type=email], input[type=text], input[type=number] { font: inherit; padding: 10px 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--card); color: var(--fg); width: 100%; max-width: 320px; }
+  input[type=number] { width: 7em; }
   dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 0; } dt { color: var(--muted); } dd { margin: 0; overflow-wrap: anywhere; }
   .notice { padding: 10px 14px; border-radius: 12px; background: var(--soft); margin: 0 0 14px; }
 </style>
 </head>
 <body>
-${signedInAs ? `<header><strong>Vindhu moderation</strong><a href="/admin">Open reports</a><a href="/admin?status=closed">Closed</a><a href="/admin/banned">Banned</a><a href="/admin/feedback">Feedback</a><form method="post" action="/admin/logout" style="margin:0"><button type="submit">Sign out</button></form></header>` : ""}
+${signedInAs ? `<header><strong>Vindhu moderation</strong><a href="/admin">Open reports</a><a href="/admin?status=closed">Closed</a><a href="/admin/banned">Banned</a><a href="/admin/feedback">Feedback</a><a href="/admin/id-checks">ID checks</a><form method="post" action="/admin/logout" style="margin:0"><button type="submit">Sign out</button></form></header>` : ""}
 <main>${body}</main>
 </body>
 </html>`;
@@ -240,9 +244,10 @@ export function registerAdmin(
     inTurn: <T>(uid: string, work: () => Promise<T>) => Promise<T>;
     /** What's kept of the address of someone who deletes their account. */
     leftHash: (email: string) => string;
+    idChecks: Pick<IdChecks, "offer" | "limits" | "setLimit">;
   },
 ) {
-  const { db, config, mailer, matrix, inTurn, leftHash } = deps;
+  const { db, config, mailer, matrix, inTurn, leftHash, idChecks } = deps;
   const codesByIp = windowLimiter(ADMIN_CODES_PER_HOUR_PER_IP, 60 * 60_000);
   const admins = config.adminEmails;
   const secret = config.jwtSecret;
@@ -611,6 +616,42 @@ ${f.done_at ? `<p class="small muted">Done ${esc(when(f.done_at))} by ${esc(f.do
     }),
   );
 
+  // ---- ID checks ------------------------------------------------------------
+
+  async function idChecksPage(reply: FastifyReply, who: string, notice = "") {
+    const title = "ID checks";
+    if (!idChecks.offer) return send(reply, 200, adminPage(title, `<h1>${title}</h1><p class="card muted">They're off on this server.</p>`, who));
+    const now = await idChecks.limits();
+    const card = (p: Period, name: string, until: string) => {
+      const { used, max, usual, by, next } = now[p];
+      return `<section class="card"><h2 style="margin-top:0">${name}</h2>
+<p style="margin:0">${used} of ${max} used or still open${used >= max ? ` <span class="tag bad">none left</span>` : ""}</p>
+<p class="small muted" style="margin:2px 0 0">${by === null ? `Counts from 0 again ${esc(when(next))}.` : `Set by ${esc(by)}. Goes back to ${usual} ${esc(when(next))}.`}</p>
+<form method="post" action="/admin/id-checks" class="row" style="margin-top:12px"><input type="hidden" name="period" value="${p}">
+<label for="${p}">Limit for ${until}</label><input type="number" id="${p}" name="max" required min="0" max="${MOST_ID_CHECKS}" step="1" value="${max}">
+<button type="submit">Save</button></form></section>`;
+    };
+    const short = now.day.used < now.day.max && now.month.used >= now.month.max;
+    return send(reply, 200, adminPage(title, `<h1>${title}</h1>${notice ? `<p class="notice">${esc(notice)}</p>` : ""}
+${short ? `<p class="notice">This month's checks are used up, so nobody can start one today either. Raise the month's limit too.</p>` : ""}
+${card("day", "Today", "today only")}${card("month", "This month", "this month only")}
+<p class="small muted">Both limits count for everyone together. ${esc(idChecks.offer.by)} charges for checks, so make sure there's enough credit there before you raise them. An open check that nobody uses is free again after about two hours. 0 stops new checks.</p>`, who));
+  }
+
+  app.get("/admin/id-checks", guarded((_req, reply, who) => idChecksPage(reply, who)));
+
+  app.post(
+    "/admin/id-checks",
+    guarded(async (req, reply, who) => {
+      const { success, data } = z.object({
+        period: z.enum(["day", "month"]), max: z.string().trim().regex(/^\d{1,6}$/).transform(Number).pipe(z.number().max(MOST_ID_CHECKS)),
+      }).safeParse(req.body);
+      if (!success) return idChecksPage(reply, who, `Not saved: give a whole number from 0 to ${MOST_ID_CHECKS}.`);
+      if (idChecks.offer) await idChecks.setLimit(data.period, data.max, who);
+      return reply.redirect("/admin/id-checks", 303);
+    }),
+  );
+
   // ---- People ---------------------------------------------------------------
 
   const search = (email = "") => `<form method="post" action="/admin/find" class="card row">
@@ -815,11 +856,21 @@ export function notifyModerators(deps: NoticeDeps) {
     `Someone sent a report. Review it in the moderation dashboard:\n\n${url}\n\n(More reports in the next ${REPORT_NOTICE_MINUTES} minutes won't send another email.)`);
 }
 
-/** Someone was turned away because the month's ID checks are all used or in use. Once a day at most. */
-export function notifyNoChecksLeft(deps: NoticeDeps, monthly: number) {
-  const text = `Someone couldn't start an ID check: all ${monthly} of this month are used or still open. An open one that nobody uses is free again when it runs out. The others only count anew next month. ID_CHECK_MONTHLY_LIMIT sets the limit.`;
-  return notice(deps, "id-checks-used-up", 24 * 60, "No ID checks left on Vindhu", text, text);
+const NONE_LEFT = "id-checks-used-up";
+
+/** Today's or this month's ID checks are all used or in use. Once a day at most, unless a moderator changes a limit in between. */
+export async function notifyNoChecksLeft(deps: NoticeDeps, period: Period, max: number) {
+  const [these, next] = period === "day" ? ["today", "tomorrow"] : ["this month", "next month"];
+  const name = `${NONE_LEFT}-${period}`;
+  const url = `${deps.config.adminUrl ?? `${deps.config.matrix.publicUrl.replace(/\/+$/, "")}/admin`}/id-checks`;
+  const text = `All ${max} ID checks for ${these} are used or still open, so nobody can start one now. An open one that nobody uses is free again when it runs out. The others only count anew ${next}. You can allow more for ${these} here: ${url}`;
+  // Yesterday's doesn't hold back today's.
+  await deps.db.query("DELETE FROM notices WHERE name = $1 AND sent_at < date_trunc('day', now())", [name]);
+  await notice(deps, name, 24 * 60, `No ID checks left ${these} on Vindhu`, text, text);
 }
+
+/** A limit was changed: when the checks are used up after that, it's said again. */
+export const noticeAgain = (db: Db) => db.query("DELETE FROM notices WHERE name = ANY($1)", [[`${NONE_LEFT}-day`, `${NONE_LEFT}-month`]]);
 
 /** Someone sent feedback. Once an hour at most, and without what it says. */
 export function notifyFeedback(deps: NoticeDeps) {
