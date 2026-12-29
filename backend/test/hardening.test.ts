@@ -671,6 +671,14 @@ describe("store review account", () => {
       expect(acc.statusCode).toBe(404);
       const no = await limited.inject({ method: "POST", url: `/v1/interests/${stranger.id}/decline`, remoteAddress: "10.7.1.4", headers: { authorization: `Bearer ${reviewer.token}` } });
       expect(no.statusCode).toBe(404);
+      // On a break she's out of its reach like anyone's, and a block of its own leaves nothing of her behind.
+      await db.query("DELETE FROM interests WHERE from_user = $1", [stranger.id]);
+      await inj("PUT", "/v1/me/break", stranger.token, { paused: true });
+      expect((await inj("POST", `/v1/interests/${stranger.id}`, reviewer.token)).error).toBe("not_found");
+      await inj("PUT", "/v1/me/break", stranger.token, { paused: false });
+      await inj("POST", `/v1/blocks/${stranger.id}`, reviewer.token);
+      expect((await inj("DELETE", "/v1/me", stranger.token)).deleted).toBe(true);
+      expect(await db.query("SELECT 1 FROM left_blocks WHERE blocker = $1", [reviewer.id])).toHaveLength(0);
       // Real users still see each other as usual.
       expect((await inj("GET", "/v1/discover", helper.token)).profiles.length).toBeGreaterThan(0);
       expect((await inj("POST", `/v1/interests/${helper.id}`, reviewer.token)).status).toBe("sent");

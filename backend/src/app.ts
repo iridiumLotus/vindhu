@@ -1280,6 +1280,8 @@ export async function buildApp(deps: AppDeps) {
       `WITH kept AS (
          INSERT INTO left_blocks (blocker, left_hash, left_card, listed, created_at)
          SELECT blocker, $2, $4, listed, created_at FROM blocks WHERE blocked = $1 AND $2::text IS NOT NULL
+           -- Nothing is kept for a block by the store reviewers.
+           AND blocker NOT IN (SELECT id FROM users WHERE email = $6)
          ON CONFLICT (blocker, left_hash) DO UPDATE SET left_card = COALESCE(left_blocks.left_card, EXCLUDED.left_card)
        ), reported AS (
          UPDATE reports SET left_hash = $2, left_card = COALESCE(left_card, $4) WHERE reported = $1
@@ -1314,7 +1316,7 @@ export async function buildApp(deps: AppDeps) {
          WHERE user_id = $1 AND delete_at IS NOT NULL
        )
        DELETE FROM users WHERE id = $1`,
-      [req.uid, me?.email ? leftHash(me.email) : null, rooms, me?.card ?? null, ENDED_MATCH_DAYS],
+      [req.uid, me?.email ? leftHash(me.email) : null, rooms, me?.card ?? null, ENDED_MATCH_DAYS, config.reviewContacts?.length ? config.reviewEmail : null],
     );
     // Two people who leave at the same moment can wait for each other: then the database stops one of them.
     await erase().catch((e: { code?: string }) => {
@@ -1475,10 +1477,11 @@ export async function buildApp(deps: AppDeps) {
       if (!me) return reply.code(409).send({ error: "profile_required" });
       const them = await myProfile(target);
       if (!them || !(await mayMeet(req.uid, target)) || (await isBanned(target))) return reply.code(404).send({ error: "not_found" });
-      // The store review account only reaches our own test accounts once REVIEW_CONTACTS is set. Before looking
-      // at blocks: nobody else notices one of its own.
-      if (!(await reviewerMayReach(req.uid, target)) || !(await reviewerMayReach(target, req.uid))) return { status: "sent" };
+      // The store review account only reaches our own test accounts once REVIEW_CONTACTS is set, and they alone
+      // reach it. That comes before looking at blocks: nobody else notices one of its own.
+      if (!(await reviewerMayReach(target, req.uid))) return { status: "sent" };
       if ((await isBlockedEitherWay(req.uid, target)) || (await outOfSight(req.uid, target)) || (await keptApart(req.uid, target))) return reply.code(404).send({ error: "not_found" });
+      if (!(await reviewerMayReach(req.uid, target))) return { status: "sent" };
       const [already] = await db.query<{ id: string }>("SELECT id FROM matches WHERE user_a = LEAST($1::uuid, $2::uuid) AND user_b = GREATEST($1::uuid, $2::uuid)", [req.uid, target]);
       if (already) return { status: "matched", matchId: already.id };
       // Changed their mind about someone they hid or declined.
