@@ -72,7 +72,7 @@ fun TermsScreen(onAgree: suspend () -> Unit, onSignOut: () -> Unit, onDeleteAcco
         Spacer(Modifier.height(20.dp))
         Panel(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
-                Rule(Icons.Outlined.Cake, "Adults only", "You're 18 or older, and here to find a life partner.")
+                Rule(Icons.Outlined.Cake, "Adults only", "You're 18 or older, and here to find a life partner or friends.")
                 Rule(Icons.Outlined.Handshake, "Be kind and honest", "No insults, hate, sexual content, scams or fake profiles.")
                 Rule(Icons.Outlined.Edit, "Keep your profile clean", "Offensive words are swapped for something silly before anyone sees them.")
                 Rule(Icons.Outlined.Flag, "Report and block", "Do it from any profile or chat. We remove people who break the rules.")

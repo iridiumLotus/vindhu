@@ -115,6 +115,7 @@ import androidx.compose.runtime.key
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import org.vindhu.app.ui.components.NoticeHost
 
 val LocalContainer = staticCompositionLocalOf<AppContainer> { error("No container") }
@@ -439,8 +440,10 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
             onDismissRequest = { vm.friendsAsked = true },
             title = { Text("Friendship has changed") },
             text = {
+                // Longer than a small screen at the largest text sizes.
                 Text(
-                    "You chose Friendship. It's now with your own gender: you'll see other $them looking for friends, and only they will see you. " +
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    text = "You chose Friendship. It's now with your own gender: you'll see other $them looking for friends, and only they will see you. " +
                         "Your matches and chats stay. Interests nobody has answered yet are hidden.\n\nLooking for someone to marry? Change your answer instead.",
                 )
             },

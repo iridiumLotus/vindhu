@@ -16,7 +16,7 @@ struct TermsView: View {
                 Text("Please read and agree to our terms of use. In short:").foregroundStyle(Palette.muted)
 
                 VStack(alignment: .leading, spacing: 18) {
-                    rule("birthday.cake", "Adults only", "You're 18 or older, and here to find a life partner.")
+                    rule("birthday.cake", "Adults only", "You're 18 or older, and here to find a life partner or friends.")
                     rule("hands.clap", "Be kind and honest", "No insults, hate, sexual content, scams or fake profiles.")
                     rule("pencil", "Keep your profile clean", "Offensive words are swapped for something silly before anyone sees them.")
                     rule("flag", "Report and block", "Do it from any profile or chat. We remove people who break the rules.")

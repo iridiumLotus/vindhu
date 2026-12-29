@@ -183,7 +183,7 @@ export function termsPage(contactEmail: string, siteUrl?: string, idChecksBy?: s
 <h2>Who can use Vindhu</h2>
 <ul>
 <li>You must be 18 or older.</li>
-<li>Vindhu is for finding a life partner. Use it for yourself, with one account.</li>
+<li>Vindhu is for finding a life partner or friends. Use it for yourself, with one account.</li>
 <li>You can't come back with a new account after we've removed you.</li>
 </ul>
 
