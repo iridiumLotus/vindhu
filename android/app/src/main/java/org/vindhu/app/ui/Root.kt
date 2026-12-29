@@ -82,6 +82,7 @@ import org.vindhu.app.ui.screens.FeedbackScreen
 import org.vindhu.app.ui.screens.GetVerifiedScreen
 import org.vindhu.app.ui.screens.IdCheckScreen
 import org.vindhu.app.ui.screens.LocalGetBadge
+import org.vindhu.app.ui.screens.WhatsNewSheet
 import org.vindhu.app.ui.screens.InterestsScreen
 import org.vindhu.app.ui.screens.MeScreen
 import org.vindhu.app.ui.screens.ProfileEditScreen
@@ -111,6 +112,7 @@ import org.vindhu.app.data.friendshipUnanswered
 import androidx.activity.compose.LocalActivity
 import androidx.lifecycle.compose.LifecycleEventEffect
 import org.vindhu.app.data.InterestBox
+import org.vindhu.app.chat.VerificationState
 import androidx.compose.runtime.key
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.rememberCoroutineScope
@@ -452,6 +454,14 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
             },
             dismissButton = { TextButton({ vm.friendsAsked = true; overlay = Overlay.EditProfile }) { Text("Change it") } },
         )
+    }
+
+    // One thing at a time: when the app opens with the question about notifications, this waits for the next time.
+    val askedFirst = rememberSaveable { vm.container.notifications.asking.value }
+    val checking by chat.verification.collectAsState()
+    if (vm.whatsNew && !askedFirst && !me.friendshipUnanswered && !gettingBadge && checking is VerificationState.Idle) {
+        LaunchedEffect(Unit) { vm.whatsNewShown() }
+        WhatsNewSheet(vm::whatsNewRead)
     }
 
     if (confirmSignOut) {

@@ -275,7 +275,7 @@ fun VerifyInfoDialog(onDismiss: () -> Unit) {
     )
 }
 
-/** Header badge: "Chat checked" once compared, "Encrypted" otherwise. The (i) hints that tapping the header explains it. */
+/** Header badge: "Chat checked" once compared, "Encrypted" otherwise. The (i) hints that tapping it explains it. */
 @Composable
 fun VerifiedBadge(verified: Boolean) {
     val palette = LocalPalette.current

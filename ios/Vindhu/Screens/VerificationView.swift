@@ -158,7 +158,7 @@ struct VerificationOverlay: View {
 }
 
 /// Chat header badge: "Chat checked" once compared, "Encrypted" otherwise. The (i) hints that tapping
-/// the header explains it.
+/// it explains it.
 struct VerifiedBadge: View {
     var verified: Bool
     @Environment(\.colorScheme) private var scheme

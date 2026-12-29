@@ -42,7 +42,10 @@ data class Profile(
      * own gender. False with "friendship" for someone who chose it when it still meant the opposite one.
      */
     val friends: Boolean? = null,
-)
+) {
+    /** In a chat a hidden name can have been shared: then "Name hidden" beside it would be wrong. */
+    fun asInChat() = if (displayName == "Anonymous") this else copy(nameHidden = false)
+}
 
 @Serializable
 data class ProfileInput(

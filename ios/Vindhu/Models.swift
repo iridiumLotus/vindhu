@@ -38,6 +38,13 @@ struct Profile: Codable, Identifiable, Hashable {
     /// own gender. False with "friendship" for someone who chose it when it still meant the opposite one.
     var friends: Bool?
 
+    /// In a chat a hidden name can have been shared: then "Name hidden" beside it would be wrong.
+    var asInChat: Profile {
+        var p = self
+        if displayName != "Anonymous" { p.nameHidden = false }
+        return p
+    }
+
     var maritalLabel: String {
         switch maritalStatus {
         case "never_married": "Never married"

@@ -25,6 +25,9 @@ struct ChatView: View {
     @State private var reportThanks: String?
     @State private var reportBlocked = false
     @State private var aboutCheck = false
+    @State private var seeProfile = false
+    /// Their profile is up, until it has gone completely.
+    @State private var profileOpen = false
     /// The report form is up, until it has gone completely.
     @State private var reportOpen = false
     @State private var askMove = false
@@ -106,7 +109,7 @@ struct ChatView: View {
 
     // Split into parts: one long modifier chain was too much for the Swift type checker.
     var body: some View {
-        resultDialogs(actionDialogs(backgroundWork(remembering(scaffold))))
+        resultDialogs(actionDialogs(backgroundWork(remembering(profileOver(scaffold)))))
             .hiddenWhenInactive()
     }
 
@@ -278,25 +281,79 @@ struct ChatView: View {
         .padding(.bottom, 8)
     }
 
+    private func showProfile() {
+        guard !ended else { return }
+        seeProfile = true
+        // What they changed on it since this chat was opened.
+        Task { await refreshMatch() }
+    }
+
+    private func profileOver<V: View>(_ content: V) -> some View {
+        content
+            .sheet(isPresented: $seeProfile, onDismiss: { profileOpen = false }) { profileSheet }
+            // A security check comes up under the profile, so make way for it.
+            .onChange(of: model.chat.verification.state) { _, state in if state != .idle { seeProfile = false } }
+    }
+
+    /// Their profile, over the chat so that keeps running. Report, Block and the rest are in the chat's own menu.
+    private var profileSheet: some View {
+        NavigationStack {
+            ProfileDetailView(profile: current.profile.asInChat)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) { Button("Close", systemImage: "xmark") { seeProfile = false } }
+                }
+        }
+        // From here, not from the tap: if iOS lost the sheet, nothing would say that it's gone.
+        .onAppear { profileOpen = true }
+        .environment(model)
+        // No "Get yours" about their badge: an ID check doesn't belong in a sheet that a swipe closes.
+        .environment(\.viewer, nil)
+    }
+
+    /// Not while their profile is up: a question or message under it could get lost.
+    private func afterProfile(_ shown: Binding<Bool>) -> Binding<Bool> {
+        Binding(get: { shown.wrappedValue && !profileOpen }, set: { shown.wrappedValue = $0 })
+    }
+
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
             ToolbarItem(placement: .principal) {
-                Button { aboutCheck = true } label: {
-                    HStack(spacing: 10) {
-                        Avatar(seed: match.profile.id, art: match.profile.art, hue: match.profile.artHue, size: 34)
-                        VStack(alignment: .leading, spacing: 0) {
+                // The picture and the name open their profile, until the chat has ended. VoiceOver gets the name only.
+                HStack(spacing: 0) {
+                    Button { showProfile() } label: {
+                        Avatar(seed: current.profile.id, art: current.profile.art, hue: current.profile.artHue, size: 34)
+                            .padding(.trailing, 10)
+                            .frame(minHeight: 44)
+                            .contentShape(.rect)
+                    }
+                    .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 0) {
+                        if ended {
                             Text(current.profile.displayName).font(.headline)
-                            VerifiedBadge(verified: verified)
+                        } else {
+                            Button { showProfile() } label: {
+                                Text(current.profile.displayName).font(.headline).contentShape(.rect)
+                            }
+                            .accessibilityHint("See profile")
                         }
+                        Button { aboutCheck = true } label: {
+                            // Easier to hit than the small words are high, without taking taps from the name.
+                            VerifiedBadge(verified: verified)
+                                .padding(.bottom, 12)
+                                .padding(.trailing, 24)
+                                .contentShape(.rect)
+                                .padding(.bottom, -12)
+                                .padding(.trailing, -24)
+                        }
+                        .accessibilityHint("What this means")
                     }
                     .frame(minHeight: 44)
-                    .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
-                .accessibilityHint("What this means")
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
+                    if !ended { Button("See profile", systemImage: "person.crop.circle") { showProfile() } }
                     // Their phone has nothing to compare before they've opened their chats.
                     if !verified && !ended && theyHaveChat != false {
                         Button("Check chat security", systemImage: "checkmark.shield") {
@@ -462,19 +519,19 @@ struct ChatView: View {
     /// Questions before an action: moving chats, signing in again, unmatching, blocking.
     private func actionDialogs<V: View>(_ content: V) -> some View {
         content
-        .alert("Move chats to this phone?", isPresented: $askMove) {
+        .alert("Move chats to this phone?", isPresented: afterProfile($askMove)) {
             Button("Move here") { moveHere() }
             Button("Not now", role: .cancel) { dismiss() }
         } message: {
             Text("Your chats are set up on another phone. Moving them signs that phone out of chats. With your recovery key, your earlier chats come with you and your matches see no change.")
         }
-        .alert("Sign in again", isPresented: $needsSignIn) {
+        .alert("Sign in again", isPresented: afterProfile($needsSignIn)) {
             Button("Sign in again") { model.signInAgain() }
             Button("Not now", role: .cancel) { dismiss() }
         } message: {
             Text("For your safety, moving chats needs a recent sign-in. Sign in again with your email, then open this chat and tap Move here. Nothing on this phone is deleted.")
         }
-        .alert("This chat has ended", isPresented: endedShown) {
+        .alert("This chat has ended", isPresented: afterProfile(endedShown)) {
             // The messages are still here, but can't be reached once this closes.
             Button("Report") { reporting = true }
             Button("OK", role: .cancel) { dismiss() }
@@ -521,7 +578,7 @@ struct ChatView: View {
     /// Results and errors, plus the report form.
     private func resultDialogs<V: View>(_ content: V) -> some View {
         content
-        .alert("Name shared", isPresented: $nameShared) {
+        .alert("Name shared", isPresented: afterProfile($nameShared)) {
             Button("OK") {}
         } message: {
             Text(nameSharedMessage)
@@ -530,15 +587,15 @@ struct ChatView: View {
             // Blocking closed the chat, and one that can't be trusted has nothing to go back to.
             Button("OK") { if untrusted || reportBlocked { dismiss() } }
         } message: { Text($0) }
-        .alert("Chat", isPresented: openErrorShown) {
+        .alert("Chat", isPresented: afterProfile(openErrorShown)) {
             Button("Try again") { openError = nil; reload += 1 }
             Button("Back", role: .cancel) { openError = nil; dismiss() }
         } message: { Text(openError ?? "") }
-        .alert("Chat", isPresented: $untrustedShown) {
+        .alert("Chat", isPresented: afterProfile($untrustedShown)) {
             Button("Report") { reporting = true }
             Button("Back", role: .cancel) { dismiss() }
         } message: { Text("Something is wrong with this chat, so Vindhu won't use it. Please report it.") }
-        .alert("Chat", isPresented: errorShown) {
+        .alert("Chat", isPresented: afterProfile(errorShown)) {
             Button("OK") { error = nil }
         } message: { Text(error ?? "") }
         // Only real, readable messages can be shared, and nothing is shared unless picked.
@@ -783,6 +840,7 @@ struct ChatView: View {
     private func chatEnded() {
         ended = true
         showEnded = true
+        seeProfile = false
     }
 
     /// One tap, one request: asks the API to move the chat account here.

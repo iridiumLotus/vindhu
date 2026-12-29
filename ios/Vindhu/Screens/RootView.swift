@@ -205,6 +205,7 @@ struct MainTabs: View {
         .overlay { BackupPrompts() }
         .modifier(NotificationDialogs())
         .modifier(FriendshipNotice(me: $me))
+        .modifier(WhatsNewNotice(waiting: me.friendshipUnanswered))
         .tint(Palette.tint)
         // Chat gets ready on its own while the app is open, so the other person can write before a chat is opened here.
         .task(id: "\(scenePhase == .active)-\(matchedNow)-\(me.friends == true)") {

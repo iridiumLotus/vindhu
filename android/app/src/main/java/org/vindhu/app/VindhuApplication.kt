@@ -15,6 +15,7 @@ import org.vindhu.app.data.ThemeSettings
 import org.vindhu.app.notifications.Notifications
 import org.vindhu.app.notifications.PhoneAddress
 import org.vindhu.app.ui.screens.PhotoMemory
+import org.vindhu.app.ui.screens.WhatsNew
 import kotlinx.coroutines.flow.MutableSharedFlow
 
 class VindhuApplication : Application() {
@@ -31,6 +32,7 @@ class VindhuApplication : Application() {
 class AppContainer(context: Context) {
     val store = SessionStore(context)
     val themeSettings = ThemeSettings(context)
+    val whatsNew = WhatsNew(context)
     /** Fires when the API rejects the saved token while the app is in use (see [AppViewModel]). */
     val tokenRejected = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val api = ApiClient(BuildConfig.API_URL, { store.apiToken() }, { tokenRejected.tryEmit(Unit) })

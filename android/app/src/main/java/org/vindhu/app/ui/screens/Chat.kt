@@ -67,6 +67,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -110,6 +111,7 @@ import kotlinx.coroutines.launch
 import org.vindhu.app.chat.ChatEndedException
 import org.vindhu.app.chat.ChatsOnAnotherPhoneException
 import org.vindhu.app.chat.UntrustedChatException
+import org.vindhu.app.chat.VerificationState
 import org.vindhu.app.chat.FreshSignInRequiredException
 import org.vindhu.app.data.ChatMessage
 import org.vindhu.app.data.Match
@@ -219,6 +221,7 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
     var reportThanks by remember { mutableStateOf<String?>(null) }
     var reportBlocked by remember { mutableStateOf(false) }
     var aboutCheck by remember { mutableStateOf(false) }
+    var profileOpen by rememberSaveable(match.id) { mutableStateOf(false) }
     // Hidden names: either person can share theirs; a hidden name shows once both have shared.
     var sharedByMe by remember(match.id) { mutableStateOf(match.nameSharedByMe) }
     // The match as the server sees it now: the other person can share their name while this chat is open.
@@ -229,6 +232,12 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
             sharedByMe = sharedByMe || it.nameSharedByMe
         }
     }
+    // What they changed on their profile since this chat was opened.
+    LaunchedEffect(profileOpen) { if (profileOpen) refreshMatch() }
+    // Also after turning the phone, when the chat doesn't know yet that it has ended.
+    LaunchedEffect(ended) { if (ended) profileOpen = false }
+    // A security check comes up under the profile, so make way for it.
+    LaunchedEffect(verifyState) { if (verifyState !is VerificationState.Idle) profileOpen = false }
     // Only while the chat is on screen: to the server this means they're here, so it doesn't notify them.
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(match.id) {
@@ -447,19 +456,27 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
                 Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     GlassIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", onBack)
                     Spacer(Modifier.width(10.dp))
-                    Avatar(match.profile.id, art = match.profile.art, hue = match.profile.artHue, size = 40.dp)
+                    // The picture and the name open their profile, until the chat has ended. Screen readers get the name only.
+                    Box(Modifier.clearAndSetSemantics {}.clip(CircleShape).clickable(enabled = !ended) { profileOpen = true }) {
+                        Avatar(live.profile.id, art = live.profile.art, hue = live.profile.artHue, size = 40.dp)
+                    }
                     Spacer(Modifier.width(10.dp))
-                    Column(
-                        Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
-                            .clickable(role = Role.Button, onClickLabel = "What this means") { aboutCheck = true },
-                        verticalArrangement = Arrangement.Center,
-                    ) {
-                        Text(live.profile.displayName, style = MaterialTheme.typography.titleMedium, color = palette.text)
-                        VerifiedBadge(verified)
+                    Column(Modifier.weight(1f).defaultMinSize(minHeight = 48.dp), verticalArrangement = Arrangement.Center) {
+                        Text(
+                            live.profile.displayName,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = palette.text,
+                            modifier = Modifier.fillMaxWidth()
+                                .clickable(enabled = !ended, role = Role.Button, onClickLabel = "See profile") { profileOpen = true },
+                        )
+                        Box(Modifier.clickable(role = Role.Button, onClickLabel = "What this means") { aboutCheck = true }) {
+                            VerifiedBadge(verified)
+                        }
                     }
                     Box {
                         GlassIconButton(Icons.Rounded.MoreVert, "Options", { menu = true })
                         DropdownMenu(menu, { menu = false }) {
+                            if (!ended) DropdownMenuItem(text = { Text("See profile") }, onClick = { menu = false; profileOpen = true })
                             // Their phone has nothing to compare before they've opened their chats.
                             if (!verified && !ended && theyHaveChat != false) {
                                 DropdownMenuItem(text = { Text("Check chat security") }, onClick = {
@@ -804,6 +821,8 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
     }
 
     if (aboutCheck) VerifyInfoDialog { aboutCheck = false }
+    // Report, Block and the rest are in the chat's own menu.
+    if (profileOpen && !ended) ProfileDetail(live.profile.asInChat(), onDismiss = { profileOpen = false })
 }
 
 /** The line under "end-to-end encrypted" about hidden names, or null when nobody hides theirs. */

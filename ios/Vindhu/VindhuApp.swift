@@ -24,7 +24,7 @@ struct VindhuApp: App {
 /// `xcrun simctl launch booted org.vindhu.app -demo chats -theme dark`
 /// (`-theme dark|light` overrides the Me → Appearance choice.)
 enum DemoStart: String {
-    case discover, detail, interests, chats, chat, photo, verify, me, idcheck, getverified, badge, feedback, friends, friendsnotice, welcome, terms, profile
+    case discover, detail, interests, chats, chat, photo, verify, me, idcheck, getverified, badge, feedback, friends, friendsnotice, whatsnew, welcome, terms, profile
 }
 
 @MainActor
@@ -57,6 +57,8 @@ final class AppModel {
     /// Someone just made their profile: the "Verified" badge is offered once, before anything else opens.
     /// Not kept, so it never comes back.
     private(set) var offeringIdCheck = false
+    /// An update brought something this phone hasn't been told yet.
+    private(set) var whatsNew = false
 
     let api: APIClient
     let notifications: Notifications
@@ -112,10 +114,23 @@ final class AppModel {
         DiscoverFilter.dropOldAgeLimit()
         if Keychain.get("api_token") == nil {
             notifications.signedOut()
+            // Most likely new here: nothing is news to them.
+            whatsNewRead()
             state = .signedOut
         } else {
+            whatsNew = WhatsNew.unread
             state = await loadMe()
         }
+    }
+
+    /// From when it's on screen: leaving the app from there doesn't bring it back.
+    func whatsNewShown() {
+        if !isDemo { WhatsNew.read() }
+    }
+
+    func whatsNewRead() {
+        whatsNew = false
+        whatsNewShown()
     }
 
     private func loadMe() async -> State {
@@ -163,6 +178,7 @@ final class AppModel {
             default:
                 let next = await loadMe()
                 offeringIdCheck = start == .getverified
+                whatsNew = start == .whatsnew
                 state = next
             }
         }
@@ -176,6 +192,7 @@ final class AppModel {
     /// A first profile was made.
     func profileSaved(_ p: Profile) {
         offeringIdCheck = idCheck.map { $0.left != false } == true && p.idChecked != true
+        whatsNewRead()
         state = .ready(p)
     }
 

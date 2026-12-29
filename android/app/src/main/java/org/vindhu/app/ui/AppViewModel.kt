@@ -32,7 +32,7 @@ sealed interface AppState {
 }
 
 /** Screens a demo launch can open on (used for store screenshots: `adb shell am start -e demo chats ...`). */
-enum class DemoStart { Discover, Detail, Interests, Chats, Chat, Photo, Verify, Me, IdCheck, GetVerified, Feedback, Friends, FriendsNotice, Welcome, Terms, Profile }
+enum class DemoStart { Discover, Detail, Interests, Chats, Chat, Photo, Verify, Me, IdCheck, GetVerified, Feedback, Friends, FriendsNotice, WhatsNew, Welcome, Terms, Profile }
 
 /** The badge is offered once, after a first profile, and only when a check could start right away. */
 internal fun offersBadge(firstProfile: Boolean, offer: IdCheckOffer?, checked: Boolean) = firstProfile && offer?.left == true && !checked
@@ -60,12 +60,34 @@ class AppViewModel(val container: AppContainer, launchDemo: DemoStart? = null, p
     var checkingFromOffer by mutableStateOf(false)
         private set
 
+    /** An update brought something this phone hasn't been told yet. */
+    var whatsNew by mutableStateOf(false)
+        private set
+
+    /** From when it's on screen: leaving the app from there doesn't bring it back. */
+    fun whatsNewShown() {
+        if (!container.demo) container.whatsNew.read()
+    }
+
+    fun whatsNewRead() {
+        whatsNew = false
+        whatsNewShown()
+    }
+
     init {
         if (launchDemo != null) {
             startDemo(launchDemo)
         } else {
             viewModelScope.launch {
-                state = if (container.store.apiToken() == null) AppState.SignedOut.also { container.notifications.signedOut() } else loadMe()
+                state = if (container.store.apiToken() == null) {
+                    container.notifications.signedOut()
+                    // Most likely new here: nothing is news to them.
+                    whatsNewRead()
+                    AppState.SignedOut
+                } else {
+                    whatsNew = container.whatsNew.unread
+                    loadMe()
+                }
             }
         }
         // The server rejected our token while the app was open: sign out (chats stay on the phone).
@@ -148,6 +170,7 @@ class AppViewModel(val container: AppContainer, launchDemo: DemoStart? = null, p
                 else -> loadMe()
             }
             offeringIdCheck = start == DemoStart.GetVerified
+            whatsNew = start == DemoStart.WhatsNew
         }
     }
 
@@ -168,6 +191,7 @@ class AppViewModel(val container: AppContainer, launchDemo: DemoStart? = null, p
 
     fun onProfileSaved(profile: Profile) {
         offeringIdCheck = offersBadge(firstProfile = state == AppState.NeedsProfile, idCheck, profile.idChecked)
+        if (state == AppState.NeedsProfile) whatsNewRead()
         state = AppState.Ready(profile)
     }
 
