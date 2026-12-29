@@ -1316,7 +1316,7 @@ export async function buildApp(deps: AppDeps) {
          WHERE user_id = $1 AND delete_at IS NOT NULL
        )
        DELETE FROM users WHERE id = $1`,
-      [req.uid, me?.email ? leftHash(me.email) : null, rooms, me?.card ?? null, ENDED_MATCH_DAYS, config.reviewContacts?.length ? config.reviewEmail : null],
+      [req.uid, me?.email ? leftHash(me.email) : null, rooms, me?.card ?? null, ENDED_MATCH_DAYS, config.reviewEmail],
     );
     // Two people who leave at the same moment can wait for each other: then the database stops one of them.
     await erase().catch((e: { code?: string }) => {

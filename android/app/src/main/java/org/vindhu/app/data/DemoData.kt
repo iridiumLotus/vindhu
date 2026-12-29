@@ -201,12 +201,12 @@ private object Women {
             "pending", "2026-11-28T09:20:00Z",
         ),
         Interest(
-            Profile("wr4", "Nazim", "male", 34, "Haa Dhaalu", "Kulhudhuffushi", "Harbour master", "Degree", 176, "widowed",
+            Profile("wr4", "Nazim", "male", 34, "Haa Dhaalu", "Kulhudhuffushi", "Carpenter", "Diploma", 176, "widowed",
                 "Calm seas, calm mind. Hoping to share both again.", art = 8),
             "pending", "2026-11-27T16:45:00Z",
         ),
         Interest(
-            Profile("wr5", "Rilwan", "male", 27, "Kaafu", "Hulhumalé", "Nurse", "Degree", 171, "never_married",
+            Profile("wr5", "Naail", "male", 27, "Kaafu", "Malé", "Nurse", "Degree", 171, "never_married",
                 "Patient at work and at home. I make good roshi.", art = 3),
             "pending", "2026-11-27T06:10:00Z",
         ),
