@@ -377,9 +377,9 @@ func leaveOut(_ answers: Set<String>, chosen: Set<String>, offered: Set<String>,
 /// Said under "Looking for" when it's friendship; nil when there's nothing to say.
 func friendshipNote(gender: String, maritalStatus: String, lookingFor: String) -> String? {
     guard lookingFor == "friendship", !gender.isEmpty else { return nil }
-    if gender == "male" { return "You'll see other men looking for friends, and only they will see you." }
+    if gender == "male" { return "You'll see other men looking for friends, and they'll see you. People state their own gender, so look for the Verified badge." }
     return (maritalStatus == "married" ? "Married women can make friends here. " : "")
-        + "You'll see other women looking for friends, and only they will see you."
+        + "You'll see other women looking for friends, and they'll see you. People state their own gender, so look for the Verified badge."
 }
 
 /// The same for someone who chose it when it still meant the opposite gender, and hasn't said yet what they want now.

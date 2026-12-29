@@ -92,7 +92,7 @@ private struct FriendshipNotice: ViewModifier {
                 Button("Change it") { asked = true; editing = true }
             } message: {
                 Text("You chose Friendship. It's now with your own gender: you'll see other \(me.gender == "female" ? "women" : "men") looking for friends, "
-                    + "and only they will see you. Your matches and chats stay. Interests nobody has answered yet are hidden.\n\nLooking for someone to marry? Change your answer instead.")
+                    + "and they'll see you. People state their own gender, so look for the Verified badge. Your matches and chats stay. Interests nobody has answered yet are hidden.\n\nLooking for someone to marry? Change your answer instead.")
             }
             .sheet(isPresented: $editing) {
                 NavigationStack { ProfileEditView(existing: me, inSheet: true) { me = $0 } }

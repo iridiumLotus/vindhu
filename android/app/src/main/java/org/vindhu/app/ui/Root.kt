@@ -443,7 +443,7 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
                 // Longer than a small screen at the largest text sizes.
                 Text(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
-                    text = "You chose Friendship. It's now with your own gender: you'll see other $them looking for friends, and only they will see you. " +
+                    text = "You chose Friendship. It's now with your own gender: you'll see other $them looking for friends, and they'll see you. People state their own gender, so look for the Verified badge. " +
                         "Your matches and chats stay. Interests nobody has answered yet are hidden.\n\nLooking for someone to marry? Change your answer instead.",
                 )
             },

@@ -94,9 +94,9 @@ fun leaveOut(answers: Set<String>, chosen: Set<String>, offered: Set<String>, on
 /** Said under "Looking for" when it's friendship; null when there's nothing to say. */
 fun friendshipNote(gender: String, maritalStatus: String, lookingFor: String): String? = when {
     lookingFor != "friendship" || gender.isEmpty() -> null
-    gender == "male" -> "You'll see other men looking for friends, and only they will see you."
-    maritalStatus == "married" -> "Married women can make friends here. You'll see other women looking for friends, and only they will see you."
-    else -> "You'll see other women looking for friends, and only they will see you."
+    gender == "male" -> "You'll see other men looking for friends, and they'll see you. People state their own gender, so look for the Verified badge."
+    maritalStatus == "married" -> "Married women can make friends here. You'll see other women looking for friends, and they'll see you. People state their own gender, so look for the Verified badge."
+    else -> "You'll see other women looking for friends, and they'll see you. People state their own gender, so look for the Verified badge."
 }
 
 /** The same for someone who chose it when it still meant the opposite gender, and hasn't said yet what they want now. */

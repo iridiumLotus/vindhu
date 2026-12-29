@@ -97,6 +97,7 @@ So a forced reset either gets nothing, or makes the victim's matches see a secur
 6. **Names are whatever people type.** A hidden name is revealed only once both people have shared, but nothing checks that a shared name is real, except with the "Verified" badge, where it's part of the name on their card. Someone can share a made-up name, see their match's real one, then unmatch. Hidden names stop strangers from seeing your name; they can't prove who the other person is. Meet safely and verify in person.
 
 7. **Unsending is a request, not a guarantee.** The other person may have seen the message, and a modified app could keep it. The server erases the encrypted message about a week after it was unsent. The encrypted file of a photo stays until the sender deletes their account, but its key was in the message. "Message removed" itself isn't proof either: with nothing left to check, the server could make it appear under either name, or remove messages. It can't put words in anyone's mouth that way.
+8. **Gender is whatever people say.** It can't be changed within an account, but nothing checks it, except with the "Verified" badge, where it has to match the card. Someone can sign up as another gender with a second address, or delete their account and start again, and then sees and can contact the people that gender may meet. That includes people looking for friends, who otherwise only meet their own gender. "Verified people only" keeps such an account away.
 
 ## Server-side guarantees
 
