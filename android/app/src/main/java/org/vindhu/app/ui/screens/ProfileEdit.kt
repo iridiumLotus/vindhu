@@ -83,10 +83,10 @@ import org.vindhu.app.ui.ContactWords
 import org.vindhu.app.ui.friendshipNote
 import org.vindhu.app.ui.lookingForOptions
 import org.vindhu.app.ui.statusMismatch
-import org.vindhu.app.ui.components.ART_HUES
 import org.vindhu.app.ui.components.ART_STYLES
 import org.vindhu.app.ui.components.FLOWER_STYLES
 import org.vindhu.app.ui.components.ProfileArt
+import org.vindhu.app.ui.components.artHues
 import org.vindhu.app.ui.glass.BilingualLabel
 import org.vindhu.app.ui.glass.Panel
 import org.vindhu.app.ui.glass.ActionButton
@@ -283,10 +283,11 @@ fun ProfileEditScreen(
             // Card art is a later customisation, not part of sign-up: new profiles start on Auto.
             if (existing != null) {
                 Field("Card", Dv.ART) {
-                    ArtPicker(existing.id, art, artHue) { art = it }
+                    // A colour that doesn't suit the new picture goes back to the original one.
+                    ArtPicker(existing, art, artHue) { art = it; artHue = hueFor(existing, it, artHue) }
                 }
                 Field("Colour", Dv.COLOUR) {
-                    HuePicker(existing.id, art, artHue) { artHue = it }
+                    HuePicker(existing, art, artHue) { artHue = it }
                     Text("How your card looks to others, instead of a photo. Auto picks one for you.",
                         style = MaterialTheme.typography.labelSmall, color = palette.textMuted,
                         modifier = Modifier.padding(start = 6.dp, top = 6.dp))
@@ -523,15 +524,24 @@ private fun Field(english: String, dhivehi: String, content: @Composable () -> U
     Spacer(Modifier.height(14.dp))
 }
 
+/** The colours to offer for a picture, with the one this person already has even if it's no longer on offer. */
+private fun huesFor(saved: Profile, art: Int?): List<Int?> {
+    val hues = artHues(saved.id, art)
+    return if (art == saved.art && saved.artHue !in hues) hues + saved.artHue else hues
+}
+
+/** [hue] if it's offered for this picture, else the original colours. */
+private fun hueFor(saved: Profile, art: Int?, hue: Int?): Int? = hue.takeIf { it in huesFor(saved, art) }
+
 /** Two rows: flowers (after Auto, which picks a flower from the person's id), then sea scenes. */
 @Composable
-private fun ArtPicker(seed: String, selected: Int?, hue: Int?, onSelect: (Int?) -> Unit) {
+private fun ArtPicker(saved: Profile, selected: Int?, hue: Int?, onSelect: (Int?) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         ArtGroupLabel("Flowers")
-        ArtRow(seed, listOf<Int?>(null) + (0 until FLOWER_STYLES).toList(), selected, hue, onSelect)
+        ArtRow(saved, listOf<Int?>(null) + (0 until FLOWER_STYLES).toList(), selected, hue, onSelect)
         Spacer(Modifier.height(4.dp))
         ArtGroupLabel("Sea")
-        ArtRow(seed, (FLOWER_STYLES until ART_STYLES).toList(), selected, hue, onSelect)
+        ArtRow(saved, (FLOWER_STYLES until ART_STYLES).toList(), selected, hue, onSelect)
     }
 }
 
@@ -541,7 +551,7 @@ private fun ArtGroupLabel(text: String) {
 }
 
 @Composable
-private fun ArtRow(seed: String, options: List<Int?>, selected: Int?, hue: Int?, onSelect: (Int?) -> Unit) {
+private fun ArtRow(saved: Profile, options: List<Int?>, selected: Int?, hue: Int?, onSelect: (Int?) -> Unit) {
     val palette = LocalPalette.current
     Row(
         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -560,7 +570,7 @@ private fun ArtRow(seed: String, options: List<Int?>, selected: Int?, hue: Int?,
                     },
                 contentAlignment = Alignment.BottomCenter,
             ) {
-                ProfileArt(seed, option, hue, Modifier.fillMaxSize())
+                ProfileArt(saved.id, option, hueFor(saved, option, hue), Modifier.fillMaxSize())
                 if (option == null) {
                     // On a dark strip: some flowers are white too.
                     Text("Auto", color = Color.White, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, maxLines = 1,
@@ -572,18 +582,18 @@ private fun ArtRow(seed: String, options: List<Int?>, selected: Int?, hue: Int?,
     }
 }
 
-/** The chosen flower in each colour on offer: original first, then hue shifts. */
+/** The chosen picture in each colour on offer: original first, then hue shifts. */
 @Composable
-private fun HuePicker(seed: String, art: Int?, selected: Int?, onSelect: (Int?) -> Unit) {
+private fun HuePicker(saved: Profile, art: Int?, selected: Int?, onSelect: (Int?) -> Unit) {
     val palette = LocalPalette.current
     Row(
         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        ART_HUES.forEachIndexed { i, hue ->
+        huesFor(saved, art).forEachIndexed { i, hue ->
             val active = hue == selected
             ProfileArt(
-                seed, art, hue,
+                saved.id, art, hue,
                 Modifier.size(48.dp).clip(CircleShape)
                     .border(if (active) 3.dp else 1.dp, if (active) palette.accent else palette.textMuted.copy(alpha = 0.3f), CircleShape)
                     .clickable(role = Role.RadioButton) { onSelect(hue) }

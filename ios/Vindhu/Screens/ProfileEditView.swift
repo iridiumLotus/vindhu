@@ -211,10 +211,12 @@ struct ProfileEditView: View {
                 // Card art is a later customisation, not part of sign-up: new profiles start on Auto.
                 if let existing {
                     field("Card", Dv.art) {
-                        ArtPicker(seed: existing.id, hue: artHue, selection: $art)
+                        ArtPicker(saved: existing, hue: artHue, selection: $art)
+                            // A colour that doesn't suit the new picture goes back to the original one.
+                            .onChange(of: art) { artHue = hueFor(existing, art: art, hue: artHue) }
                     }
                     field("Colour", Dv.colour) {
-                        HuePicker(seed: existing.id, art: art, selection: $artHue)
+                        HuePicker(saved: existing, art: art, selection: $artHue)
                         Text("How your card looks to others, instead of a photo. Auto picks one for you.")
                             .font(.caption2).foregroundStyle(Palette.muted)
                     }
@@ -530,10 +532,21 @@ private struct BirthDatePicker: View {
     }
 }
 
+/// The colours to offer for a picture, with the one this person already has even if it's no longer on offer.
+private func huesFor(_ saved: Profile, art: Int?) -> [Int?] {
+    let hues = artHues(seed: saved.id, art: art)
+    return art == saved.art && !hues.contains(saved.artHue) ? hues + [saved.artHue] : hues
+}
+
+/// `hue` if it's offered for this picture, else the original colours.
+private func hueFor(_ saved: Profile, art: Int?, hue: Int?) -> Int? {
+    huesFor(saved, art: art).contains(hue) ? hue : nil
+}
+
 /// Two rows: flowers (after Auto, which picks a flower from the person's id), then sea scenes.
 private struct ArtPicker: View {
     @Environment(\.colorScheme) private var scheme
-    var seed: String
+    var saved: Profile
     var hue: Int?
     @Binding var selection: Int?
     private let flowers: [Int?] = [nil] + (0..<flowerStyles).map { Optional($0) }
@@ -559,7 +572,7 @@ private struct ArtPicker: View {
                     let active = option == selection
                     Button { selection = option } label: {
                         ZStack(alignment: .bottom) {
-                            ProfileArt(seed: seed, art: option, hue: hue)
+                            ProfileArt(seed: saved.id, art: option, hue: hueFor(saved, art: option, hue: hue))
                             if option == nil {
                                 // On a dark strip: some flowers are white too.
                                 Text("Auto").font(.caption.weight(.semibold)).foregroundStyle(.white).lineLimit(1)
@@ -583,20 +596,20 @@ private struct ArtPicker: View {
     }
 }
 
-/// The chosen flower in each colour on offer: original first, then hue shifts.
+/// The chosen picture in each colour on offer: original first, then hue shifts.
 private struct HuePicker: View {
     @Environment(\.colorScheme) private var scheme
-    var seed: String
+    var saved: Profile
     var art: Int?
     @Binding var selection: Int?
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 10) {
-                ForEach(Array(artHues.enumerated()), id: \.offset) { i, hue in
+                ForEach(Array(huesFor(saved, art: art).enumerated()), id: \.offset) { i, hue in
                     let active = hue == selection
                     Button { selection = hue } label: {
-                        ProfileArt(seed: seed, art: art, hue: hue)
+                        ProfileArt(seed: saved.id, art: art, hue: hue)
                             .frame(width: 48, height: 48)
                             .clipShape(Circle())
                             .overlay(

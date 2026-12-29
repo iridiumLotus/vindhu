@@ -169,8 +169,46 @@ let flowerStyles = flowerImages.count
 /// How many card designs people can pick from (the API accepts 0..<artStyles).
 let artStyles = cardImages.count
 
-/// Colour choices offered for each flower: original (nil), then hue shifts in degrees. Same as Android's ART_HUES.
-let artHues: [Int?] = [nil, 45, 90, 135, 180, 225, 270, 315]
+/// Colours offered for each picture: original (nil), then hue shifts in degrees. The shift turns the whole picture,
+/// leaves, sand and water too, so only the ones that look right are here. Same lists as artHues on Android.
+/// The API takes any shift, and a colour saved before stays as it was.
+private let cardHues: [[Int?]] = [
+    [nil, 270, 315], // red hibiscus
+    [nil, 270, 315], // white frangipani
+    [nil, 45, 90, 315], // purple orchid
+    [nil, 270, 315], // orange ixora
+    [nil, 270, 315], // pink lotus
+    [nil, 90, 180, 225], // jasmine
+    [nil, 45, 90, 315], // magenta bougainvillea
+    [nil, 270, 315], // red rose
+    [nil, 270, 315], // yellow sea hibiscus
+    [nil, 270, 315], // pink frangipani
+    [nil, 180, 225, 315], // white orchid
+    [nil, 225, 270, 315], // white lotus
+    [nil, 270, 315], // red ixora
+    [nil, 45, 270, 315], // pink rose
+    [nil, 270, 315], // orange bougainvillea
+    [nil, 45, 315], // coral reef
+    [nil, 225, 270, 315], // palms at sunset
+    [nil, 45, 90, 315], // wave
+    [nil, 270, 315], // seashell and starfish
+    [nil, 45, 315], // manta ray
+    [nil, 45, 270, 315], // dhoni
+    [nil, 45, 90, 315], // moon over the sea
+    [nil, 45, 315], // sandbank
+    [nil, 45, 315], // island and lagoon
+    [nil, 45, 315], // sea turtle
+]
+
+/// The colours to offer for a picture, Auto's included.
+func artHues(seed: String, art: Int?) -> [Int?] { cardHues[artIndex(seed: seed, art: art)] }
+
+/// The picked art, or a flower chosen from the person's id so it never changes for them.
+private func artIndex(seed: String, art: Int?) -> Int {
+    if let art, (0..<artStyles).contains(art) { return art }
+    // Auto is always a flower, so existing people keep theirs.
+    return stableHash(seed) % flowerStyles
+}
 
 /// Stable across launches (Swift's hashValue is randomised per process). Matches Android's
 /// `String.hashCode() and 0x7FFFFFFF` for the ASCII ids the API uses.
@@ -188,15 +226,9 @@ struct ProfileArt: View {
     var art: Int? = nil
     var hue: Int? = nil
 
-    private var imageName: String {
-        if let art, (0..<artStyles).contains(art) { return cardImages[art] }
-        // Auto is always a flower, so existing people keep theirs.
-        return flowerImages[stableHash(seed) % flowerStyles]
-    }
-
     var body: some View {
         GeometryReader { geo in
-            Image(imageName)
+            Image(cardImages[artIndex(seed: seed, art: art)])
                 .resizable()
                 .scaledToFill()
                 .hueRotation(.degrees(Double(hue ?? 0)))

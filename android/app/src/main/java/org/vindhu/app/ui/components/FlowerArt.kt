@@ -60,8 +60,41 @@ val FLOWER_STYLES = FlowerImages.size
 /** How many card designs people can pick from (the API accepts 0 until this). */
 val ART_STYLES = CardImages.size
 
-/** Colour choices offered for each flower: original (null), then hue shifts in degrees. */
-val ART_HUES: List<Int?> = listOf(null, 45, 90, 135, 180, 225, 270, 315)
+/**
+ * Colours offered for each picture: original (null), then hue shifts in degrees. The shift turns the whole picture,
+ * leaves, sand and water too, so only the ones that look right are here. Same lists as artHues on iOS.
+ * The API takes any shift, and a colour saved before stays as it was.
+ */
+private val ArtHues: List<List<Int?>> = listOf(
+    listOf(null, 270, 315), // red hibiscus
+    listOf(null, 270, 315), // white frangipani
+    listOf(null, 45, 90, 315), // purple orchid
+    listOf(null, 270, 315), // orange ixora
+    listOf(null, 270, 315), // pink lotus
+    listOf(null, 90, 180, 225), // jasmine
+    listOf(null, 45, 90, 315), // magenta bougainvillea
+    listOf(null, 270, 315), // red rose
+    listOf(null, 270, 315), // yellow sea hibiscus
+    listOf(null, 270, 315), // pink frangipani
+    listOf(null, 180, 225, 315), // white orchid
+    listOf(null, 225, 270, 315), // white lotus
+    listOf(null, 270, 315), // red ixora
+    listOf(null, 45, 270, 315), // pink rose
+    listOf(null, 270, 315), // orange bougainvillea
+    listOf(null, 45, 315), // coral reef
+    listOf(null, 225, 270, 315), // palms at sunset
+    listOf(null, 45, 90, 315), // wave
+    listOf(null, 270, 315), // seashell and starfish
+    listOf(null, 45, 315), // manta ray
+    listOf(null, 45, 270, 315), // dhoni
+    listOf(null, 45, 90, 315), // moon over the sea
+    listOf(null, 45, 315), // sandbank
+    listOf(null, 45, 315), // island and lagoon
+    listOf(null, 45, 315), // sea turtle
+)
+
+/** The colours to offer for a picture, Auto's included. */
+fun artHues(seed: String, art: Int?): List<Int?> = ArtHues[artIndex(seed, art)]
 
 /** Rotates hues by [degrees], keeping brightness (the SVG/CSS hue-rotate matrix, like SwiftUI's hueRotation). */
 private fun hueRotation(degrees: Int): ColorMatrix {
