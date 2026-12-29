@@ -13,9 +13,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.lifecycle.DEFAULT_ARGS_KEY
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewmodel.CreationExtras
+import androidx.lifecycle.viewmodel.MutableCreationExtras
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
 import org.vindhu.app.ui.AppViewModel
@@ -60,7 +62,11 @@ class MainActivity : ComponentActivity() {
         setContent {
             val vm: AppViewModel = viewModel(factory = object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")
-                override fun <T : ViewModel> create(modelClass: Class<T>, extras: CreationExtras): T = AppViewModel(container, demo, extras.createSavedStateHandle()) as T
+                override fun <T : ViewModel> create(modelClass: Class<T>, extras: CreationExtras): T {
+                    // Only what Android saved itself counts: the launch extras can come from any app on the phone.
+                    val own = MutableCreationExtras(extras).apply { set(DEFAULT_ARGS_KEY, Bundle()) }
+                    return AppViewModel(container, demo, own.createSavedStateHandle()) as T
+                }
             })
             val mode by container.themeSettings.mode.collectAsState(initial = savedMode)
             val dark = forcedDark ?: mode.isDark(isSystemInDarkTheme())
