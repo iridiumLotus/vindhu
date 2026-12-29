@@ -140,7 +140,7 @@ struct DiscoverView: View {
         .appBackground()
         .noticeHost(notices)
         .sheet(isPresented: $showFilter) {
-            FilterSheet(filter: filter, seekingOptions: seekingOptions, onApply: apply)
+            FilterSheet(filter: filter, seekingOptions: seekingOptions, showsMen: myGender == "female" && !friends, onApply: apply)
                 .presentationDetents([.large])
         }
         .navigationDestination(item: $openId) { id in
@@ -339,6 +339,7 @@ struct DiscoverView: View {
 private struct FilterSheet: View {
     @State var filter: DiscoverFilter
     var seekingOptions: [(String, String)]
+    var showsMen: Bool
     var onApply: (DiscoverFilter) -> Void
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var textSize
@@ -351,6 +352,13 @@ private struct FilterSheet: View {
                     Spacer()
                     if filter != DiscoverFilter() {
                         Button("Clear filters") { onApply(DiscoverFilter()) }.foregroundStyle(Palette.of(scheme).accent)
+                    }
+                }
+                if showsMen {
+                    // They set the answers under Status and Looking for, so those always show what is left out.
+                    VStack(spacing: 12) {
+                        hideSwitch("Hide married men", marriedAnswers, maritalOptions, $filter.maritalStatus)
+                        hideSwitch("Hide men looking for another wife", anotherWifeAnswers, seekingOptions, $filter.lookingFor)
                     }
                 }
                 VStack(alignment: .leading, spacing: 6) {
@@ -391,6 +399,20 @@ private struct FilterSheet: View {
     private var shownMax: Binding<Int> {
         Binding(get: { min(filter.maxAge, DiscoverFilter.sliderEnd) },
                 set: { filter.maxAge = $0 >= DiscoverFilter.sliderEnd ? DiscoverFilter.noMaxAge : $0 })
+    }
+
+    @ViewBuilder
+    private func hideSwitch(_ title: String, _ answers: Set<String>, _ options: [(String, String)], _ chosen: Binding<Set<String>>) -> some View {
+        let offered = Set(options.map(\.0))
+        if !offered.isDisjoint(with: answers) {
+            Toggle(isOn: Binding(
+                get: { leavesOut(answers, chosen: chosen.wrappedValue) },
+                set: { chosen.wrappedValue = leaveOut(answers, chosen: chosen.wrappedValue, offered: offered, on: $0) }
+            )) {
+                Text(title).font(.headline)
+            }
+            .tint(Palette.of(scheme).accent)
+        }
     }
 
     /// Pick any number of answers; none picked shows everyone.

@@ -76,6 +76,21 @@ fun lookingForOptions(gender: String, maritalStatus: String = ""): List<Pair<Str
     return listOf("marriage" to "Marriage") + wives + listOf("not_sure" to "Not sure yet", "friendship" to "Friendship")
 }
 
+/** Men who are married, and men looking for another wife: a woman can leave each out of Discover with one switch. */
+val MarriedAnswers = setOf("married")
+val AnotherWifeAnswers = setOf("second_wife", "third_wife", "fourth_wife")
+
+/** Whether a filter leaves everyone with these answers out. An empty filter shows everyone. */
+fun leavesOut(answers: Set<String>, chosen: Set<String>) = chosen.isNotEmpty() && chosen.none { it in answers }
+
+/** The filter after switching that on or off; [offered] are all the answers it can have. */
+fun leaveOut(answers: Set<String>, chosen: Set<String>, offered: Set<String>, on: Boolean): Set<String> =
+    if (on) {
+        (chosen.ifEmpty { offered } - answers).ifEmpty { offered - answers }
+    } else {
+        (chosen + answers).let { if (it.containsAll(offered)) emptySet() else it }
+    }
+
 /** Said under "Looking for" when it's friendship; null when there's nothing to say. */
 fun friendshipNote(gender: String, maritalStatus: String, lookingFor: String): String? = when {
     lookingFor != "friendship" || gender.isEmpty() -> null

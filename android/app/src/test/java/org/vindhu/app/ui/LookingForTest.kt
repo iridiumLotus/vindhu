@@ -24,6 +24,30 @@ class LookingForTest {
     }
 
     @Test
+    fun `a switch leaves married men out and brings them back`() {
+        val offered = setOf("never_married", "divorced", "widowed", "married")
+        assertFalse(leavesOut(MarriedAnswers, emptySet()))
+        val hidden = leaveOut(MarriedAnswers, emptySet(), offered, true)
+        assertEquals(setOf("never_married", "divorced", "widowed"), hidden)
+        assertTrue(leavesOut(MarriedAnswers, hidden))
+        // Off again shows everyone, as before.
+        assertEquals(emptySet<String>(), leaveOut(MarriedAnswers, hidden, offered, false))
+        // Her own choice stays, and choosing only married men can't end up as everyone.
+        assertEquals(setOf("divorced"), leaveOut(MarriedAnswers, setOf("divorced", "married"), offered, true))
+        assertEquals(setOf("divorced", "married"), leaveOut(MarriedAnswers, setOf("divorced"), offered, false))
+        assertEquals(hidden, leaveOut(MarriedAnswers, setOf("married"), offered, true))
+    }
+
+    @Test
+    fun `a switch leaves out men looking for another wife`() {
+        val offered = offered("male", "").toSet() - "friendship"
+        val hidden = leaveOut(AnotherWifeAnswers, emptySet(), offered, true)
+        assertEquals(setOf("marriage", "not_sure"), hidden)
+        assertFalse(leavesOut(AnotherWifeAnswers, setOf("marriage", "third_wife")))
+        assertEquals(emptySet<String>(), leaveOut(AnotherWifeAnswers, hidden, offered, false))
+    }
+
+    @Test
     fun `a married man keeps every answer`() {
         assertEquals(listOf("marriage", "second_wife", "third_wife", "fourth_wife", "not_sure", "friendship"), offered("male", "married"))
         assertNotNull(statusMismatch("male", "married", "marriage"))

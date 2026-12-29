@@ -1,5 +1,12 @@
 package org.vindhu.app.ui.screens
 
+import org.vindhu.app.ui.leavesOut
+import org.vindhu.app.ui.leaveOut
+import org.vindhu.app.ui.MarriedAnswers
+import org.vindhu.app.ui.AnotherWifeAnswers
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.outlined.WavingHand
 import org.vindhu.app.ui.contactWords
 import org.vindhu.app.ui.ContactWords
@@ -418,7 +425,12 @@ fun DiscoverScreen(
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = LocalPalette.current.base,
         ) {
-            FilterSheet(filter, if (friends) emptyList() else seekingOptions(if (myGender == "female") "male" else "female"), ::applyFilter)
+            FilterSheet(
+                filter,
+                if (friends) emptyList() else seekingOptions(if (myGender == "female") "male" else "female"),
+                showsMen = myGender == "female" && !friends,
+                ::applyFilter,
+            )
         }
     }
 }
@@ -466,7 +478,7 @@ private fun FilterChoices(title: String, options: List<Pair<String, String>>, se
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun FilterSheet(current: DiscoverFilter, seekingOptions: List<Pair<String, String>>, onApply: (DiscoverFilter) -> Unit) {
+private fun FilterSheet(current: DiscoverFilter, seekingOptions: List<Pair<String, String>>, showsMen: Boolean, onApply: (DiscoverFilter) -> Unit) {
     val palette = LocalPalette.current
     val ages = remember {
         RangeSliderState(current.minAge.toFloat(), current.maxAge.toFloat().coerceAtMost(MAX_AGE), (MAX_AGE - MIN_AGE).toInt() - 1, MIN_AGE..MAX_AGE)
@@ -485,6 +497,20 @@ private fun FilterSheet(current: DiscoverFilter, seekingOptions: List<Pair<Strin
         Row(side, verticalAlignment = Alignment.CenterVertically) {
             Text("Filters", style = MaterialTheme.typography.titleLarge, color = palette.text, modifier = Modifier.weight(1f))
             if (chosen() != DiscoverFilter()) TextButton({ onApply(DiscoverFilter()) }) { Text("Clear filters", color = palette.accent) }
+        }
+        // They set the answers under Status and Looking for, so those always show what is left out.
+        if (showsMen) {
+            val statuses = MaritalOptions.map { it.first }.toSet()
+            val seekings = seekingOptions.map { it.first }.toSet()
+            Spacer(Modifier.height(12.dp))
+            if (statuses.any { it in MarriedAnswers }) {
+                FilterSwitch("Hide married men", leavesOut(MarriedAnswers, marital)) { marital = leaveOut(MarriedAnswers, marital, statuses, it) }
+            }
+            if (seekings.any { it in AnotherWifeAnswers }) {
+                FilterSwitch("Hide men looking for another wife", leavesOut(AnotherWifeAnswers, seeking)) {
+                    seeking = leaveOut(AnotherWifeAnswers, seeking, seekings, it)
+                }
+            }
         }
         Spacer(Modifier.height(20.dp))
         Row(side, verticalAlignment = Alignment.CenterVertically) {
@@ -544,6 +570,20 @@ private fun FilterSheet(current: DiscoverFilter, seekingOptions: List<Pair<Strin
         }
         Spacer(Modifier.height(20.dp))
         ActionButton("Show people", { onApply(chosen()) }, side.fillMaxWidth(), prominent = true)
+    }
+}
+
+/** The whole row is the switch. */
+@Composable
+private fun FilterSwitch(title: String, on: Boolean, onChange: (Boolean) -> Unit) {
+    val palette = LocalPalette.current
+    Row(
+        Modifier.fillMaxWidth().toggleable(on, role = Role.Switch, onValueChange = onChange).padding(horizontal = 24.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(title, style = MaterialTheme.typography.titleMedium, color = palette.text, modifier = Modifier.weight(1f))
+        Spacer(Modifier.width(12.dp))
+        Switch(checked = on, onCheckedChange = null, colors = SwitchDefaults.colors(checkedTrackColor = palette.accent))
     }
 }
 

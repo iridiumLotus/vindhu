@@ -355,6 +355,25 @@ func lookingForOptions(gender: String, maritalStatus: String = "") -> [(String, 
     return [("marriage", "Marriage")] + wives + [("not_sure", "Not sure yet"), ("friendship", "Friendship")]
 }
 
+/// Men who are married, and men looking for another wife: a woman can leave each out of Discover with one switch.
+let marriedAnswers: Set<String> = ["married"]
+let anotherWifeAnswers: Set<String> = ["second_wife", "third_wife", "fourth_wife"]
+
+/// Whether a filter leaves everyone with these answers out. An empty filter shows everyone.
+func leavesOut(_ answers: Set<String>, chosen: Set<String>) -> Bool {
+    !chosen.isEmpty && chosen.isDisjoint(with: answers)
+}
+
+/// The filter after switching that on or off; `offered` are all the answers it can have.
+func leaveOut(_ answers: Set<String>, chosen: Set<String>, offered: Set<String>, on: Bool) -> Set<String> {
+    if on {
+        let rest = (chosen.isEmpty ? offered : chosen).subtracting(answers)
+        return rest.isEmpty ? offered.subtracting(answers) : rest
+    }
+    let all = chosen.union(answers)
+    return all.isSuperset(of: offered) ? [] : all
+}
+
 /// Said under "Looking for" when it's friendship; nil when there's nothing to say.
 func friendshipNote(gender: String, maritalStatus: String, lookingFor: String) -> String? {
     guard lookingFor == "friendship", !gender.isEmpty else { return nil }
