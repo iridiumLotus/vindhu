@@ -176,7 +176,7 @@ export function termsPage(contactEmail: string, siteUrl?: string, idChecksBy?: s
     "Terms of use",
     "The rules for using Vindhu, a free, private marriage app for adults.",
     `<h1>Terms of use</h1>
-<p class="meta">Last updated 25 December 2026</p>
+<p class="meta">Last updated 29 December 2026</p>
 
 <p>These are the rules for using Vindhu. You agree to them in the app before you make a profile. If you don't agree, please don't use Vindhu. How we handle your data is in our separate <a href="/privacy">privacy policy</a>.</p>
 

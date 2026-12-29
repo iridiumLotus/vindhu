@@ -189,7 +189,7 @@ extension DiscoverFilter {
 
     /// What someone looked for is theirs too: it goes with their account.
     static func forget() {
-        for name in ["minAge", "maxAge", "atoll", "maritalStatus", "lookingFor", "owner", "swiped"] {
+        for name in ["minAge", "maxAge", "atoll", "maritalStatus", "lookingFor", "friendsMaritalStatus", "owner", "swiped"] {
             UserDefaults.standard.removeObject(forKey: "discover.\(name)")
         }
     }

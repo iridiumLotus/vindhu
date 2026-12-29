@@ -214,7 +214,7 @@ fun DiscoverScreen(
     val online by LocalContainer.current.connectivity.online.collectAsState()
     val prefs = LocalContext.current.let { remember { it.getSharedPreferences("discover", Context.MODE_PRIVATE) } }
     // Kept across tab switches and restarts.
-    var filter by remember(friends) { mutableStateOf(loadFilter(prefs).let { if (friends) it.copy(lookingFor = emptySet()) else it }) }
+    var filter by remember(friends) { mutableStateOf(loadFilter(prefs, friends)) }
     val profiles = memory.profiles
     var openId by remember { mutableStateOf<String?>(null) }
     // Remembered before the cards are drawn, so a new list starts at its first card.
@@ -234,7 +234,7 @@ fun DiscoverScreen(
     val filtering = filter != DiscoverFilter()
     fun applyFilter(f: DiscoverFilter) {
         filter = f
-        saveFilter(prefs, f)
+        saveFilter(prefs, f, friends)
         showFilter = false
     }
     // Back in the app after a while (or with nobody left to show): look again, but not under an open profile.
@@ -438,19 +438,26 @@ fun DiscoverScreen(
 /** What people in Discover can be looking for. Not friendship: those are only shown to each other. */
 private fun seekingOptions(gender: String) = lookingForOptions(gender).filter { it.first != "friendship" }
 
-private fun loadFilter(prefs: SharedPreferences) = DiscoverFilter(
+/**
+ * Friends keep a Status filter of their own: leaving out married men mustn't leave out married women, who
+ * can only be friends. What someone to marry should be looking for waits until they're looking for that again.
+ */
+private fun statusKey(friends: Boolean) = if (friends) "friendsMaritalStatus" else "maritalStatus"
+
+private fun loadFilter(prefs: SharedPreferences, friends: Boolean) = DiscoverFilter(
     prefs.getInt("minAge", DiscoverFilter().minAge),
     // The top of the slider means no upper limit. 60 was the limit nobody had chosen before that.
     prefs.getInt("maxAge", NO_MAX_AGE).let { if (it >= MAX_AGE.toInt() || it == 60 && !prefs.contains("noMaxAge")) NO_MAX_AGE else it },
     prefs.getString("atoll", null),
     // Only answers still offered, so a hidden one can't keep filtering.
-    prefs.getStringSet("maritalStatus", null).orEmpty().filter { v -> MaritalOptions.any { it.first == v } }.toSet(),
-    prefs.getStringSet("lookingFor", null).orEmpty().filter { v -> seekingOptions("male").any { it.first == v } }.toSet(),
+    prefs.getStringSet(statusKey(friends), null).orEmpty().filter { v -> MaritalOptions.any { it.first == v } }.toSet(),
+    if (friends) emptySet() else prefs.getStringSet("lookingFor", null).orEmpty().filter { v -> seekingOptions("male").any { it.first == v } }.toSet(),
 )
 
-private fun saveFilter(prefs: SharedPreferences, f: DiscoverFilter) {
+private fun saveFilter(prefs: SharedPreferences, f: DiscoverFilter, friends: Boolean) {
     prefs.edit().putBoolean("noMaxAge", true).putInt("minAge", f.minAge).putInt("maxAge", f.maxAge).putString("atoll", f.atoll)
-        .putStringSet("maritalStatus", f.maritalStatus).putStringSet("lookingFor", f.lookingFor).apply()
+        .putStringSet(statusKey(friends), f.maritalStatus)
+        .apply { if (!friends) putStringSet("lookingFor", f.lookingFor) }.apply()
 }
 
 
@@ -493,80 +500,83 @@ private fun FilterSheet(current: DiscoverFilter, seekingOptions: List<Pair<Strin
     }
     // Only the slider row spans the sheet's full width; everything else is inset.
     val side = Modifier.padding(horizontal = 24.dp)
-    Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
-        Row(side, verticalAlignment = Alignment.CenterVertically) {
-            Text("Filters", style = MaterialTheme.typography.titleLarge, color = palette.text, modifier = Modifier.weight(1f))
-            if (chosen() != DiscoverFilter()) TextButton({ onApply(DiscoverFilter()) }) { Text("Clear filters", color = palette.accent) }
-        }
-        // They set the answers under Status and Looking for, so those always show what is left out.
-        if (showsMen) {
-            val statuses = MaritalOptions.map { it.first }.toSet()
-            val seekings = seekingOptions.map { it.first }.toSet()
-            Spacer(Modifier.height(12.dp))
-            if (statuses.any { it in MarriedAnswers }) {
-                FilterSwitch("Hide married men", leavesOut(MarriedAnswers, marital)) { marital = leaveOut(MarriedAnswers, marital, statuses, it) }
+    // The button stays in sight: nothing changes until it's tapped.
+    Column(Modifier.padding(bottom = 32.dp)) {
+        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+            Row(side, verticalAlignment = Alignment.CenterVertically) {
+                Text("Filters", style = MaterialTheme.typography.titleLarge, color = palette.text, modifier = Modifier.weight(1f))
+                if (chosen() != DiscoverFilter()) TextButton({ onApply(DiscoverFilter()) }) { Text("Clear filters", color = palette.accent) }
             }
-            if (seekings.any { it in AnotherWifeAnswers }) {
-                FilterSwitch("Hide men looking for another wife", leavesOut(AnotherWifeAnswers, seeking)) {
-                    seeking = leaveOut(AnotherWifeAnswers, seeking, seekings, it)
+            // They set the answers under Status and Looking for, so those always show what is left out.
+            if (showsMen) {
+                val statuses = MaritalOptions.map { it.first }.toSet()
+                val seekings = seekingOptions.map { it.first }.toSet()
+                Spacer(Modifier.height(12.dp))
+                if (statuses.any { it in MarriedAnswers }) {
+                    FilterSwitch("Hide married men", leavesOut(MarriedAnswers, marital)) { marital = leaveOut(MarriedAnswers, marital, statuses, it) }
+                }
+                if (seekings.any { it in AnotherWifeAnswers }) {
+                    FilterSwitch("Hide men looking for another wife", leavesOut(AnotherWifeAnswers, seeking)) {
+                        seeking = leaveOut(AnotherWifeAnswers, seeking, seekings, it)
+                    }
                 }
             }
-        }
-        Spacer(Modifier.height(20.dp))
-        Row(side, verticalAlignment = Alignment.CenterVertically) {
-            Text("Age", style = MaterialTheme.typography.titleMedium, color = palette.text, modifier = Modifier.weight(1f))
-            val hi = ages.endValue.roundToInt()
-            Text(
-                "${ages.startValue.roundToInt()}–${if (hi >= MAX_AGE.toInt()) "$hi+" else "$hi"}",
-                style = MaterialTheme.typography.titleMedium,
-                color = palette.accent,
-            )
-        }
-        Spacer(Modifier.height(4.dp))
-        val colors = SliderDefaults.colors(
-            thumbColor = palette.accent,
-            activeTrackColor = palette.accent,
-            inactiveTrackColor = palette.accentSoft,
-        )
-        // Two round thumbs on a thin track. The whole row, edge to edge, is excluded from the system
-        // back gesture, so dragging the lower thumb never closes the sheet. Each thumb is laid out at
-        // its full 48dp touch size (the circle is drawn smaller inside it), so the slider insets its
-        // track by half of that and every part of a thumb's touch area is inside the slider and grabs it.
-        Box(Modifier.fillMaxWidth().systemGestureExclusion().padding(horizontal = 12.dp)) {
-            RangeSlider(
-                state = ages,
-                onValueChange = { ages.startValue = it.start; ages.endValue = it.endInclusive },
-                colors = colors,
-                modifier = Modifier.fillMaxWidth(),
-                startThumb = { AgeThumb() },
-                endThumb = { AgeThumb() },
-                track = { state ->
-                    SliderDefaults.Track(
-                        rangeSliderState = state,
-                        colors = colors,
-                        modifier = Modifier.height(4.dp),
-                        drawStopIndicator = null,
-                        drawTick = { _, _ -> },
-                        thumbTrackGapSize = 0.dp,
-                    )
-                },
-            )
-        }
-        Spacer(Modifier.height(16.dp))
-        Text("Atoll", style = MaterialTheme.typography.titleMedium, color = palette.text, modifier = side)
-        Spacer(Modifier.height(8.dp))
-        Box(side) {
-            ActionButton(atoll ?: "Any atoll", { open = true }, Modifier.fillMaxWidth())
-            DropdownMenu(open, { open = false }) {
-                DropdownMenuItem(text = { Text("Any atoll") }, onClick = { atoll = null; open = false })
-                Atolls.forEach { a -> DropdownMenuItem(text = { Text(a) }, onClick = { atoll = a; open = false }) }
+            Spacer(Modifier.height(20.dp))
+            Row(side, verticalAlignment = Alignment.CenterVertically) {
+                Text("Age", style = MaterialTheme.typography.titleMedium, color = palette.text, modifier = Modifier.weight(1f))
+                val hi = ages.endValue.roundToInt()
+                Text(
+                    "${ages.startValue.roundToInt()}–${if (hi >= MAX_AGE.toInt()) "$hi+" else "$hi"}",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = palette.accent,
+                )
             }
-        }
-        Spacer(Modifier.height(20.dp))
-        FilterChoices("Status", MaritalOptions, marital, side) { marital = it }
-        if (seekingOptions.isNotEmpty()) {
+            Spacer(Modifier.height(4.dp))
+            val colors = SliderDefaults.colors(
+                thumbColor = palette.accent,
+                activeTrackColor = palette.accent,
+                inactiveTrackColor = palette.accentSoft,
+            )
+            // Two round thumbs on a thin track. The whole row, edge to edge, is excluded from the system
+            // back gesture, so dragging the lower thumb never closes the sheet. Each thumb is laid out at
+            // its full 48dp touch size (the circle is drawn smaller inside it), so the slider insets its
+            // track by half of that and every part of a thumb's touch area is inside the slider and grabs it.
+            Box(Modifier.fillMaxWidth().systemGestureExclusion().padding(horizontal = 12.dp)) {
+                RangeSlider(
+                    state = ages,
+                    onValueChange = { ages.startValue = it.start; ages.endValue = it.endInclusive },
+                    colors = colors,
+                    modifier = Modifier.fillMaxWidth(),
+                    startThumb = { AgeThumb() },
+                    endThumb = { AgeThumb() },
+                    track = { state ->
+                        SliderDefaults.Track(
+                            rangeSliderState = state,
+                            colors = colors,
+                            modifier = Modifier.height(4.dp),
+                            drawStopIndicator = null,
+                            drawTick = { _, _ -> },
+                            thumbTrackGapSize = 0.dp,
+                        )
+                    },
+                )
+            }
             Spacer(Modifier.height(16.dp))
-            FilterChoices("Looking for", seekingOptions, seeking, side) { seeking = it }
+            Text("Atoll", style = MaterialTheme.typography.titleMedium, color = palette.text, modifier = side)
+            Spacer(Modifier.height(8.dp))
+            Box(side) {
+                ActionButton(atoll ?: "Any atoll", { open = true }, Modifier.fillMaxWidth())
+                DropdownMenu(open, { open = false }) {
+                    DropdownMenuItem(text = { Text("Any atoll") }, onClick = { atoll = null; open = false })
+                    Atolls.forEach { a -> DropdownMenuItem(text = { Text(a) }, onClick = { atoll = a; open = false }) }
+                }
+            }
+            Spacer(Modifier.height(20.dp))
+            FilterChoices("Status", MaritalOptions, marital, side) { marital = it }
+            if (seekingOptions.isNotEmpty()) {
+                Spacer(Modifier.height(16.dp))
+                FilterChoices("Looking for", seekingOptions, seeking, side) { seeking = it }
+            }
         }
         Spacer(Modifier.height(20.dp))
         ActionButton("Show people", { onApply(chosen()) }, side.fillMaxWidth(), prominent = true)
@@ -578,7 +588,7 @@ private fun FilterSheet(current: DiscoverFilter, seekingOptions: List<Pair<Strin
 private fun FilterSwitch(title: String, on: Boolean, onChange: (Boolean) -> Unit) {
     val palette = LocalPalette.current
     Row(
-        Modifier.fillMaxWidth().toggleable(on, role = Role.Switch, onValueChange = onChange).padding(horizontal = 24.dp, vertical = 6.dp),
+        Modifier.fillMaxWidth().toggleable(on, role = Role.Switch, onValueChange = onChange).padding(horizontal = 24.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(title, style = MaterialTheme.typography.titleMedium, color = palette.text, modifier = Modifier.weight(1f))

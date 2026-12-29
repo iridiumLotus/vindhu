@@ -26,6 +26,8 @@ struct DiscoverView: View {
     // Several answers, as "a,b".
     @AppStorage("discover.maritalStatus") private var maritalStatus = ""
     @AppStorage("discover.lookingFor") private var lookingFor = ""
+    /// Friends keep a Status filter of their own: leaving out married men mustn't leave out married women, who can only be friends.
+    @AppStorage("discover.friendsMaritalStatus") private var friendsMaritalStatus = ""
     /// Whether they've found out that the next person is further down.
     @AppStorage("discover.swiped") private var swiped = false
     @State private var profiles: [Profile] = []
@@ -60,7 +62,7 @@ struct DiscoverView: View {
 
     private var filter: DiscoverFilter {
         DiscoverFilter(minAge: minAge, maxAge: maxAge, atoll: atoll.isEmpty ? nil : atoll,
-                       maritalStatus: Self.answers(maritalStatus, maritalOptions), lookingFor: Self.answers(lookingFor, seekingOptions))
+                       maritalStatus: Self.answers(friends ? friendsMaritalStatus : maritalStatus, maritalOptions), lookingFor: Self.answers(lookingFor, seekingOptions))
     }
 
     /// Only answers still offered, so a hidden one can't keep filtering.
@@ -187,8 +189,14 @@ struct DiscoverView: View {
         minAge = f.minAge
         maxAge = f.maxAge
         atoll = f.atoll ?? ""
-        maritalStatus = f.maritalStatus.sorted().joined(separator: ",")
-        lookingFor = f.lookingFor.sorted().joined(separator: ",")
+        let status = f.maritalStatus.sorted().joined(separator: ",")
+        if friends {
+            // What someone to marry should be looking for waits until they're looking for that again.
+            friendsMaritalStatus = status
+        } else {
+            maritalStatus = status
+            lookingFor = f.lookingFor.sorted().joined(separator: ",")
+        }
         showFilter = false
     }
 
@@ -371,25 +379,42 @@ private struct FilterSheet: View {
                     }
                     AgeRangeSlider(lower: $filter.minAge, upper: shownMax, bounds: 18...DiscoverFilter.sliderEnd, tint: Palette.of(scheme).accent)
                 }
-                HStack {
-                    Text("Atoll").font(.headline)
-                    Spacer()
-                    Picker("Atoll", selection: $filter.atoll) {
-                        Text("Any atoll").tag(String?.none)
-                        ForEach(atolls, id: \.self) { Text($0).tag(String?.some($0)) }
+                // Under each other at the largest text sizes, where long atoll names don't fit beside the title.
+                let row = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout())
+                row {
+                    Text("Atoll").font(.headline).accessibilityHidden(true)
+                    if !textSize.isAccessibilitySize { Spacer() }
+                    Menu {
+                        Picker("Atoll", selection: $filter.atoll) {
+                            Text("Any atoll").tag(String?.none)
+                            ForEach(atolls, id: \.self) { Text($0).tag(String?.some($0)) }
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text(filter.atoll ?? "Any atoll").multilineTextAlignment(.leading)
+                            Image(systemName: "chevron.up.chevron.down").font(.footnote)
+                        }
+                        .foregroundStyle(Palette.of(scheme).accent)
+                        .frame(minHeight: 44)
                     }
-                    .pickerStyle(.menu)
+                    .accessibilityLabel("Atoll")
+                    .accessibilityValue(filter.atoll ?? "Any atoll")
                 }
                 choices("Status", maritalOptions, $filter.maritalStatus)
                 if !seekingOptions.isEmpty { choices("Looking for", seekingOptions, $filter.lookingFor) }
-                Button {
-                    onApply(filter)
-                } label: {
-                    Text("Show people").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 8)
-                }
-                .buttonStyle(.primary)
             }
             .padding(24)
+        }
+        // Stays in sight: nothing changes until it's tapped.
+        .safeAreaBar(edge: .bottom) {
+            Button {
+                onApply(filter)
+            } label: {
+                Text("Show people").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 8)
+            }
+            .buttonStyle(.primary)
+            .padding(.horizontal, 24)
+            .padding(.vertical, 12)
         }
     }
 
