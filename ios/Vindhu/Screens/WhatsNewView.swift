@@ -13,7 +13,8 @@ enum WhatsNew {
     static func read() { UserDefaults.standard.set(news, forKey: key) }
 }
 
-/// Shown once after an update that brought something.
+/// Shown once after an update that brought something. It has no background of its own, so the sheet keeps
+/// its Liquid Glass; only pulled up to full height does iOS make it solid.
 struct WhatsNewView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
@@ -22,13 +23,10 @@ struct WhatsNewView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 Text("What's new").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
-                VStack(alignment: .leading, spacing: 18) {
-                    rule("person.crop.circle", "Profiles in your chats", "Tap the picture or name at the top of a chat to see their profile again.")
-                    rule("text.bubble", "Tell us what you think", "Something missing or not working? Go to Me and tap Send feedback.")
+                VStack(spacing: 12) {
+                    card("person.crop.circle", "Profiles in your chats", "Tap the picture or name at the top of a chat to see their profile again.")
+                    card("text.bubble", "Tell us what you think", "Something missing or not working? Go to Me and tap Send feedback.")
                 }
-                .padding(20)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .surface(20)
 
                 VStack(spacing: 12) {
                     Text("A rating helps more people find Vindhu. If you write a review too, your App Store nickname shows with it.")
@@ -36,10 +34,17 @@ struct WhatsNewView: View {
                         .foregroundStyle(Palette.muted)
                         .multilineTextAlignment(.center)
                     Button { openURL(URL(string: "https://apps.apple.com/app/id6840902089?action=write-review")!) } label: {
-                        Label("Rate Vindhu", systemImage: "star").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 8)
+                        Label("Rate Vindhu", systemImage: "star.fill")
+                            .font(.headline)
+                            .foregroundStyle(Palette.tint)
+                            .padding(.horizontal, 20)
+                            .frame(minHeight: 44)
+                            .background(Palette.tint.opacity(0.16), in: .capsule)
+                            .contentShape(.capsule)
                     }
-                    .buttonStyle(.glass)
+                    .buttonStyle(.plain)
                 }
+                .frame(maxWidth: .infinity)
             }
             .padding(.horizontal, 20)
             .padding(.top, 32)
@@ -49,12 +54,19 @@ struct WhatsNewView: View {
             Button { dismiss() } label: {
                 Text("Continue").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 8)
             }
-            .buttonStyle(.primary)
+            .buttonStyle(.glass)
             .padding(.horizontal, 20)
             .padding(.vertical, 8)
         }
-        .appBackground()
         .presentationDetents([.fraction(0.7), .large])
+    }
+
+    /// See-through, so the glass behind it stays visible.
+    private func card(_ icon: String, _ title: String, _ text: String) -> some View {
+        rule(icon, title, text)
+            .padding(18)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Palette.tint.opacity(0.14), in: .rect(cornerRadius: 20))
     }
 }
 
