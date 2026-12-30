@@ -53,7 +53,7 @@ struct ChatView: View {
     @State private var preparingPhoto = false
     @State private var viewing: ChatPhoto?
     /// The `eventId` of the message I'm answering: kept with the draft, and gone if it's taken back.
-    @State private var replyId: String?
+    @State private var replyTo: String?
     /// My message that was held down, to take it back.
     @State private var unsending: ChatMessage?
     @State private var removing: Set<String> = []
@@ -120,16 +120,16 @@ struct ChatView: View {
         content
             .onAppear {
                 if draft.isEmpty { draft = model.chat.activity.drafts[match.id] ?? "" }
-                if replyId == nil { replyId = model.chat.activity.replies[match.id] }
+                if replyTo == nil { replyTo = model.chat.activity.replies[match.id] }
                 model.chat.backup.chatOpen = true
             }
             .onDisappear { model.chat.backup.chatOpen = false }
             .onChange(of: draft) { _, text in
                 model.chat.activity.drafts[match.id] = text.isBlank ? nil : text
             }
-            .onChange(of: replyId) { _, id in model.chat.activity.replies[match.id] = id }
+            .onChange(of: replyTo) { _, id in model.chat.activity.replies[match.id] = id }
             .onChange(of: messages) { _, now in
-                if let replyId, now.contains(where: { $0.eventId == replyId && !$0.canBeAnswered }) { self.replyId = nil }
+                if let id = ChatMessage.markedEvent(replyTo), now.contains(where: { $0.eventId == id && !$0.canBeAnswered }) { replyTo = nil }
             }
             .onChange(of: messages.last(where: { !$0.isOwn })?.timestamp) { _, newest in
                 if let newest { Task { await model.chat.markSeen(match, at: newest) } }
@@ -690,7 +690,7 @@ struct ChatView: View {
                 .surface(12)
                 .frame(maxWidth: .infinity, alignment: .trailing)
         }
-        if let replying { replyBar(replying) }
+        if replyTo != nil, !messages.isEmpty { replyBar(replying) }
         GlassEffectContainer(spacing: 10) {
             HStack(alignment: .bottom, spacing: 10) {
                 PhotosPicker(selection: $pickedPhoto, matching: .images) {
@@ -727,23 +727,24 @@ struct ChatView: View {
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
     }
 
+    /// The message being answered. Not loaded, after opening the chat again: still answered, so the bar still says so.
     private var replying: ChatMessage? {
-        guard let replyId else { return nil }
-        return messages.first { $0.eventId == replyId && $0.canBeAnswered }
+        guard let id = ChatMessage.markedEvent(replyTo) else { return nil }
+        return messages.first { $0.eventId == id }
     }
 
-    private func replyBar(_ m: ChatMessage) -> some View {
+    private func replyBar(_ m: ChatMessage?) -> some View {
         HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(m.isOwn ? "Replying to yourself" : "Replying to \(current.profile.displayName)")
+                Text(m.map { $0.isOwn ? "Replying to yourself" : "Replying to \(current.profile.displayName)" } ?? "Replying to an earlier message")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(Palette.of(scheme).accent)
-                Text(m.quote).font(.footnote).foregroundStyle(Palette.muted)
+                if let m { Text(m.quote).font(.footnote).foregroundStyle(Palette.muted) }
             }
             .lineLimit(1)
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .combine)
-            Button { replyId = nil } label: {
+            Button { replyTo = nil } label: {
                 Image(systemName: "xmark").font(.footnote.weight(.semibold)).foregroundStyle(Palette.muted)
                     .frame(width: 44, height: 44)
                     .contentShape(.rect)
@@ -756,10 +757,7 @@ struct ChatView: View {
         .surface(16)
     }
 
-    /// The message `m` answers, among the ones that passed the chat's own checks; nil when it isn't here.
-    private func answered(by m: ChatMessage) -> ChatMessage? {
-        messages.first { $0.eventId == m.replyTo && !$0.undecryptable }
-    }
+    private func answered(by m: ChatMessage) -> ChatMessage? { m.answered(among: messages) }
 
     /// Above a reply: the message it answers, as this chat shows it now.
     private func quote(_ answered: ChatMessage?) -> some View {
@@ -903,7 +901,7 @@ struct ChatView: View {
     private func options(_ m: ChatMessage) -> MessageOptions {
         MessageOptions(
             unsent: isUnsent(m),
-            onReply: m.canBeAnswered && !removing.contains(m.id) && !ended ? { replyId = m.eventId } : nil,
+            onReply: m.canBeAnswered && !removing.contains(m.id) && !ended ? { replyTo = m.mark } : nil,
             onUnsend: m.isOwn ? { unsending = m } : nil
         )
     }
@@ -964,9 +962,10 @@ struct ChatView: View {
     private func send() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !tooLong, theyHaveChat == true, !keyHold, !ended else { return }
-        let answered = replying?.eventId
+        let answered = replyTo
         draft = ""
-        replyId = nil
+        replyTo = nil
+        model.chat.activity.replies[match.id] = nil
         Task {
             do {
                 try await model.chat.send(text, to: match, replyTo: answered)
@@ -988,13 +987,12 @@ struct ChatView: View {
     /// It wasn't sent: what it answered is picked again, unless another was since.
     private func giveBack(reply: String?) {
         guard let reply, model.chat.activity.replies[match.id] == nil else { return }
-        replyId = reply
+        replyTo = reply
         model.chat.activity.replies[match.id] = reply
     }
 
     private func sendPhoto(_ item: PhotosPickerItem) {
         guard theyHaveChat == true, !keyHold, !ended else { return }
-        let answered = replying?.eventId
         preparingPhoto = true
         Task {
             let prepared: PreparedPhoto
@@ -1008,13 +1006,12 @@ struct ChatView: View {
                 self.error = friendlyMessage(error, fallback: "Couldn't open that photo. Try another one.")
                 return
             }
-            if replyId == answered { replyId = nil }
             do {
-                try await model.chat.sendPhoto(prepared, to: match, replyTo: answered)
+                // A photo can't carry what it answers (see ChatMessage.html), so that stays picked for the next message.
+                try await model.chat.sendPhoto(prepared, to: match)
             } catch ChatRoomError.ended {
                 chatEnded()
             } catch {
-                giveBack(reply: answered)
                 self.error = friendlyMessage(error, fallback: "Photo not sent. Check your connection and try again.")
             }
         }

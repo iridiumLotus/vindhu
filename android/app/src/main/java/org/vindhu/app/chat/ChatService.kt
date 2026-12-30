@@ -68,6 +68,8 @@ import org.vindhu.app.data.ApiClient
 import org.vindhu.app.data.ChatMessage
 import org.vindhu.app.data.ChatPhoto
 import org.vindhu.app.data.PreparedPhoto
+import org.vindhu.app.data.markFromHtml
+import org.vindhu.app.data.markToHtml
 import org.matrix.rustcomponents.sdk.ImageInfo
 import org.matrix.rustcomponents.sdk.MediaSource
 import org.matrix.rustcomponents.sdk.ThumbnailInfo
@@ -100,6 +102,7 @@ import org.matrix.rustcomponents.sdk.TimelineDiff
 import org.matrix.rustcomponents.sdk.TimelineItem
 import org.matrix.rustcomponents.sdk.TimelineItemContent
 import org.matrix.rustcomponents.sdk.TimelineListener
+import org.matrix.rustcomponents.sdk.messageEventContentFromHtml
 import org.matrix.rustcomponents.sdk.messageEventContentFromMarkdown
 import org.matrix.rustcomponents.sdk.MessageType
 import org.matrix.rustcomponents.sdk.AuthData
@@ -126,10 +129,10 @@ interface ChatService {
     val hasEarlier: StateFlow<Set<String>>
     /** Adds earlier messages to an open chat's [messages]. */
     suspend fun loadEarlier(match: Match)
-    /** [replyTo]: the [ChatMessage.eventId] of the message it answers. */
+    /** [replyTo]: the [mark] of the message it answers. */
     suspend fun send(match: Match, text: String, replyTo: String? = null)
     /** Sends a photo, encrypted like messages (only the two phones can open it). */
-    suspend fun sendPhoto(match: Match, photo: PreparedPhoto, replyTo: String? = null)
+    suspend fun sendPhoto(match: Match, photo: PreparedPhoto)
     /** A chat photo, or its thumbnail, decrypted on this phone. */
     suspend fun photoBytes(photo: ChatPhoto, thumbnail: Boolean): ByteArray
     /** Try a message that failed to send (see [ChatMessage.failed]) again. */
@@ -245,14 +248,14 @@ class DemoChatService : ChatService {
     /** Demo photos stay in memory, keyed like real ones. */
     private val demoPhotos = ConcurrentHashMap<String, ByteArray>()
 
-    override suspend fun sendPhoto(match: Match, photo: PreparedPhoto, replyTo: String?) {
+    override suspend fun sendPhoto(match: Match, photo: PreparedPhoto) {
         val flow = flowFor(match.id)
         val key = "demo-${System.nanoTime()}"
         demoPhotos[key] = photo.jpeg
         demoPhotos["$key-thumb"] = photo.thumb
         val msg = ChatMessage(
             "local-$key", "Photo", true, System.currentTimeMillis(), pending = true,
-            photo = ChatPhoto(key, "$key-thumb", photo.width, photo.height), replyTo = replyTo,
+            photo = ChatPhoto(key, "$key-thumb", photo.width, photo.height),
         )
         flow.value = flow.value + msg
         delay(700)
@@ -1485,11 +1488,11 @@ class MatrixChatService(
 
     override suspend fun send(match: Match, text: String, replyTo: String?) {
         val timeline = sendingTimeline(match)
-        val message = messageEventContentFromMarkdown(text)
-        if (replyTo == null) timeline.send(message) else timeline.sendReply(message, replyTo)
+        // Not Timeline.sendReply: that tells the server which message is answered (see markToHtml).
+        timeline.send(if (replyTo == null) messageEventContentFromMarkdown(text) else messageEventContentFromHtml(text, markToHtml(replyTo)))
     }
 
-    override suspend fun sendPhoto(match: Match, photo: PreparedPhoto, replyTo: String?) {
+    override suspend fun sendPhoto(match: Match, photo: PreparedPhoto) {
         // Same checks as a text message. In an encrypted room the SDK encrypts the file and its
         // thumbnail before uploading, so the server only ever stores ciphertext.
         val timeline = sendingTimeline(match)
@@ -1513,7 +1516,7 @@ class MatrixChatService(
             caption = null,
             formattedCaption = null,
             mentions = null,
-            inReplyTo = replyTo,
+            inReplyTo = null,
         )
         timeline.sendImage(params, UploadSource.Data(photo.thumb, "thumbnail.jpg"), info).join()
     }
@@ -1836,9 +1839,6 @@ private fun TimelineItem.toMessage(allowedSenders: Set<String>): ChatMessage? {
     val content = event.content as? TimelineItemContent.MsgLike ?: return null
     val id = uniqueId().id
     val ts = event.timestamp.toLong()
-    // Only which message it answers. The SDK also has what that one says and who wrote it, but without the checks
-    // above: the chat looks it up among its own messages instead.
-    val replyTo = content.content.inReplyTo?.eventId()
     return when (val kind = content.content.kind) {
         // Our own photo, while it uploads, points at a local copy: only what came back from the server is checked.
         is MsgLikeKind.Message -> if (kind.content.msgType.let { it is MessageType.Other || event.localSendState == null && it.isLeftOut() }) {
@@ -1865,7 +1865,8 @@ private fun TimelineItem.toMessage(allowedSenders: Set<String>): ChatMessage? {
             fromBackup = fromBackup,
             edited = kind.content.isEdited,
             eventId = eventId,
-            replyTo = replyTo,
+            // Never content.inReplyTo: the server can add that to any message.
+            replyTo = markFromHtml((kind.content.msgType as? MessageType.Text)?.content?.formatted?.body),
         )
         is MsgLikeKind.UnableToDecrypt -> ChatMessage(id, "", event.isOwn, ts, undecryptable = true, eventId = eventId)
         else -> null

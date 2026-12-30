@@ -10,10 +10,10 @@ protocol ChatService: AnyObject {
     func messages(for match: Match) -> AsyncThrowingStream<[ChatMessage], Error>
     /// Adds earlier messages to an open chat's `messages`, when there are more (see `ChatActivity.earlier`).
     func loadEarlier(_ match: Match) async throws
-    /// `replyTo`: the `eventId` of the message it answers.
+    /// `replyTo`: the `mark` of the message it answers.
     func send(_ text: String, to match: Match, replyTo: String?) async throws
     /// Sends a photo, encrypted like a message. Returns once it's uploaded (it shows as "Sending…" until then).
-    func sendPhoto(_ photo: PreparedPhoto, to match: Match, replyTo: String?) async throws
+    func sendPhoto(_ photo: PreparedPhoto, to match: Match) async throws
     /// A chat photo, or its thumbnail, decrypted on this phone.
     func photoData(_ photo: ChatPhoto, thumbnail: Bool) async throws -> Data
     /// Try a message that failed to send (see `ChatMessage.failed`) again.
@@ -208,14 +208,13 @@ final class DemoChatService: ChatService {
         return image.jpegData(compressionQuality: 0.85)
     }
 
-    func sendPhoto(_ photo: PreparedPhoto, to match: Match, replyTo: String?) async throws {
+    func sendPhoto(_ photo: PreparedPhoto, to match: Match) async throws {
         let key = "demo-\(UUID().uuidString)"
         demoPhotos[key] = photo.jpeg
         demoPhotos["\(key)-thumb"] = photo.thumb
         let msg = ChatMessage(
             id: key, body: "Photo", isOwn: true, timestamp: .now, pending: true,
-            photo: ChatPhoto(source: key, thumbnail: "\(key)-thumb", width: photo.width, height: photo.height),
-            replyTo: replyTo
+            photo: ChatPhoto(source: key, thumbnail: "\(key)-thumb", width: photo.width, height: photo.height)
         )
         conversations[match.id, default: []].append(msg)
         continuations[match.id]?.yield(conversations[match.id] ?? [])
@@ -1731,15 +1730,13 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         let chatRoom = try await self.room(for: match, membersFromServer: false)
         allowSending(in: chatRoom, match: match, since: since)
         let timeline = try await self.timeline(for: match, in: chatRoom)
-        let message = messageEventContentFromMarkdown(md: text)
-        if let replyTo {
-            _ = try await timeline.sendReply(msg: message, eventId: replyTo)
-        } else {
-            _ = try await timeline.send(msg: message)
-        }
+        // Not Timeline.sendReply: that tells the server which message is answered (see ChatMessage.html).
+        let message = replyTo.map { messageEventContentFromHtml(body: text, htmlBody: ChatMessage.html(mark: $0)) }
+            ?? messageEventContentFromMarkdown(md: text)
+        _ = try await timeline.send(msg: message)
     }
 
-    func sendPhoto(_ photo: PreparedPhoto, to match: Match, replyTo: String?) async throws {
+    func sendPhoto(_ photo: PreparedPhoto, to match: Match) async throws {
         // Same checks as a text message. In an encrypted room the SDK encrypts the file and its
         // thumbnail before uploading, so the server only ever stores ciphertext.
         try await checkKey(match)
@@ -1758,7 +1755,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         )
         let params = UploadParameters(
             source: .data(bytes: photo.jpeg, filename: "photo.jpg"),
-            caption: nil, formattedCaption: nil, mentions: nil, inReplyTo: replyTo
+            caption: nil, formattedCaption: nil, mentions: nil, inReplyTo: nil
         )
         let handle = try timeline.sendImage(
             params: params, thumbnailSource: .data(bytes: photo.thumb, filename: "thumbnail.jpg"), imageInfo: info
@@ -2292,9 +2289,9 @@ private final class TimelineCollector: TimelineListener, @unchecked Sendable {
                     height: Int(image.info?.height ?? 0)
                 )
             }
-            // Only which message it answers. The SDK also has what that one says and who wrote it, but without the
-            // checks above: the chat looks it up among its own messages instead.
-            let replyTo = content.inReplyTo?.eventId()
+            // Never content.inReplyTo: the server can add that to any message.
+            var replyTo: String?
+            if case .text(let text) = message.msgType { replyTo = ChatMessage.mark(html: text.formatted?.body) }
             return ChatMessage(id: id, body: photo == nil ? message.body : "Photo", isOwn: event.isOwn, timestamp: date,
                                pending: pending, failed: failed, identityChanged: identityChanged, photo: photo,
                                unconfirmedSender: unconfirmedSender, fromBackup: fromBackup, edited: message.isEdited,

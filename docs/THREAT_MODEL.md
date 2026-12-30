@@ -17,7 +17,7 @@ Every room is created encrypted, and Synapse also enforces `encryption_enabled_b
 | Interests, favourites, matches, blocks and people someone chose not to see, with timestamps | It has to, to run matching. |
 | That two people were matched, and when it ended, for 7 days after | So that ending the match first doesn't keep messages out of a report. This record doesn't say who ended it. |
 | That someone took back an interest before it was answered, and when, for 7 days after | So that they can still be reported or blocked if they then delete their account. |
-| That two people have a chat room, and when messages are sent and how big they are | Matrix metadata. |
+| That two people have a chat room, and when messages are sent and how big they are | Matrix metadata. Which message a reply answers isn't part of it: that travels inside the encrypted message, with a hash of the message it answers, so the server can't read it or make one up. |
 | Where to reach a phone, if its owner turned on notifications | To send them. Deleted when they're turned off, at sign-out, with the account, and when the sign-in runs out after 30 days. A phone without a connection at that moment tells the server the next time the app is opened. |
 | That someone's ID was checked and when, and a keyed hash of the card's number | The badge, that one card is only used for one account, and that blocks and reports still count when someone has the same card checked on a new account. The card's number, name and photos are never stored. |
 | The full name of someone with the badge, as they typed it for the check | The name others see has to be part of it. The API only gives it to its owner. Whoever runs the server can read it in the database, like the rest of a profile. |

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 struct Profile: Codable, Identifiable, Hashable {
@@ -275,7 +276,7 @@ struct ChatMessage: Identifiable, Equatable {
     var edited = false
     /// What the chat server calls it, once it's there: a reply names the message it answers with it.
     var eventId: String? = nil
-    /// The `eventId` of the message this one answers. What that says is only ever read from the chat itself.
+    /// The `mark` of the message this one answers. What that says is only ever read from the chat itself.
     var replyTo: String? = nil
 
     /// What's left of a message that was taken back.
@@ -286,8 +287,44 @@ struct ChatMessage: Identifiable, Equatable {
     /// Sent, readable and still there.
     var canBeAnswered: Bool { eventId != nil && !pending && !failed && !identityChanged && !undecryptable && !removed }
 
-    /// What it says in one line, for the place where it's answered. A photo stays unseen there.
-    var quote: String { photo != nil ? "Photo" : String(body.prefix(200)).replacingOccurrences(of: "\n", with: " ") }
+    /// What it says in one line, for the place where it's answered, after any warning. A photo stays unseen there.
+    var quote: String {
+        // Counted in scalars: one letter can carry thousands of marks.
+        let text = photo != nil ? "Photo" : String(String.UnicodeScalarView(body.unicodeScalars.prefix(200)))
+        return [unconfirmedSender ? "⚠ Sender not confirmed" : nil, edited ? "Edited" : nil, text.replacingOccurrences(of: "\n", with: " ")]
+            .compactMap { $0 }.joined(separator: " · ")
+    }
+
+    /// Names a message in a reply to it: what the server calls it, and a hash of who wrote it and what it says. The
+    /// server picks the names, so without the hash it could put a reply above another message than the one it answers.
+    var mark: String? { eventId.map { Self.mark($0, byReplier: isOwn, body: body) } }
+
+    private static func mark(_ eventId: String, byReplier: Bool, body: String) -> String {
+        let hash = SHA256.hash(data: Data(((byReplier ? "own\n" : "theirs\n") + body).utf8))
+        return eventId + "/" + hash.prefix(16).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// The `eventId` in a mark.
+    static func markedEvent(_ mark: String?) -> String? {
+        mark.flatMap { m in m.lastIndex(of: "/").map { String(m[..<$0]) } }
+    }
+
+    /// The message this answers, among the ones that passed the chat's own checks; nil when it isn't here, or changed since.
+    func answered(among shown: [ChatMessage]) -> ChatMessage? {
+        guard let id = Self.markedEvent(replyTo), let found = shown.first(where: { $0.eventId == id && !$0.undecryptable }) else { return nil }
+        return found.removed || Self.mark(id, byReplier: found.isOwn == isOwn, body: found.body) == replyTo ? found : nil
+    }
+
+    /// A mark as it travels: in the formatted part of the message, which is encrypted with the text and which the apps
+    /// never show. The usual place for it (m.relates_to) lies outside the encryption: the server could read it, and
+    /// make any message look like a reply. The Android app writes and reads the same.
+    static func html(mark: String) -> String { "<a href=\"https://matrix.to/#/\(mark)\"></a>" }
+
+    static func mark(html: String?) -> String? {
+        guard let html, let m = html.trimmingCharacters(in: .whitespacesAndNewlines)
+            .wholeMatch(of: #/<a href="https://matrix\.to/\#/([^"<>\s]{1,255}/[0-9a-f]{32})"></a>/#) else { return nil }
+        return String(m.1)
+    }
 }
 
 /// A photo in a chat. `source` and `thumbnail` are opaque keys the chat service turns back into

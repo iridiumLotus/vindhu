@@ -1,5 +1,6 @@
 package org.vindhu.app.data
 
+import java.security.MessageDigest
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -195,15 +196,44 @@ data class ChatMessage(
     val edited: Boolean = false,
     /** What the chat server calls it, once it's there: a reply names the message it answers with it. */
     val eventId: String? = null,
-    /** The [eventId] of the message this one answers. What that says is only ever read from the chat itself. */
+    /** The [mark] of the message this one answers. What that says is only ever read from the chat itself. */
     val replyTo: String? = null,
 )
 
-/** The message a reply answers; null when this chat doesn't have it (not loaded yet, or left out). */
+/** The message a reply answers; null when this chat doesn't have it (not loaded yet, left out, or changed since). */
 data class Answered(val message: ChatMessage?)
 
+/**
+ * Names a message in a reply to it: what the server calls it, and a hash of who wrote it and what it says. The
+ * server picks the names, so without the hash it could put a reply above another message than the one it answers.
+ */
+fun ChatMessage.mark(): String? = eventId?.let { markOf(it, isOwn, body) }
+
+private fun markOf(eventId: String, byReplier: Boolean, body: String): String {
+    val hash = MessageDigest.getInstance("SHA-256").digest(((if (byReplier) "own\n" else "theirs\n") + body).toByteArray())
+    return eventId + "/" + hash.take(16).joinToString("") { "%02x".format(it) }
+}
+
+/** The [ChatMessage.eventId] in a [mark]. */
+fun markedEvent(mark: String?): String? = mark?.substringBeforeLast('/')
+
 /** Looks up what this answers among [shown], the messages that passed the chat's own checks. */
-fun ChatMessage.answers(shown: List<ChatMessage>) = Answered(shown.firstOrNull { it.eventId == replyTo && !it.undecryptable })
+fun ChatMessage.answers(shown: List<ChatMessage>): Answered {
+    val id = markedEvent(replyTo)
+    val found = shown.firstOrNull { it.eventId == id && !it.undecryptable }
+    return Answered(found?.takeIf { it.removed || markOf(it.eventId!!, it.isOwn == isOwn, it.body) == replyTo })
+}
+
+/**
+ * A [mark] as it travels: in the formatted part of the message, which is encrypted with the text and which the apps
+ * never show. The usual place for it (m.relates_to) lies outside the encryption: the server could read it, and make
+ * any message look like a reply.
+ */
+fun markToHtml(mark: String) = "<a href=\"https://matrix.to/#/$mark\"></a>"
+
+fun markFromHtml(html: String?): String? = html?.let { MARK.matchEntire(it.trim())?.groupValues?.get(1) }
+
+private val MARK = Regex("<a href=\"https://matrix\\.to/#/([^\"<>\\s]{1,255}/[0-9a-f]{32})\"></a>")
 
 /** Sent, readable and still there. */
 val ChatMessage.canBeAnswered get() = eventId != null && !pending && !failed && !identityChanged && !undecryptable && !removed && !removing

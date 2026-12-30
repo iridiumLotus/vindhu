@@ -21,6 +21,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import org.vindhu.app.data.Answered
 import org.vindhu.app.data.answers
 import org.vindhu.app.data.canBeAnswered
+import org.vindhu.app.data.mark
+import org.vindhu.app.data.markedEvent
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -268,10 +270,9 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
     var preparingPhoto by remember { mutableStateOf(false) }
     var viewing by remember { mutableStateOf<ChatPhoto?>(null) }
     // The message I'm answering: kept through rotation and with the draft, and gone if it's taken back or the chat ends.
-    var replyId by rememberSaveable(match.id) { mutableStateOf(container.chat.replies[match.id]) }
-    val replying = replyId?.let { id -> messages.firstOrNull { it.eventId == id && it.canBeAnswered } }
-    LaunchedEffect(replyId) { replyId?.let { container.chat.replies[match.id] = it } ?: container.chat.replies.remove(match.id) }
-    LaunchedEffect(messages, replyId) { if (messages.any { it.eventId == replyId && !it.canBeAnswered }) replyId = null }
+    var replyTo by rememberSaveable(match.id) { mutableStateOf(container.chat.replies[match.id]) }
+    LaunchedEffect(replyTo) { replyTo?.let { container.chat.replies[match.id] = it } ?: container.chat.replies.remove(match.id) }
+    LaunchedEffect(messages, replyTo) { if (messages.any { it.eventId == markedEvent(replyTo) && !it.canBeAnswered }) replyTo = null }
     /** My message that was held down, to take it back. */
     var unsending by remember { mutableStateOf<ChatMessage?>(null) }
     var removing by remember { mutableStateOf(setOf<String>()) }
@@ -296,16 +297,10 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
             // "Preparing" covers only the resize: once sending starts, the photo shows in the chat as "Sending…".
             val prepared = runCatching { preparePhoto(context, uri) }
             preparingPhoto = false
-            val answered = replying?.eventId
-            prepared.mapCatching {
-                if (replyId == answered) replyId = null
-                container.chat.sendPhoto(match, it, answered)
-            }.onFailure {
+            // A photo can't carry what it answers (see markToHtml), so that stays picked for the next message.
+            prepared.mapCatching { container.chat.sendPhoto(match, it) }.onFailure {
                 if (it is ChatEndedException) ended = true
-                else {
-                    if (replyId == null) replyId = answered
-                    error = it.userMessage("Photo not sent. Check your connection and try again.")
-                }
+                else error = it.userMessage("Photo not sent. Check your connection and try again.")
             }
         }
     }
@@ -444,8 +439,8 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
                     Column {
                         if (messages.getOrNull(i - 1)?.day() != day) DayHeading(day)
                         Bubble(match, if (m.id in removing && !m.removed) m.copy(removing = true) else m, live.profile.displayName, backupNote,
-                            answered = m.replyTo?.let { m.answers(messages) },
-                            onReply = { replyId = m.eventId }.takeIf { m.canBeAnswered && !ended },
+                            answered = remember(m, messages) { m.replyTo?.let { m.answers(messages) } },
+                            onReply = { replyTo = m.mark() }.takeIf { m.canBeAnswered && m.id !in removing && !ended },
                             onOpenPhoto = { viewing = it }, onReport = { reporting = true }, onUnsend = { unsending = m }, onRetry = {
                             scope.launch {
                                 runCatching { container.chat.retrySend(match, m.id) }
@@ -583,17 +578,18 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
                 }
                 Spacer(Modifier.height(8.dp))
             }
-            replying?.let { m ->
+            // Not loaded, after opening the chat again: still answered, so it still says so.
+            if (replyTo != null && messages.isNotEmpty()) messages.firstOrNull { it.eventId == markedEvent(replyTo) }.let { m ->
                 Panel(Modifier.fillMaxWidth()) {
                     Row(Modifier.padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f).padding(vertical = 10.dp)) {
                             Text(
-                                if (m.isOwn) "Replying to yourself" else "Replying to ${live.profile.displayName}",
+                                if (m == null) "Replying to an earlier message" else if (m.isOwn) "Replying to yourself" else "Replying to ${live.profile.displayName}",
                                 style = MaterialTheme.typography.labelMedium, color = palette.accent, maxLines = 1, overflow = TextOverflow.Ellipsis,
                             )
-                            Text(m.quote(), style = MaterialTheme.typography.bodySmall, color = palette.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (m != null) Text(m.quote(), style = MaterialTheme.typography.bodySmall, color = palette.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        IconButton({ replyId = null }) { Icon(Icons.Rounded.Close, "Don't reply to this message", tint = palette.textMuted) }
+                        IconButton({ replyTo = null }) { Icon(Icons.Rounded.Close, "Don't reply to this message", tint = palette.textMuted) }
                     }
                 }
                 Spacer(Modifier.height(8.dp))
@@ -622,9 +618,10 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
                         if (text.isNotEmpty() && theyHaveChat == null && !ended) {
                             error = notReady
                         } else if (text.isNotEmpty() && length <= MESSAGE_MAX && theyHaveChat == true && !keyHold && !ended) {
-                            val answered = replying?.eventId
+                            val answered = replyTo
                             draft = ""
-                            replyId = null
+                            replyTo = null
+                            container.chat.replies.remove(match.id)
                             following = true
                             scope.launch {
                                 // Finished even if the chat is closed meanwhile, so the text is either sent or given back.
@@ -639,7 +636,7 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
                                         container.chat.drafts[match.id] = draft
                                         // And what it answered, unless another was picked since.
                                         if (container.chat.replies[match.id] == null && answered != null) {
-                                            replyId = answered
+                                            replyTo = answered
                                             container.chat.replies[match.id] = answered
                                         }
                                         error = it.userMessage("Message not sent. Check your connection and try again.")
@@ -1021,8 +1018,12 @@ private fun Bubble(
     }
 }
 
-/** What a message says in one line, for the place where it's answered. A photo stays unseen there. */
-private fun ChatMessage.quote(): String = if (photo != null) "Photo" else body.take(200).replace('\n', ' ')
+/** What a message says in one line, for the place where it's answered, after any warning. A photo stays unseen there. */
+private fun ChatMessage.quote(): String = listOfNotNull(
+    "⚠ Sender not confirmed".takeIf { unconfirmedSender },
+    "Edited".takeIf { edited },
+    if (photo != null) "Photo" else body.take(200).replace('\n', ' '),
+).joinToString(" · ")
 
 private fun Answered.who(theirName: String) = if (message == null) "an earlier message" else if (message.isOwn) "You" else theirName
 private fun Answered.text() = message?.quote() ?: "Earlier message"
