@@ -78,6 +78,8 @@ struct ChatView: View {
     @State private var byHand = false
     /// New messages scroll into view, unless they're reading earlier ones.
     @State private var following = true
+    /// When something last moved the list by itself: a tap meant for what was there could land on a hidden photo.
+    @State private var movedAt: TimeInterval = 0
 
     private var current: Match { live ?? match }
     private var sharedByMe: Bool { current.nameSharedByMe || sharedNow }
@@ -135,6 +137,7 @@ struct ChatView: View {
                 if ChatMessage.changed(since: mark, in: messages) { replyTo = nil }
             }
             .onChange(of: messages) { _, now in
+                movedAt = ProcessInfo.processInfo.systemUptime
                 if ChatMessage.changed(since: replyTo, in: now) { replyTo = nil }
             }
             .onChange(of: messages.last(where: { !$0.isOwn })?.timestamp) { _, newest in
@@ -196,6 +199,7 @@ struct ChatView: View {
                 // Photos can get their height a moment later, the keyboard takes some away, and the bar at the top
                 // shrinks while the chat slides in, which stops a scroll halfway.
                 .onScrollGeometryChange(for: [CGFloat].self) { [$0.contentSize.height, $0.containerSize.height, $0.contentInsets.top, $0.contentInsets.bottom] } action: { _, _ in
+                    movedAt = ProcessInfo.processInfo.systemUptime
                     if following { scroller.scrollTo(Self.listEnd, anchor: .bottom) }
                 }
         }
@@ -739,6 +743,8 @@ struct ChatView: View {
         // A tap beside the box or on the edge of a notice stays here: it went through, and uncovered a hidden photo.
         .contentShape(.rect)
         .onTapGesture {}
+        // The same for the strip below it, down to the edge of the screen.
+        .background { Color.clear.contentShape(.rect).onTapGesture {}.ignoresSafeArea(edges: .bottom) }
         // Otherwise it leaves no room for the chat, or for a word in the message box.
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
     }
@@ -858,6 +864,12 @@ struct ChatView: View {
         }
     }
 
+    /// Not while the list moves, or right after.
+    private func uncover(_ photo: ChatPhoto, _ m: ChatMessage) {
+        guard ProcessInfo.processInfo.systemUptime - movedAt > 0.6 else { return }
+        ShownPhotos.shared.show(photo, m, in: match)
+    }
+
     @ViewBuilder
     private func bubbleBody(_ m: ChatMessage) -> some View {
         let text = m.undecryptable ? "🔒 Waiting for this message's key…" : shown(m)
@@ -872,8 +884,8 @@ struct ChatView: View {
                     .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Palette.of(scheme).line))
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(spoken(m))
-            } else if let photo = m.photo, !m.undecryptable, !m.isOwn, !ShownPhotos.shared.contains(photo, m, in: match) {
-                CoveredPhoto(photo: photo, spoken: spoken(m), onShow: { ShownPhotos.shared.show(photo, m, in: match) }, onReport: { reporting = true })
+            } else if let photo = m.photo, !m.undecryptable, m.coversPhoto, !ShownPhotos.shared.contains(photo, m, in: match) {
+                CoveredPhoto(photo: photo, spoken: spoken(m), onShow: { uncover(photo, m) }, onReport: m.isOwn ? nil : { reporting = true })
                     .modifier(options(m))
             } else if let photo = m.photo, !m.undecryptable {
                 PhotoBubble(message: m, photo: photo, status: sendStatus(m), spoken: spoken(m)) {
@@ -1134,15 +1146,16 @@ extension ChatPhoto: Identifiable {
     }
 }
 
-/// A photo from the other person, before it's tapped: nobody should see one they didn't choose to
-/// open. It isn't downloaded or decrypted until then, and can be reported without being seen.
+/// A photo from the other person (or one of mine that may not be), before it's tapped: nobody should see one
+/// they didn't choose to open. It isn't downloaded or decrypted until then, and can be reported without being seen.
 private struct CoveredPhoto: View {
     @Environment(\.colorScheme) private var scheme
     var photo: ChatPhoto
     /// Who sent it and when, for VoiceOver.
     var spoken: String
     var onShow: () -> Void
-    var onReport: () -> Void
+    /// None on one of mine.
+    var onReport: (() -> Void)?
 
     private let reportHeight: CGFloat = 44
 
@@ -1161,19 +1174,23 @@ private struct CoveredPhoto: View {
             .buttonStyle(.plain)
             .accessibilityLabel("\(spoken). Hidden")
             .accessibilityHint("Shows the photo")
-            Rectangle().fill(Palette.of(scheme).line).frame(height: 1)
-            Button(action: onReport) {
-                Label("Report", systemImage: "flag")
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(Palette.muted)
-                    .frame(maxWidth: .infinity, minHeight: reportHeight)
-                    .contentShape(.rect)
+            if let onReport {
+                Rectangle().fill(Palette.of(scheme).line).frame(height: 1)
+                Button(action: onReport) {
+                    Label("Report", systemImage: "flag")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(Palette.muted)
+                        .frame(maxWidth: .infinity, minHeight: reportHeight)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
         }
         .frame(width: 240)
         .background(Palette.of(scheme).raised)
-        .clipShape(UnevenRoundedRectangle(topLeadingRadius: 18, bottomLeadingRadius: 6, bottomTrailingRadius: 18, topTrailingRadius: 18))
+        .clipShape(UnevenRoundedRectangle(
+            topLeadingRadius: 18, bottomLeadingRadius: onReport == nil ? 18 : 6, bottomTrailingRadius: onReport == nil ? 6 : 18, topTrailingRadius: 18
+        ))
     }
 }
 

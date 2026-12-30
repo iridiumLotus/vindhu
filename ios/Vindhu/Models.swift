@@ -302,6 +302,9 @@ struct ChatMessage: Identifiable, Equatable {
     /// Sent, readable and still there.
     var canBeAnswered: Bool { eventId != nil && !pending && !failed && !identityChanged && !undecryptable && !removed }
 
+    /// Whether the photo waits for a tap: also one of mine, if it could be the server's or another device's.
+    var coversPhoto: Bool { !isOwn || unconfirmedSender || fromBackup }
+
     /// What it says in one line, for the place where it's answered, after any warning. A photo stays unseen there.
     var quote: String { quote(restored: false) }
 

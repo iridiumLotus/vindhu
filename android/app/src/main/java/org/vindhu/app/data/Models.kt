@@ -218,6 +218,9 @@ data class ChatMessage(
     val replyTo: String? = null,
 )
 
+/** Whether [ChatMessage.photo] waits for a tap: also one of mine, if it could be the server's or another device's. */
+val ChatMessage.coversPhoto: Boolean get() = !isOwn || unconfirmedSender || fromBackup
+
 /** The message a reply answers; null when this chat doesn't have it (not loaded yet, left out, or changed since). */
 data class Answered(val message: ChatMessage?)
 

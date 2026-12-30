@@ -24,6 +24,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import org.vindhu.app.data.Answered
 import org.vindhu.app.data.answers
 import org.vindhu.app.data.canBeAnswered
+import org.vindhu.app.data.coversPhoto
 import org.vindhu.app.data.mark
 import org.vindhu.app.data.markedEvent
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -345,6 +346,10 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
     val hasEarlier by container.chat.hasEarlier.collectAsState()
     val above = if (match.id in hasEarlier) 2 else 1
     var opened by remember(match.id) { mutableStateOf(false) }
+    // When something last moved the list by itself: a tap meant for what was there could land on a hidden photo.
+    val movedAt = remember(match.id) { longArrayOf(0L) }
+    LaunchedEffect(messages, composerPx) { movedAt[0] = SystemClock.elapsedRealtime() }
+    fun still() = opened && scrolling == 0 && SystemClock.elapsedRealtime() - movedAt[0] > 600
     var openingSince by remember(match.id) { mutableLongStateOf(0L) }
     // How many messages there were, and the newest one, when the list last went to its end.
     var before by remember(match.id) { mutableStateOf<Pair<Int, String?>?>(null) }
@@ -457,7 +462,7 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
                         Bubble(match, if (m.id in removing && !m.removed) m.copy(removing = true) else m, live.profile.displayName, backupNote,
                             answered = remember(m, messages) { m.replyTo?.let { m.answers(messages) } },
                             onReply = { replyTo = m.mark() }.takeIf { m.canBeAnswered && m.id !in removing && !ended },
-                            onOpenPhoto = { viewing = it }, onReport = { reporting = true }, onUnsend = { unsending = m }, onRetry = {
+                            onShowPhoto = { if (still()) PhotoMemory.show(match, m) }, onOpenPhoto = { viewing = it }, onReport = { reporting = true }, onUnsend = { unsending = m }, onRetry = {
                             scope.launch {
                                 runCatching { container.chat.retrySend(match, m.id) }
                                     .onFailure { error = it.userMessage("Couldn't send it. Check your connection and try again.") }
@@ -483,7 +488,8 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
 
         CompositionLocalProvider(LocalHazeState provides chromeHaze) {
             Panel(
-                Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(10.dp).fillMaxWidth()
+                // A tap beside the bar stays here too: it would uncover a hidden photo behind it.
+                Modifier.align(Alignment.TopCenter).statusBarsPadding().pointerInput(Unit) {}.padding(10.dp).fillMaxWidth()
                     .onSizeChanged { headerPx = it.height },
                 shape = RoundedCornerShape(30.dp),
                 glass = true,
@@ -976,7 +982,7 @@ private fun DayHeading(day: LocalDate) {
 @Composable
 private fun Bubble(
     match: Match, m: ChatMessage, theirName: String, backupNote: Boolean, answered: Answered?, onReply: (() -> Unit)?,
-    onOpenPhoto: (ChatPhoto) -> Unit, onReport: () -> Unit, onUnsend: () -> Unit, onRetry: () -> Unit,
+    onShowPhoto: () -> Unit, onOpenPhoto: (ChatPhoto) -> Unit, onReport: () -> Unit, onUnsend: () -> Unit, onRetry: () -> Unit,
 ) {
     val context = LocalContext.current
     // 12 or 24 hours, as set on the phone.
@@ -1006,7 +1012,7 @@ private fun Bubble(
         }
         val holdLabel = if (onReply != null) "Message options" else if (m.failed || m.identityChanged) "Delete" else "Unsend"
         Box(Modifier.semantics(mergeDescendants = true) { contentDescription = spoken }) {
-            BubbleBody(match, m, shown, onOpenPhoto, onReport, hold, holdLabel, onRetry)
+            BubbleBody(match, m, shown, onShowPhoto, onOpenPhoto, onReport, hold, holdLabel, onRetry)
             Box(Modifier.align(if (m.isOwn) Alignment.BottomEnd else Alignment.BottomStart)) {
                 DropdownMenu(options, { options = false }) {
                     if (onReply != null) DropdownMenuItem(
@@ -1077,7 +1083,7 @@ private fun Quote(answered: Answered, theirName: String, reply: ChatMessage) {
 
 @Composable
 private fun BubbleBody(
-    match: Match, m: ChatMessage, shown: String, onOpenPhoto: (ChatPhoto) -> Unit, onReport: () -> Unit,
+    match: Match, m: ChatMessage, shown: String, onShowPhoto: () -> Unit, onOpenPhoto: (ChatPhoto) -> Unit, onReport: () -> Unit,
     /** Held down, and what screen readers call that. */
     onHold: (() -> Unit)?, holdLabel: String, onRetry: () -> Unit,
 ) {
@@ -1096,7 +1102,7 @@ private fun BubbleBody(
             return@Row
         }
         if (m.photo != null && !m.undecryptable) {
-            if (!m.isOwn && !PhotoMemory.isShown(match, m)) CoveredPhoto(m.photo, shape, onShow = { PhotoMemory.show(match, m) }, onHold = onHold, onReport = onReport)
+            if (m.coversPhoto && !PhotoMemory.isShown(match, m)) CoveredPhoto(m.photo, shape, onShowPhoto, onHold, holdLabel, onReport.takeIf { !m.isOwn })
             else PhotoBubble(m, m.photo, shape, onOpen = { onOpenPhoto(m.photo) }, onHold = onHold, holdLabel = holdLabel, onRetry = onRetry)
             return@Row
         }
@@ -1275,18 +1281,19 @@ private val ChatPhoto.bubbleRatio: Float
     get() = if (width > 0 && height > 0) (width.toFloat() / height).coerceIn(0.6f, 1.8f) else 1f
 
 /**
- * A photo from the other person, before it's tapped: nobody should see one they didn't choose to open.
+ * A photo from the other person (or one of mine that may not be), before it's tapped: nobody should see one
+ * they didn't choose to open.
  * It isn't downloaded or decrypted until then, and can be reported without being seen.
  */
 @Composable
-private fun CoveredPhoto(photo: ChatPhoto, shape: RoundedCornerShape, onShow: () -> Unit, onHold: (() -> Unit)?, onReport: () -> Unit) {
+private fun CoveredPhoto(photo: ChatPhoto, shape: RoundedCornerShape, onShow: () -> Unit, onHold: (() -> Unit)?, holdLabel: String, onReport: (() -> Unit)?) {
     val palette = LocalPalette.current
     val reportHeight = 48.dp
     Column(Modifier.width(240.dp).clip(shape).background(palette.raised)) {
         Column(
             Modifier.fillMaxWidth()
                 .heightIn(min = maxOf(240.dp / photo.bubbleRatio - reportHeight, 96.dp))
-                .bubbleTaps("Show photo", Role.Button, onShow, onHold, "Message options")
+                .bubbleTaps("Show photo", Role.Button, onShow, onHold, holdLabel)
                 .padding(12.dp),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -1296,6 +1303,7 @@ private fun CoveredPhoto(photo: ChatPhoto, shape: RoundedCornerShape, onShow: ()
             Text("Hidden photo", color = palette.text, style = MaterialTheme.typography.titleSmall)
             Text("Tap to view", color = palette.textMuted, style = MaterialTheme.typography.bodySmall)
         }
+        if (onReport == null) return@Column
         HorizontalDivider(color = palette.line)
         Row(
             Modifier.fillMaxWidth().heightIn(min = reportHeight).clickable(role = Role.Button, onClick = onReport),

@@ -1859,8 +1859,8 @@ private fun TimelineItem.toMessage(allowedSenders: Set<String>): ChatMessage? {
             photo = (kind.content.msgType as? MessageType.Image)?.content?.let { img ->
                 ChatPhoto(
                     source = img.source.toJson(),
-                    // Only my own: a preview from a modified app could be another picture than the photo.
-                    thumbnail = img.info?.thumbnailSource?.toJson()?.takeIf { event.isOwn && isEncryptedMedia(it) },
+                    // Only what's surely my own: a preview from a modified app could be another picture than the photo.
+                    thumbnail = img.info?.thumbnailSource?.toJson()?.takeIf { event.isOwn && !unconfirmed && !fromBackup && isEncryptedMedia(it) },
                     width = img.info?.width?.toInt() ?: 0,
                     height = img.info?.height?.toInt() ?: 0,
                 )

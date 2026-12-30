@@ -10,6 +10,7 @@ import org.vindhu.app.data.ChatPhoto
 import org.vindhu.app.data.answers
 import org.vindhu.app.data.canBeAnswered
 import org.vindhu.app.data.changedSince
+import org.vindhu.app.data.coversPhoto
 import org.vindhu.app.data.mark
 import org.vindhu.app.data.markFromHtml
 import org.vindhu.app.data.markToHtml
@@ -29,6 +30,14 @@ class ReplyTest {
     @Test fun `both phones find the message that was answered`() {
         assertEquals(asked, reply.answers(listOf(asked, reply)).message)
         assertEquals(askedThere, replyThere.answers(listOf(askedThere, replyThere)).message)
+    }
+
+    @Test fun `only a photo that is surely mine is shown without a tap`() {
+        val mine = ChatMessage("3", "Photo", isOwn = true, timestamp = 3)
+        assertFalse(mine.coversPhoto)
+        assertTrue(mine.copy(isOwn = false).coversPhoto)
+        assertTrue(mine.copy(fromBackup = true).coversPhoto)
+        assertTrue(mine.copy(unconfirmedSender = true).coversPhoto)
     }
 
     @Test fun `a reply isn't kept for a message that changed after it was picked`() {

@@ -2289,8 +2289,8 @@ private final class TimelineCollector: TimelineListener, @unchecked Sendable {
             }
             var photo: ChatPhoto?
             if case .image(let image) = message.msgType {
-                // Only my own: a preview from a modified app could be another picture than the photo.
-                let thumbnail = event.isOwn ? image.info?.thumbnailSource?.toJson() : nil
+                // Only what's surely my own: a preview from a modified app could be another picture than the photo.
+                let thumbnail = event.isOwn && !unconfirmedSender && !fromBackup ? image.info?.thumbnailSource?.toJson() : nil
                 photo = ChatPhoto(
                     source: image.source.toJson(),
                     thumbnail: thumbnail.flatMap { isEncryptedMedia($0) ? $0 : nil },
