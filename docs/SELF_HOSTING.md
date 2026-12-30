@@ -67,7 +67,12 @@ When the relay can't be reached or its settings are wrong, notifications wait or
 3. Set the variables `API_URL` (`https://api.example.org`), `SITE_URL` (`https://example.org`), `PAGE_URL` (the status page's own address) and `CONTACT` (an email address, optional). The front page of the website must answer directly, without a redirect. If you have no website, set `SITE_URL` to a page that you do have.
 4. For the notices, add your Discord webhook link as the secret `DISCORD_WEBHOOK`. Within a minute you get a message that they're on.
 
-Cloudflare's free plan stops all Workers of an account together after 100,000 requests a day, also refused ones. Someone who floods the status page could so stop the relay until the next day (notifications and ID checks, not chats). Add a rate-limit rule for the status page's host name, and if that isn't enough, use a separate account for it or the paid plan.
+Cloudflare's free plan stops all Workers of an account together after 100,000 requests a day, also refused ones. Someone who floods the status page could so stop the relay until the next day (notifications and ID checks, not chats). Only requests that reach a Worker count, so let Cloudflare turn floods away first (Security > Security rules, both work on the free plan):
+
+- A custom rule that blocks whatever doesn't carry the start of your relay secret: `http.host eq "relay.example.org" and not starts_with(http.request.headers["x-relay-secret"][0], "<its first 16 characters>")`. Never put the whole secret in a rule. Change the rule first when you change the secret, or nothing gets through.
+- A rate-limit rule for the status page's host name, such as 10 requests in 10 seconds from one address.
+
+Many addresses together can still use the allowance up. The paid plan has room for that.
 
 The apps link to `https://status.vindhu.date`; change that in `Links.kt` and `ErrorRetryView.swift` if you build your own.
 
