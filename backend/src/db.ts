@@ -423,6 +423,10 @@ WHERE gender = 'female' AND marital_status = 'married' AND NOT (friends AND look
 -- A server from before this, put back for a while, changes looking_for without knowing about friends.
 UPDATE profiles SET friends = false WHERE friends AND looking_for <> 'friendship';
 
+-- The day the app was last used, never the time, to leave people out of Discover who stopped using it (see
+-- AWAY_DAYS in app.ts). Whoever was here before this counts from the day it was added.
+ALTER TABLE profiles ADD COLUMN IF NOT EXISTS last_used date NOT NULL DEFAULT CURRENT_DATE;
+
 -- Which HASH_KEY_FILE this database was used with (see hashKey.ts): something made with the key, never the key. One row.
 CREATE TABLE IF NOT EXISTS hash_key_check (
   one    boolean PRIMARY KEY DEFAULT true CHECK (one),

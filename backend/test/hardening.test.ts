@@ -640,6 +640,12 @@ describe("store review account", () => {
       const before = (await db.query("SELECT 1 FROM reports WHERE reported = $1", [stranger.id])).length;
       expect((await inj("POST", "/v1/reports", reviewer.token, { userId: stranger.id, reason: "other" })).reported).toBe(true);
       expect(await db.query("SELECT 1 FROM reports WHERE reported = $1", [stranger.id])).toHaveLength(before);
+      // The reviewers' test accounts are never away, however long nobody used them. Anyone else is.
+      await db.query("UPDATE profiles SET last_used = CURRENT_DATE - 400 WHERE user_id = ANY($1)", [[helper.id, stranger.id]]);
+      const shown = (await inj("GET", "/v1/discover", reviewer.token)).profiles.map((p: { id: string }) => p.id);
+      expect(shown).toContain(helper.id);
+      expect(shown).not.toContain(stranger.id);
+      await db.query("UPDATE profiles SET last_used = CURRENT_DATE WHERE user_id = $1", [stranger.id]);
       // Hidden names and breaks hold for it like for any member.
       const others = async () => (await inj("GET", "/v1/discover", reviewer.token)).profiles.find((p: { id: string }) => p.id === stranger.id);
       await db.query("UPDATE profiles SET name_hidden = true WHERE user_id = $1", [stranger.id]);

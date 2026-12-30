@@ -1037,6 +1037,51 @@ describe("audit fixes", () => {
     expect((await call("GET", `/v1/profiles/${man.id}`, fan.token)).body).not.toHaveProperty("paused");
   });
 
+  it("leaves out someone who stopped using the app until they're back, like a break", async () => {
+    const [man, fan, admirer, match] = [
+      await signUp("away", person("Away", "male")), await signUp("awayfan", person("Fan", "female")),
+      await signUp("awayadmirer", person("Admirer", "female")), await signUp("awaymatch", person("Match", "female")),
+    ];
+    const ids = (r: { body: { profiles: { id: string }[] } }) => r.body.profiles.map((p) => p.id);
+    const seenBy = async (who: { token: string }) => ids(await call("GET", "/v1/discover", who.token)).includes(man.id);
+    const lastUsed = async () => (await ownDb.query<{ day: string; today: boolean }>("SELECT last_used::text AS day, last_used = CURRENT_DATE AS today FROM profiles WHERE user_id = $1", [man.id]))[0]!;
+    const away = (days: number) => ownDb.query("UPDATE profiles SET last_used = CURRENT_DATE - $2::int WHERE user_id = $1", [man.id, days]);
+    await call("PUT", `/v1/favorites/${man.id}`, fan.token);
+    await call("POST", `/v1/interests/${man.id}`, admirer.token);
+    await call("POST", `/v1/interests/${match.id}`, man.token);
+    await call("POST", `/v1/interests/${man.id}/accept`, match.token);
+    // A new profile counts from today.
+    expect((await lastUsed()).today).toBe(true);
+    const [{ updated_at: before }] = await ownDb.query<{ updated_at: Date }>("SELECT updated_at FROM profiles WHERE user_id = $1", [man.id]);
+
+    await away(60);
+    expect(await seenBy(fan)).toBe(true);
+    await away(61);
+    expect(await seenBy(fan)).toBe(false);
+    expect((await call("GET", `/v1/profiles/${man.id}`, fan.token)).status).toBe(404);
+    expect((await call("POST", `/v1/interests/${man.id}`, fan.token)).status).toBe(404);
+    expect(ids(await call("GET", "/v1/favorites", fan.token))).toEqual([]);
+    // What was already there stays.
+    expect((await call("GET", `/v1/profiles/${man.id}`, admirer.token)).status).toBe(200);
+    expect((await call("GET", "/v1/interests?box=sent", admirer.token)).body.interests).toHaveLength(1);
+    expect((await call("GET", "/v1/matches", match.token)).body.matches).toHaveLength(1);
+
+    // A phone telling its new address for notifications isn't someone using the app.
+    await call("PUT", "/v1/me/notifications", man.token, { platform: "android", address: "an-address-for-a-phone" });
+    expect((await lastUsed()).today).toBe(false);
+    // Opening it is: back at once, in the same place.
+    const me = await call("GET", "/v1/me", man.token);
+    expect((await lastUsed()).today).toBe(true);
+    expect(await seenBy(fan)).toBe(true);
+    expect((await ownDb.query<{ updated_at: Date }>("SELECT updated_at FROM profiles WHERE user_id = $1", [man.id]))[0]!.updated_at).toEqual(before);
+    // The day is never in an answer.
+    for (const r of [me, await call("GET", `/v1/profiles/${man.id}`, fan.token), await call("GET", "/v1/discover", fan.token), await call("GET", "/v1/matches", match.token)]) {
+      expect(JSON.stringify(r.body)).not.toMatch(/last_?used/i);
+      expect(JSON.stringify(r.body)).not.toContain((await lastUsed()).day + '"');
+    }
+    expect((await app.inject({ method: "GET", url: "/privacy" })).body).toContain("The day you last used the app");
+  });
+
   it("someone on a break doesn't seem gone to who just declined them, while that can be undone", async () => {
     const man = await signUp("resting2", person("Resting", "male"));
     const other = await signUp("declined", person("Declined", "female"));

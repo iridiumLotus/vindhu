@@ -84,6 +84,8 @@ const REQUESTS_PER_MINUTE = 300;
 const REMEMBERED = { cache: 50_000 };
 /** How long the limits remember whose token it is, so refusing a flood costs no database query each. */
 const WHO_MS = 10_000;
+/** Someone who hasn't used the app for this many days isn't shown to anyone new until they're back. The privacy policy names it too. */
+const AWAY_DAYS = 60;
 /** How long feedback is kept after a moderator marked it as done. */
 const FEEDBACK_DAYS = 90;
 /** How recent a sign-in must be to reset a chat account (moving to a new phone). */
@@ -448,15 +450,19 @@ export async function buildApp(deps: AppDeps) {
   const tokenWorks = async (token: { sub: string; iat?: number }) => (await signedIn(token)) !== null;
 
   /** Who that is (see `person` above), or null if the token doesn't count. */
-  async function signedIn(token: { sub: string; iat?: number }): Promise<string | null> {
-    const [user] = await db.query<{ email: string | null; banned: boolean; valid_after: number | null }>(
-      "SELECT email, banned, extract(epoch FROM tokens_valid_after)::float AS valid_after FROM users WHERE id = $1",
+  const signedIn = async (token: { sub: string; iat?: number }) => (await account(token))?.person ?? null;
+
+  /** The same, and whether it's their first request today (see last_used in db.ts). */
+  async function account(token: { sub: string; iat?: number }): Promise<{ person: string; newDay: boolean } | null> {
+    const [user] = await db.query<{ email: string | null; banned: boolean; valid_after: number | null; new_day: boolean | null }>(
+      `SELECT u.email, u.banned, extract(epoch FROM u.tokens_valid_after)::float AS valid_after, p.last_used < CURRENT_DATE AS new_day
+       FROM users u LEFT JOIN profiles p ON p.user_id = u.id WHERE u.id = $1`,
       [token.sub],
     );
     if (!user || user.banned) return null;
     // Signed in before the account moved to another phone: the old phone may be lost or stolen.
     if (user.valid_after !== null && (token.iat ?? 0) < user.valid_after) return null;
-    return user.email ? leftHash(user.email) : token.sub;
+    return { person: user.email ? leftHash(user.email) : token.sub, newDay: user.new_day === true };
   }
 
   async function authenticate(req: FastifyRequest, reply: FastifyReply) {
@@ -465,10 +471,15 @@ export async function buildApp(deps: AppDeps) {
     } catch {
       return reply.code(401).send({ error: "unauthorized" });
     }
-    const person = await signedIn(req.user);
-    if (!person) return reply.code(401).send({ error: "unauthorized" });
-    req.person = person;
+    const found = await account(req.user);
+    if (!found) return reply.code(401).send({ error: "unauthorized" });
+    req.person = found.person;
     req.uid = req.user.sub;
+    // Not when a phone reports a new address for notifications: it does that by itself, without anyone using the app.
+    if (found.newDay && req.routeOptions.url !== "/v1/me/notifications") {
+      await db.query("UPDATE profiles SET last_used = CURRENT_DATE WHERE user_id = $1 AND last_used < CURRENT_DATE", [req.uid])
+        .catch((e: unknown) => req.log.warn({ err: e }, "noting the day the app was used failed"));
+    }
     notifier.active(req.uid);
   }
 
@@ -584,7 +595,14 @@ export async function buildApp(deps: AppDeps) {
   }
 
   /**
-   * Whether `target` isn't there for `viewer`: they're taking a break, or one of the two only wants
+   * Whether profile `p` isn't shown to anyone new: they're taking a break, or haven't used the app for a while.
+   * Our own test accounts (`$own`, their emails) are never away: the store reviewers need them.
+   */
+  const away = (p: string, own: string) => `(${p}.paused OR (${p}.last_used < CURRENT_DATE - ${AWAY_DAYS}
+    AND NOT EXISTS (SELECT 1 FROM users o WHERE o.id = ${p}.user_id AND o.email = ANY(${own}::text[]))))`;
+
+  /**
+   * Whether `target` isn't there for `viewer`: they're away (see above), or one of the two only wants
    * verified people and the other isn't. Only while there's nothing between the two yet. Someone they're matched with, or who has or gets their interest, still sees them.
    * So does someone who just declined them, for as long as that can be undone.
    */
@@ -592,11 +610,11 @@ export async function buildApp(deps: AppDeps) {
     if (viewer === target) return false;
     const rows = await db.query(
       `SELECT 1 FROM profiles t LEFT JOIN profiles v ON v.user_id = $1
-       WHERE t.user_id = $2 AND (t.paused OR (t.checked_only AND v.id_checked_at IS NULL) OR (v.checked_only AND t.id_checked_at IS NULL))
+       WHERE t.user_id = $2 AND (${away("t", "$3")} OR (t.checked_only AND v.id_checked_at IS NULL) OR (v.checked_only AND t.id_checked_at IS NULL))
          AND NOT EXISTS (SELECT 1 FROM interests i WHERE (i.status = 'pending' AND i.from_user = $1 AND i.to_user = $2)
            OR (i.from_user = $2 AND i.to_user = $1 AND (i.status = 'pending' OR (i.status = 'declined' AND i.declined_at > now() - interval '5 minutes'))))
          AND NOT EXISTS (SELECT 1 FROM matches m WHERE (m.user_a = $1 AND m.user_b = $2) OR (m.user_a = $2 AND m.user_b = $1))`,
-      [viewer, target],
+      [viewer, target, config.hiddenEmails ?? []],
     );
     return rows.length > 0;
   }
@@ -1456,7 +1474,7 @@ export async function buildApp(deps: AppDeps) {
          EXISTS (SELECT 1 FROM favorites f WHERE f.user_id = $1 AND f.target_id = p.user_id) AS favorite,
          to_char(p.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') || '|' || p.user_id AS cursor
        FROM profiles p JOIN users u ON u.id = p.user_id JOIN profiles me ON me.user_id = $1
-       WHERE p.user_id <> $1 AND NOT u.banned AND NOT p.paused AND ${canMeet("p", "me")}
+       WHERE p.user_id <> $1 AND NOT u.banned AND NOT ${away("p", "$2")} AND ${canMeet("p", "me")}
          AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.blocker = $1 AND b.blocked = p.user_id) OR (b.blocker = p.user_id AND b.blocked = $1))
          AND NOT EXISTS (SELECT 1 FROM interests i WHERE (i.from_user = $1 AND i.to_user = p.user_id) OR (i.from_user = p.user_id AND i.to_user = $1 AND i.status = 'pending'))
          AND NOT EXISTS (SELECT 1 FROM matches m WHERE (m.user_a = $1 AND m.user_b = p.user_id) OR (m.user_b = $1 AND m.user_a = p.user_id))
@@ -1695,16 +1713,16 @@ export async function buildApp(deps: AppDeps) {
        WHERE f.user_id = $1 AND NOT u.banned
          -- Someone I can't meet any more (or not yet again) only stays in the list as a match.
          AND (${canMeet("p", "me")} OR EXISTS (SELECT 1 FROM matches m WHERE (m.user_a = $1 AND m.user_b = p.user_id) OR (m.user_b = $1 AND m.user_a = p.user_id)))
-         -- Someone taking a break is back in the list when they are, unless there's more between us. The
+         -- Someone who's away is back in the list when they are, unless there's more between us. The
          -- same while one of us only wants verified people and the other isn't.
-         AND ((NOT p.paused AND NOT ((p.checked_only AND me.id_checked_at IS NULL) OR (me.checked_only AND p.id_checked_at IS NULL)))
+         AND ((NOT ${away("p", "$2")} AND NOT ((p.checked_only AND me.id_checked_at IS NULL) OR (me.checked_only AND p.id_checked_at IS NULL)))
            -- Also one I declined just now, as in keptApart: leaving them out would tell.
            OR EXISTS (SELECT 1 FROM interests i WHERE (i.status = 'pending' AND i.from_user = $1 AND i.to_user = p.user_id)
              OR (i.from_user = p.user_id AND i.to_user = $1 AND (i.status = 'pending' OR (i.status = 'declined' AND i.declined_at > now() - interval '5 minutes'))))
            OR EXISTS (SELECT 1 FROM matches m WHERE (m.user_a = $1 AND m.user_b = p.user_id) OR (m.user_b = $1 AND m.user_a = p.user_id)))
          AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.blocker = $1 AND b.blocked = p.user_id) OR (b.blocker = p.user_id AND b.blocked = $1))
        ORDER BY f.created_at DESC`,
-      [req.uid],
+      [req.uid, config.hiddenEmails ?? []],
     );
     return { profiles: rows.map((r) => publicProfile(r)) };
   });
