@@ -198,7 +198,8 @@ struct ChipFlow: Layout {
                 size = subviews[index].sizeThatFits(ProposedViewSize(width: maxWidth, height: nil))
                 size.width = min(size.width, maxWidth)
             }
-            if !current.items.isEmpty, current.width + spacing + size.width > maxWidth {
+            // Half a point more than fits: a row placed at exactly its own width mustn't wrap over a rounding difference.
+            if !current.items.isEmpty, current.width + spacing + size.width > maxWidth + 0.5 {
                 lines.append(current)
                 current = Line()
             }
