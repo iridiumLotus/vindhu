@@ -1423,6 +1423,30 @@ describe("deleting an account and signing up again", () => {
     expect(gate.filter((r) => r.statusCode === 429)).toEqual([]);
   });
 
+  it("doesn't ask the database about someone it's already refusing", async () => {
+    const p = await person("Flooder", "male");
+    const query = db.query;
+    let asked = 0;
+    db.query = ((sql: string, params?: unknown[]) => {
+      if (sql.includes("tokens_valid_after")) asked++;
+      return query.call(db, sql, params);
+    }) as Db["query"];
+    try {
+      for (let i = 0; i < 6; i++) await Promise.all(Array.from({ length: 55 }, () => call("GET", "/v1/me", p.token)));
+      asked = 0;
+      const late = await Promise.all(Array.from({ length: 60 }, () => call("GET", "/v1/me", p.token)));
+      expect(new Set(late.map((r) => r.status))).toEqual(new Set([429]));
+      expect(asked).toBeLessThanOrEqual(1);
+      // Only the counting remembers people. Whether the sign-in still works is asked every time.
+      const banned = await person("Flooder2", "male");
+      expect((await call("GET", "/v1/me", banned.token)).status).toBe(200);
+      await query.call(db, "UPDATE users SET banned = true WHERE id = $1", [banned.id]);
+      expect((await call("GET", "/v1/me", banned.token)).status).toBe(401);
+    } finally {
+      db.query = query;
+    }
+  });
+
   it("doesn't start the limits over", async () => {
     let b = await person("Limited", "male");
     const status = async () => (await call("POST", "/v1/reports", b.token, { userId: a.id, reason: "other", details: "x" })).status;

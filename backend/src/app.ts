@@ -82,6 +82,8 @@ const FEEDBACK_PER_DAY_GLOBAL = 100;
 const REQUESTS_PER_MINUTE = 300;
 /** People a limit remembers. With fewer, a crowd could push someone out and give them their tries back. */
 const REMEMBERED = { cache: 50_000 };
+/** How long the limits remember whose token it is, so refusing a flood costs no database query each. */
+const WHO_MS = 10_000;
 /** How long feedback is kept after a moderator marked it as done. */
 const FEEDBACK_DAYS = 90;
 /** How recent a sign-in must be to reset a chat account (moving to a new phone). */
@@ -411,13 +413,26 @@ export async function buildApp(deps: AppDeps) {
     if (token) {
       try {
         const payload = app.jwt.verify<{ sub: string; iat?: number }>(token);
-        const who = await signedIn(payload);
+        const who = await whose(payload);
         if (who) return `user:${who}`;
       } catch {
         // fall through to the IP
       }
     }
     return rateLimitKey(req.ip);
+  }
+
+  const known = new Map<string, { until: number; who: Promise<string | null> }>();
+  /** signedIn, up to WHO_MS old. Only for counting: whether someone may do something is always asked anew. */
+  function whose(token: { sub: string; iat?: number }): Promise<string | null> {
+    const key = `${token.sub} ${token.iat}`;
+    const before = known.get(key);
+    if (before && before.until > Date.now()) return before.who;
+    if (known.size >= REMEMBERED.cache) known.clear();
+    const who = signedIn(token);
+    known.set(key, { until: Date.now() + WHO_MS, who });
+    who.catch(() => known.delete(key));
+    return who;
   }
 
   // The apps' routes without a limit of their own share this one: far more than the apps ever ask for, but

@@ -81,7 +81,9 @@ struct WhatsNewNotice: ViewModifier {
     @State private var shown = false
 
     private var ready: Bool {
+        // Not over a chat or while chats are being restored: a warning there would get lost under it.
         model.whatsNew && phase == .active && !waiting && !model.notifications.unsettled && model.chat.verification.state == .idle
+            && !model.chat.backup.chatOpen && !model.chat.backup.askRestore
     }
 
     func body(content: Content) -> some View {

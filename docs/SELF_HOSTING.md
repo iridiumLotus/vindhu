@@ -53,7 +53,7 @@ The API says at start which of the two are on. To send directly, the server has 
 Whoever a server contacts sees its address. If yours shouldn't be known to Apple, Google, Discord and Didit, let `deploy/relay/worker.js` stand in between. It's a Cloudflare Worker (the free plan is enough) that passes requests on to those four and nowhere else, and only with your secret. The API still holds the keys and signs everything; the relay keeps and logs nothing. They do still learn the name of the domain the relay is on: Cloudflare adds it to every request. If your server's DNS records point straight at it, put the relay on a domain that has nothing to do with it, or anyone can look the address up. The link in Discord notices (`ADMIN_URL`) names a host too. Cloudflare carries the requests, so it could see what is in them. For a notification that's never more than that there's something new for a phone. With ID checks (below) it's also your Didit key and what a card says.
 
 1. Make a secret and its hash: `S=$(openssl rand -hex 32); echo "$S"; printf %s "$S" | sha256sum`
-2. Create a Worker from `deploy/relay/worker.js` with the variable `SECRET_SHA256` set to the hash, on a host name of its own (such as `relay.example.org`). Leave Workers Logs off: phone addresses are part of the paths. Set a [placement region](https://developers.cloudflare.com/workers/configuration/placement/) if the nearest Cloudflare city would say too much.
+2. Create a Worker from `deploy/relay/worker.js` with the variable `SECRET_SHA256` set to the hash, on a host name of its own (such as `relay.example.org`). Turn its `workers.dev` address off. Leave Workers Logs off: phone addresses are part of the paths. Set a [placement region](https://developers.cloudflare.com/workers/configuration/placement/) if the nearest Cloudflare city would say too much.
 3. In `deploy/.env`: `RELAY_URL=https://relay.example.org` and `RELAY_SECRET=` the secret.
 
 When the relay can't be reached or its settings are wrong, notifications wait or are dropped and report notices go by email. Nothing falls back to a direct connection.
@@ -66,6 +66,8 @@ When the relay can't be reached or its settings are wrong, notifications wait or
 2. Create a Worker from `deploy/status/worker.js` with that database bound as `DB`, a cron trigger of `* * * * *`, and a host name of its own (such as `status.example.org`). Turn its `workers.dev` address off.
 3. Set the variables `API_URL` (`https://api.example.org`), `SITE_URL` (`https://example.org`), `PAGE_URL` (the status page's own address) and `CONTACT` (an email address, optional). The front page of the website must answer directly, without a redirect. If you have no website, set `SITE_URL` to a page that you do have.
 4. For the notices, add your Discord webhook link as the secret `DISCORD_WEBHOOK`. Within a minute you get a message that they're on.
+
+Cloudflare's free plan stops all Workers of an account together after 100,000 requests a day, also refused ones. Someone who floods the status page could so stop the relay until the next day (notifications and ID checks, not chats). Add a rate-limit rule for the status page's host name, and if that isn't enough, use a separate account for it or the paid plan.
 
 The apps link to `https://status.vindhu.date`; change that in `Links.kt` and `ErrorRetryView.swift` if you build your own.
 
