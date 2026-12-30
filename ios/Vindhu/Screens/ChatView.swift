@@ -239,7 +239,9 @@ struct ChatView: View {
             .padding(.horizontal, 16)
             .padding(.top, 8)
         }
-        .onScrollGeometryChange(for: Bool.self) { $0.visibleRect.maxY >= $0.contentSize.height - 60 } action: { _, end in
+        // Measured without the bottom margin: visibleRect counts what's behind the message box, and is too large for
+        // a moment when the reply bar closes, which sent someone reading further up to the end.
+        .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top + $0.containerSize.height >= $0.contentSize.height - 60 } action: { _, end in
             atEnd = end
             if end, !byHand { following = true }
         }
