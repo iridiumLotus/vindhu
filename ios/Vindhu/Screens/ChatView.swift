@@ -54,6 +54,7 @@ struct ChatView: View {
     @State private var viewing: ChatPhoto?
     /// The `mark` of the message I'm answering: kept with the draft, and gone if it's changed or taken back.
     @State private var replyTo: String?
+    @FocusState private var writing: Bool
     @State private var answers = Answers()
     /// My message that was held down, to take it back.
     @State private var unsending: ChatMessage?
@@ -711,9 +712,13 @@ struct ChatView: View {
                 // Grows to about six lines, then scrolls.
                 TextField("Message", text: $draft, axis: .vertical)
                     .lineLimit(1...6)
+                    .focused($writing)
                     .accessibilityLabel("Message")
                     .padding(.horizontal, 18)
                     .padding(.vertical, 12)
+                    // The edge too: a tap there went through, and uncovered a hidden photo behind the box.
+                    .contentShape(.rect)
+                    .onTapGesture { writing = true }
                     .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 24))
                 Button {
                     send()

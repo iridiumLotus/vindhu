@@ -3,6 +3,7 @@ package org.vindhu.app.ui.glass
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,19 +24,26 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.chrisbanes.haze.HazeInput
@@ -43,9 +51,6 @@ import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.glass.GlassStyle
 import dev.chrisbanes.haze.glass.hazeGlass
 import org.vindhu.app.ui.theme.LocalPalette
-import androidx.compose.runtime.compositionLocalOf
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 
 /** The backdrop every glass surface refracts. Set once at the root. */
 val LocalHazeState = staticCompositionLocalOf<HazeState> { error("Glass used outside a haze source") }
@@ -60,6 +65,7 @@ fun AppBackground(modifier: Modifier = Modifier) {
  * A card or row. Solid by default: surface fill with a hairline edge. [glass] = true makes it
  * Liquid Glass, which is kept for chrome only (the tab bar, the chat composer, toasts).
  * [tint] is laid over the surface, e.g. accentSoft for a selected option.
+ * A tap on it stays there: it would reach what lies behind, like a hidden photo behind the message box.
  */
 @Composable
 fun Panel(
@@ -72,9 +78,10 @@ fun Panel(
     content: @Composable BoxScope.() -> Unit,
 ) {
     val palette = LocalPalette.current
+    val solid = modifier.pointerInput(Unit) {}
     if (!glass) {
         Box(
-            modifier = modifier
+            modifier = solid
                 .background(palette.surface, shape)
                 .then(if (tint != null) Modifier.background(tint, shape) else Modifier)
                 .border(1.dp, palette.line, shape),
@@ -90,7 +97,7 @@ fun Panel(
         }
     }
     Box(
-        modifier = modifier.hazeGlass(
+        modifier = solid.hazeGlass(
             input = HazeInput.Sources(LocalHazeState.current),
             style = style,
             interactionSource = interactionSource,
@@ -224,8 +231,15 @@ fun TextInput(
     label: String? = LocalFieldLabel.current,
 ) {
     val palette = LocalPalette.current
+    val focus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
     Panel(modifier.fillMaxWidth(), shape = RoundedCornerShape(if (glass) 24.dp else 12.dp), glass = glass) {
-        Row(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            // The edge around the text starts typing too.
+            Modifier.pointerInput(Unit) { detectTapGestures { focus.requestFocus(); keyboard?.show() } }
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             if (leading != null) {
                 leading()
                 Spacer(Modifier.width(10.dp))
@@ -242,7 +256,7 @@ fun TextInput(
                     visualTransformation = visualTransformation,
                     textStyle = textStyle.copy(color = palette.text),
                     cursorBrush = SolidColor(palette.accent),
-                    modifier = Modifier.fillMaxWidth().then(
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus).then(
                         // With a value, both: the description is read instead of the text.
                         if (label == null) Modifier
                         else Modifier.semantics { contentDescription = if (value.isEmpty()) label else "$label, $value" },
