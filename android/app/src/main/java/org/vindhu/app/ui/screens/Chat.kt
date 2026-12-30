@@ -348,7 +348,7 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
     var opened by remember(match.id) { mutableStateOf(false) }
     // When something last moved the list by itself: a tap meant for what was there could land on a hidden photo.
     val movedAt = remember(match.id) { longArrayOf(0L) }
-    LaunchedEffect(messages) { movedAt[0] = SystemClock.elapsedRealtime() }
+    LaunchedEffect(messages, composerPx, headerPx) { movedAt[0] = SystemClock.elapsedRealtime() }
     LaunchedEffect(match.id, listState) {
         // Anything else counts too, such as a note that appears above the messages. Not a finger on the list.
         var places = emptyList<Pair<Any, Int>>()

@@ -187,6 +187,7 @@ struct ChatView: View {
             messageList
                 .onChange(of: stayAt) { _, id in
                     guard let id else { return }
+                    movedAt = ProcessInfo.processInfo.systemUptime
                     scroller.scrollTo(id, anchor: .top)
                     stayAt = nil
                 }
@@ -744,7 +745,7 @@ struct ChatView: View {
         .contentShape(.rect)
         .onTapGesture {}
         // The same for the strip below it, down to the edge of the screen.
-        .background { Color.clear.contentShape(.rect).onTapGesture {}.ignoresSafeArea(edges: .bottom) }
+        .background { Color.clear.contentShape(.rect).onTapGesture {}.ignoresSafeArea(edges: .bottom).accessibilityHidden(true) }
         // Otherwise it leaves no room for the chat, or for a word in the message box.
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
     }
