@@ -131,12 +131,12 @@ struct ProfileEditView: View {
                 try? await Task.sleep(for: .milliseconds(150))
                 scroll.scrollTo("more", anchor: .top)
             }
-            // With large text on a small phone an answer grows behind the keyboard: keep its end in view while it's
-            // written. Not for a change in the middle, which may be further up.
+            // With large text on a small phone what's written grows behind the keyboard.
             .onChange(of: shortAnswers) { old, new in
-                guard let grown = new.first(where: { a in old.contains { $0.question == a.question && a.answer.count > $0.answer.count && a.answer.hasPrefix($0.answer) } }) else { return }
-                DispatchQueue.main.async { scroll.scrollTo("end of \(grown.question)") }
+                // Only while writing, not when a question is chosen or removed.
+                if old.map(\.question) == new.map(\.question) { keepCursorInSight() }
             }
+            .onChange(of: about) { keepCursorInSight() }
         }
     }
 
@@ -396,7 +396,7 @@ struct ProfileEditView: View {
         .padding(.top, 10)
         .id("more")
         ForEach(offeredAnswers, id: \.question) { a in
-            ShortAnswerField(question: a.question, prompt: prompts.first { $0.0 == a.question }?.1 ?? "", saved: existing?.answers?.first { $0.question == a.question }?.answer,
+            ShortAnswerField(prompt: prompts.first { $0.0 == a.question }?.1 ?? "", saved: existing?.answers?.first { $0.question == a.question }?.answer,
                              justChosen: a.question == chosenQuestion, text: answerBinding(a.question)) {
                 shortAnswers.removeAll { $0.question == a.question }
                 if let back = setAside { shortAnswers.append(back) }
@@ -517,9 +517,31 @@ struct ProfileEditView: View {
     }
 }
 
+/// Scrolls to the cursor of the text being written, only if it's out of sight. Not with `scrollTo`: after a menu or
+/// another field that can overlook the keyboard, and leaves the cursor behind it.
+@MainActor private func keepCursorInSight() {
+    Task {
+        // Once the field has grown.
+        try? await Task.sleep(for: .milliseconds(50))
+        @MainActor func writing(in view: UIView) -> UIView? {
+            if view.isFirstResponder { return view }
+            for v in view.subviews { if let found = writing(in: v) { return found } }
+            return nil
+        }
+        let window = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
+        guard let window, let text = writing(in: window) as? UITextView, let end = text.selectedTextRange?.end else { return }
+        var parent = text.superview
+        while let view = parent, !(view is UIScrollView) { parent = view.superview }
+        guard let page = parent as? UIScrollView else { return }
+        var cursor = page.convert(text.caretRect(for: end), from: text)
+        // With the count below it.
+        cursor.size.height *= 2
+        page.scrollRectToVisible(cursor.insetBy(dx: 0, dy: -8), animated: true)
+    }
+}
+
 /// One of the short answers on the form, on a card of its own.
 private struct ShortAnswerField: View {
-    var question: String
     var prompt: String
     var saved: String?
     var justChosen: Bool
@@ -554,7 +576,6 @@ private struct ShortAnswerField: View {
                 .frame(maxWidth: .infinity, alignment: .trailing)
                 .padding(.trailing, 16)
                 .accessibilityLabel("\(text.utf16.count) of \(answerLength) characters")
-                .id("end of \(question)")
         }
         .padding(.leading, 16)
         .padding(.bottom, 12)
