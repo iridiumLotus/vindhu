@@ -736,6 +736,9 @@ struct ChatView: View {
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
+        // A tap beside the box or on the edge of a notice stays here: it went through, and uncovered a hidden photo.
+        .contentShape(.rect)
+        .onTapGesture {}
         // Otherwise it leaves no room for the chat, or for a word in the message box.
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
     }

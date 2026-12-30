@@ -541,7 +541,8 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
             }
 
             Column(
-                Modifier.align(Alignment.BottomCenter).onSizeChanged { composerPx = it.height }
+                // A tap beside the box stays here too: it would uncover a hidden photo behind it.
+                Modifier.align(Alignment.BottomCenter).onSizeChanged { composerPx = it.height }.pointerInput(Unit) {}
                     .navigationBarsPadding().imePadding().padding(10.dp),
             ) {
             if (ended) {
