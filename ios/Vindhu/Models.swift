@@ -303,10 +303,16 @@ struct ChatMessage: Identifiable, Equatable {
     var canBeAnswered: Bool { eventId != nil && !pending && !failed && !identityChanged && !undecryptable && !removed }
 
     /// What it says in one line, for the place where it's answered, after any warning. A photo stays unseen there.
-    var quote: String {
+    var quote: String { quote(restored: false) }
+
+    /// Above `reply`. Under a restored reply the note about the backup is there already; a new one would hide where the
+    /// quote is from.
+    func quote(above reply: ChatMessage) -> String { quote(restored: fromBackup && !removed && !reply.fromBackup) }
+
+    private func quote(restored: Bool) -> String {
         // Counted in scalars: one letter can carry thousands of marks.
         let text = photo != nil ? "Photo" : String(String.UnicodeScalarView(body.unicodeScalars.prefix(200)))
-        return [unconfirmedSender ? "⚠ Sender not confirmed" : nil, edited ? "Edited" : nil, text.replacingOccurrences(of: "\n", with: " ")]
+        return [unconfirmedSender ? "⚠ Sender not confirmed" : restored ? "Restored from backup" : nil, edited ? "Edited" : nil, text.replacingOccurrences(of: "\n", with: " ")]
             .compactMap { $0 }.joined(separator: " · ")
     }
 
@@ -326,6 +332,12 @@ struct ChatMessage: Identifiable, Equatable {
     /// The `eventId` in a mark.
     static func markedEvent(_ mark: String?) -> String? {
         mark.flatMap { m in m.lastIndex(of: "/").map { String(m[..<$0]) } }
+    }
+
+    /// Whether what `mark` names was changed, taken back or swapped for another message since it was picked.
+    static func changed(since mark: String?, in shown: [ChatMessage]) -> Bool {
+        guard let mark, let id = markedEvent(mark) else { return false }
+        return shown.contains { $0.eventId == id && (!$0.canBeAnswered || $0.mark != mark) }
     }
 
     /// What each reply in `shown` answers, by the reply's `id`, among the messages that passed the chat's own checks.

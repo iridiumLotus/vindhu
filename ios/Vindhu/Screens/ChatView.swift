@@ -52,7 +52,7 @@ struct ChatView: View {
     @State private var pickedPhoto: PhotosPickerItem?
     @State private var preparingPhoto = false
     @State private var viewing: ChatPhoto?
-    /// The `mark` of the message I'm answering: kept with the draft, and gone if it's taken back.
+    /// The `mark` of the message I'm answering: kept with the draft, and gone if it's changed or taken back.
     @State private var replyTo: String?
     @State private var answers = Answers()
     /// My message that was held down, to take it back.
@@ -129,9 +129,12 @@ struct ChatView: View {
             .onChange(of: draft) { _, text in
                 model.chat.activity.drafts[match.id] = text.isBlank ? nil : text
             }
-            .onChange(of: replyTo) { _, id in model.chat.activity.replies[match.id] = id }
+            .onChange(of: replyTo) { _, mark in
+                model.chat.activity.replies[match.id] = mark
+                if ChatMessage.changed(since: mark, in: messages) { replyTo = nil }
+            }
             .onChange(of: messages) { _, now in
-                if let id = ChatMessage.markedEvent(replyTo), now.contains(where: { $0.eventId == id && !$0.canBeAnswered }) { replyTo = nil }
+                if ChatMessage.changed(since: replyTo, in: now) { replyTo = nil }
             }
             .onChange(of: messages.last(where: { !$0.isOwn })?.timestamp) { _, newest in
                 if let newest { Task { await model.chat.markSeen(match, at: newest) } }
@@ -768,7 +771,7 @@ struct ChatView: View {
     private func answered(by m: ChatMessage) -> ChatMessage? { answers.found(in: messages)[m.id] }
 
     /// Above a reply: the message it answers, as this chat shows it now.
-    private func quote(_ answered: ChatMessage?) -> some View {
+    private func quote(_ answered: ChatMessage?, above reply: ChatMessage) -> some View {
         HStack(spacing: 8) {
             Capsule().fill(Palette.of(scheme).accent.opacity(0.6)).frame(width: 3)
             VStack(alignment: .leading, spacing: 1) {
@@ -776,7 +779,7 @@ struct ChatView: View {
                 if let answered, !answered.removed {
                     Text(answered.isOwn ? "You" : current.profile.displayName).font(.caption2.weight(.semibold)).lineLimit(1)
                 }
-                Text(answered?.quote ?? "Earlier message")
+                Text(answered?.quote(above: reply) ?? "Earlier message")
                     .font(.footnote)
                     .italic(answered?.removed ?? true)
                     .foregroundStyle(Palette.muted)
@@ -804,7 +807,7 @@ struct ChatView: View {
         var reply: String?
         if m.replyTo != nil {
             let to = answered(by: m)
-            reply = to?.removed == true ? "Reply to a removed message" : to.map { "Reply to \($0.isOwn ? "You" : current.profile.displayName): \($0.quote)" } ?? "Reply to an earlier message"
+            reply = to?.removed == true ? "Reply to a removed message" : to.map { "Reply to \($0.isOwn ? "You" : current.profile.displayName): \($0.quote(above: m))" } ?? "Reply to an earlier message"
         }
         return [reply, "\(who): \(text)", m.edited ? "Edited" : nil, sendStatus(m), time(m)].compactMap { $0 }.joined(separator: ". ")
     }
@@ -818,7 +821,7 @@ struct ChatView: View {
     private func bubble(_ m: ChatMessage, backupNote: Bool) -> some View {
         VStack(alignment: m.isOwn ? .trailing : .leading, spacing: 3) {
             if m.replyTo != nil {
-                quote(answered(by: m)).padding(m.isOwn ? .leading : .trailing, 60)
+                quote(answered(by: m), above: m).padding(m.isOwn ? .leading : .trailing, 60)
             }
             bubbleBody(m)
             if m.body.messageStart != nil {
@@ -971,18 +974,20 @@ struct ChatView: View {
     private func send() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !tooLong, theyHaveChat == true, !keyHold, !ended else { return }
-        // As it's shown now: it may have been edited since it was picked.
-        let answered = replying?.mark ?? replyTo
+        // As it was when it was picked: never made anew from what stands there now.
+        let answered = replyTo
         draft = ""
         replyTo = nil
         model.chat.activity.replies[match.id] = nil
+        let signedIn = Keychain.get("api_token")
         Task {
             do {
                 try await model.chat.send(text, to: match, replyTo: answered)
             } catch ChatRoomError.ended {
                 chatEnded()
             } catch {
-                guard model.isDemo || Keychain.get("api_token") != nil else { return } // Not after signing out.
+                // Not after signing out, or in someone else's account.
+                guard model.isDemo || (signedIn != nil && Keychain.get("api_token") == signedIn) else { return }
                 // Nothing was queued: give the text back so it isn't lost, to this chat or the next time it's opened.
                 let why = friendlyMessage(error, fallback: "Message not sent. Check your connection and try again.")
                 let before = model.chat.activity.unsent[match.id]

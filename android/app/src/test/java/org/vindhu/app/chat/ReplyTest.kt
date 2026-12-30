@@ -9,6 +9,7 @@ import org.vindhu.app.data.ChatMessage
 import org.vindhu.app.data.ChatPhoto
 import org.vindhu.app.data.answers
 import org.vindhu.app.data.canBeAnswered
+import org.vindhu.app.data.changedSince
 import org.vindhu.app.data.mark
 import org.vindhu.app.data.markFromHtml
 import org.vindhu.app.data.markToHtml
@@ -28,6 +29,16 @@ class ReplyTest {
     @Test fun `both phones find the message that was answered`() {
         assertEquals(asked, reply.answers(listOf(asked, reply)).message)
         assertEquals(askedThere, replyThere.answers(listOf(askedThere, replyThere)).message)
+    }
+
+    @Test fun `a reply isn't kept for a message that changed after it was picked`() {
+        val mark = asked.mark()
+        assertFalse(listOf(asked, reply).changedSince(mark))
+        assertFalse(listOf(reply).changedSince(mark))
+        assertFalse(listOf(asked.copy(eventId = null)).changedSince(null))
+        assertTrue(listOf(asked.copy(body = "Do you agree?", edited = true)).changedSince(mark))
+        assertTrue(listOf(asked.copy(isOwn = true)).changedSince(mark))
+        assertTrue(listOf(asked.copy(removed = true)).changedSince(mark))
     }
 
     @Test fun `my own message can be answered too`() {

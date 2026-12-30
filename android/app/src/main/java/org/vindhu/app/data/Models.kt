@@ -250,6 +250,10 @@ fun ChatMessage.answers(shown: List<ChatMessage>): Answered {
     return Answered(found?.takeIf { it.removed || it.markFor(byReplier = it.isOwn == isOwn) == replyTo })
 }
 
+/** Whether what [mark] names was changed, taken back or swapped for another message since it was picked. */
+fun List<ChatMessage>.changedSince(mark: String?): Boolean =
+    mark != null && any { it.eventId == markedEvent(mark) && (!it.canBeAnswered || it.mark() != mark) }
+
 /**
  * A [mark] as it travels: in the formatted part of the message, which is encrypted with the text and which the apps
  * never show. The usual place for it (m.relates_to) lies outside the encryption: the server could read it, and make

@@ -1,5 +1,6 @@
 package org.vindhu.app.ui.screens
 
+import org.vindhu.app.data.changedSince
 import kotlinx.coroutines.flow.update
 import org.vindhu.app.chat.Unsent
 import org.vindhu.app.ui.ContactWords
@@ -271,10 +272,10 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
     val context = LocalContext.current
     var preparingPhoto by remember { mutableStateOf(false) }
     var viewing by remember { mutableStateOf<ChatPhoto?>(null) }
-    // The message I'm answering: kept through rotation and with the draft, and gone if it's taken back or the chat ends.
+    // The message I'm answering: kept through rotation and with the draft, and gone if it's changed or taken back, or the chat ends.
     var replyTo by rememberSaveable(match.id) { mutableStateOf(container.chat.replies[match.id]) }
     LaunchedEffect(replyTo) { replyTo?.let { container.chat.replies[match.id] = it } ?: container.chat.replies.remove(match.id) }
-    LaunchedEffect(messages, replyTo) { if (messages.any { it.eventId == markedEvent(replyTo) && !it.canBeAnswered }) replyTo = null }
+    LaunchedEffect(messages, replyTo) { if (messages.changedSince(replyTo)) replyTo = null }
     // A message that couldn't be sent, also one from before this chat was closed and opened again.
     val unsent by container.chat.unsent.collectAsState()
     LaunchedEffect(unsent[match.id]) {
@@ -634,8 +635,8 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
                         if (text.isNotEmpty() && theyHaveChat == null && !ended) {
                             error = notReady
                         } else if (text.isNotEmpty() && length <= MESSAGE_MAX && theyHaveChat == true && !keyHold && !ended) {
-                            // As it's shown now: it may have been edited since it was picked.
-                            val answered = messages.firstOrNull { it.eventId == markedEvent(replyTo) }?.mark() ?: replyTo
+                            // As it was when it was picked: never made anew from what stands there now.
+                            val answered = replyTo
                             draft = ""
                             replyTo = null
                             container.chat.replies.remove(match.id)
@@ -643,10 +644,11 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
                             scope.launch {
                                 // Finished even if the chat is closed meanwhile, so the text is either sent or given back.
                                 withContext(NonCancellable) {
+                                    val signedIn = container.store.apiToken()
                                     runCatching { container.chat.send(match, text, answered) }.onFailure {
                                         if (it is ChatEndedException) {
                                             ended = true
-                                        } else if (container.demo || container.store.apiToken() != null) { // Not after signing out.
+                                        } else if (container.demo || (signedIn != null && container.store.apiToken() == signedIn)) { // Not after signing out, or in someone else's account.
                                             // Nothing was queued: give the text back so it isn't lost, to this chat or the next time it's opened.
                                             val why = it.userMessage("Message not sent. Check your connection and try again.")
                                             container.chat.unsent.update { all ->
@@ -985,7 +987,7 @@ private fun Bubble(
     val spoken = listOfNotNull(
         answered?.let {
             if (it.message == null) "Reply to an earlier message" else if (it.message.removed) "Reply to a removed message"
-            else "Reply to ${it.who(theirName)}: ${it.text()}"
+            else "Reply to ${it.who(theirName)}: ${it.text(m)}"
         },
         "${if (m.isOwn) "You" else theirName}: ${if (m.undecryptable) "waiting for this message's key" else shown}",
         "Edited".takeIf { m.edited },
@@ -993,7 +995,7 @@ private fun Bubble(
         time,
     ).joinToString(". ")
     Column(Modifier.fillMaxWidth(), horizontalAlignment = if (m.isOwn) Alignment.End else Alignment.Start) {
-        if (answered != null) Quote(answered, theirName, m.isOwn)
+        if (answered != null) Quote(answered, theirName, m)
         // Held down: a sent message can be answered, and mine taken back too. One that never went out is only deleted.
         var options by remember { mutableStateOf(false) }
         val hold: (() -> Unit)? = when {
@@ -1039,18 +1041,20 @@ private fun Bubble(
 }
 
 /** What a message says in one line, for the place where it's answered, after any warning. A photo stays unseen there. */
-private fun ChatMessage.quote(): String = listOfNotNull(
+private fun ChatMessage.quote(restored: Boolean = false): String = listOfNotNull(
     "⚠ Sender not confirmed".takeIf { unconfirmedSender },
+    "Restored from backup".takeIf { restored && !unconfirmedSender },
     "Edited".takeIf { edited },
     if (photo != null) "Photo" else body.take(200).replace('\n', ' '),
 ).joinToString(" · ")
 
 private fun Answered.who(theirName: String) = if (message?.isOwn == true) "You" else theirName
-private fun Answered.text() = message?.quote() ?: "Earlier message"
+/** Under a restored [reply] the note about the backup is there already; a new one would hide where the quote is from. */
+private fun Answered.text(reply: ChatMessage) = message?.let { it.quote(restored = it.fromBackup && !it.removed && !reply.fromBackup) } ?: "Earlier message"
 
 /** Above a reply: the message it answers, as this chat shows it now. */
 @Composable
-private fun Quote(answered: Answered, theirName: String, own: Boolean) {
+private fun Quote(answered: Answered, theirName: String, reply: ChatMessage) {
     val palette = LocalPalette.current
     Row(
         Modifier.widthIn(max = 270.dp).padding(start = 6.dp, end = 6.dp, bottom = 3.dp).height(IntrinsicSize.Min).clearAndSetSemantics {},
@@ -1063,7 +1067,7 @@ private fun Quote(answered: Answered, theirName: String, own: Boolean) {
                 answered.who(theirName), style = MaterialTheme.typography.labelSmall, color = palette.text, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
             Text(
-                answered.text(), color = palette.textMuted, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                answered.text(reply), color = palette.textMuted, maxLines = 2, overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.bodySmall.let { if (answered.message?.removed != false) it.copy(fontStyle = FontStyle.Italic) else it },
             )
         }
