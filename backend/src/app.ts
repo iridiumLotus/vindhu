@@ -150,6 +150,22 @@ function reportText(s: string, max: number): string {
     .replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "\uFFFD");
 }
 
+/**
+ * What someone can ask along with an interest: only one of these, never their own words. Between two
+ * people looking for friends they're others. Keep both lists in step with the apps, which have the texts.
+ */
+const QUESTIONS = {
+  marriage: ["happy_home", "where_live", "free_day", "families", "disagreement", "partner"],
+  friendship: ["free_day", "reading_watching", "island", "talk_for_hours"],
+};
+/** What the short answers on a profile are to. Keep in step with the apps' list. */
+const PROMPTS = ["matters_most", "free_day", "family_says", "home_feels_right", "grateful_for", "love_to_learn"] as const;
+/** About marriage, so it isn't shown among people looking for friends. */
+const MARRIAGE_PROMPT = "matters_most";
+const MAX_ANSWERS = 3;
+const MAX_ANSWER = 150;
+interface Answer { question: string; answer: string }
+
 const profileInput = z.object({
   displayName: line(40).pipe(z.string().min(1)),
   gender: z.enum(["male", "female"]),
@@ -179,6 +195,8 @@ const profileInput = z.object({
   // Left out (sign-up, older apps) keeps what is saved.
   details: DETAILS.optional(),
   interests: z.array(z.enum(INTERESTS)).max(MAX_INTERESTS).transform((a) => [...new Set(a)]).optional(),
+  answers: z.array(z.object({ question: z.enum(PROMPTS), answer: line(MAX_ANSWER) })).max(MAX_ANSWERS)
+    .refine((all) => new Set(all.map((a) => a.question)).size === all.length, "answered twice").optional(),
 }).refine((p) => p.gender === "male" || !WIFE_OPTIONS.has(p.lookingFor), {
   message: "only men can look for a second, third or fourth wife",
   path: ["lookingFor"],
@@ -204,6 +222,7 @@ interface ProfileRow {
   art_hue: number | null;
   details: Record<string, string>;
   interests: string[];
+  answers: Answer[];
   paused: boolean;
   id_checked: boolean;
   /** For their own eyes only. */
@@ -212,10 +231,12 @@ interface ProfileRow {
   favorite?: boolean;
   /** Favourites only: "matched", "sent" (I've asked them), or null. */
   contact?: string | null;
+  /** Favourites only: their interest waits for my answer. */
+  asked_me?: boolean;
 }
 
 const PROFILE_COLS = `p.user_id, p.display_name, p.gender, p.birth_date, p.atoll, p.island, p.job, p.education,
-  p.height_cm, p.marital_status, p.about, p.looking_for, p.friends, p.name_hidden, p.art, p.art_hue, p.details, p.interests, p.paused,
+  p.height_cm, p.marital_status, p.about, p.looking_for, p.friends, p.name_hidden, p.art, p.art_hue, p.details, p.interests, p.answers, p.paused,
   p.id_checked_at IS NOT NULL AS id_checked, p.full_name, p.checked_only, date_part('year', age(p.birth_date))::int AS age`;
 
 /**
@@ -241,9 +262,11 @@ function publicProfile(r: ProfileRow, nameVisible = false) {
     artHue: r.art_hue,
     details: r.details,
     interests: r.interests,
+    answers: r.friends ? r.answers.filter((a) => a.question !== MARRIAGE_PROMPT) : r.answers,
     idChecked: r.id_checked,
     ...(r.favorite === undefined ? {} : { favorite: r.favorite }),
     ...(r.contact ? { contact: r.contact } : {}),
+    ...(r.asked_me ? { askedMe: true } : {}),
   };
 }
 
@@ -770,7 +793,8 @@ export async function buildApp(deps: AppDeps) {
     );
     // Now it's a yes both ways: an earlier no, or a "Not for me" by the one who just said yes, doesn't come back.
     await db.query(
-      `UPDATE interests SET status = 'accepted', declined_at = NULL
+      // Nor does what was asked with an interest that was declined.
+      `UPDATE interests SET status = 'accepted', declined_at = NULL, question = CASE WHEN status = 'declined' THEN NULL ELSE question END
        WHERE ((from_user = $1 AND to_user = $2) OR (from_user = $2 AND to_user = $1)) AND status <> 'accepted'`,
       [a, b],
     );
@@ -1209,11 +1233,15 @@ export async function buildApp(deps: AppDeps) {
     p.atoll = swap(p.atoll, saved?.atoll, "");
     p.island = swap(p.island, saved?.island, "");
     if (p.about !== saved?.about) p.about = cleanAbout(englishLetters(p.about), isRude);
+    p.answers = p.answers?.map((a) => {
+      const before = saved?.answers.find((b) => b.question === a.question)?.answer;
+      return a.answer === before ? a : { ...a, answer: cleanAbout(englishLetters(a.answer), isRude, MAX_ANSWER) };
+    }).filter((a) => a.answer);
     await db.query(
-      `INSERT INTO profiles (user_id, display_name, gender, birth_date, atoll, island, job, education, height_cm, marital_status, about, looking_for, name_hidden, art, art_hue, details, interests, friends)
+      `INSERT INTO profiles (user_id, display_name, gender, birth_date, atoll, island, job, education, height_cm, marital_status, about, looking_for, name_hidden, art, art_hue, details, interests, friends, answers)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
          CASE WHEN $3::text = 'female' AND $10::text = 'married' THEN 'friendship' ELSE $12::text END, $13, $14, $15, COALESCE($16::jsonb, '{}'), COALESCE($17::text[], '{}'),
-         ($3::text = 'female' AND $10::text = 'married') OR ($12::text = 'friendship' AND $19::boolean))
+         ($3::text = 'female' AND $10::text = 'married') OR ($12::text = 'friendship' AND $19::boolean), COALESCE($20::jsonb, '[]'))
        ON CONFLICT (user_id) DO UPDATE SET
          -- The badge says the birth date is on their ID card, so it stays, and the name only becomes one
          -- compared with the full name above.
@@ -1223,6 +1251,7 @@ export async function buildApp(deps: AppDeps) {
          height_cm = EXCLUDED.height_cm, marital_status = EXCLUDED.marital_status, about = EXCLUDED.about,
          name_hidden = EXCLUDED.name_hidden, art = EXCLUDED.art, art_hue = EXCLUDED.art_hue,
          details = COALESCE($16::jsonb, profiles.details), interests = COALESCE($17::text[], profiles.interests),
+         answers = COALESCE($20::jsonb, profiles.answers),
          -- Both stay tied to the gender fixed at first save: wife options are only for men, and a married
          -- woman can only look for friends (see friends in db.ts). $12 is what was asked for.
          looking_for = CASE WHEN profiles.gender = 'female' AND EXCLUDED.marital_status = 'married' THEN 'friendship'
@@ -1235,7 +1264,8 @@ export async function buildApp(deps: AppDeps) {
                           OR (profiles.friends AND NOT (profiles.gender = 'female' AND profiles.marital_status = 'married'))) END,
          updated_at = now()`,
       [req.uid, p.displayName, p.gender, p.birthDate, p.atoll, p.island, p.job, p.education, p.heightCm ?? null, p.maritalStatus, p.about, p.lookingFor, p.nameHidden, p.art, p.artHue,
-        p.details ? JSON.stringify(p.details) : null, p.interests ?? null, saved?.id_checked ? saved.full_name : null, p.friendsOwnGender],
+        p.details ? JSON.stringify(p.details) : null, p.interests ?? null, saved?.id_checked ? saved.full_name : null, p.friendsOwnGender,
+        p.answers ? JSON.stringify(p.answers) : null],
     );
     // A public name is shown to every match, so it counts as shared with them for good. Otherwise
     // someone could turn their name public for a moment to read a match's shared name, then hide
@@ -1527,6 +1557,8 @@ export async function buildApp(deps: AppDeps) {
   app.post("/v1/interests/:id", { preHandler: authenticate, config: { rateLimit: { max: 30, timeWindow: "1 day", keyGenerator: perAccount } } }, async (req, reply) => {
     const target = uuid.parse((req.params as { id: string }).id);
     if (target === req.uid) return reply.code(400).send({ error: "self" });
+    // Older apps send none. The interest goes without one that isn't in the list (any more).
+    const asked = z.object({ question: z.string() }).safeParse(req.body).data?.question;
     return pairTurn(req.uid, target, async () => {
       const me = await myProfile(req.uid);
       if (!me) return reply.code(409).send({ error: "profile_required" });
@@ -1539,6 +1571,7 @@ export async function buildApp(deps: AppDeps) {
       if (!(await reviewerMayReach(req.uid, target))) return { status: "sent" };
       const [already] = await db.query<{ id: string }>("SELECT id FROM matches WHERE user_a = LEAST($1::uuid, $2::uuid) AND user_b = GREATEST($1::uuid, $2::uuid)", [req.uid, target]);
       if (already) return { status: "matched", matchId: already.id };
+      const question = asked && QUESTIONS[me.gender === them.gender ? "friendship" : "marriage"].includes(asked) ? asked : null;
       // Changed their mind about someone they hid or declined.
       await db.query("DELETE FROM hides WHERE user_id = $1 AND target_id = $2", [req.uid, target]);
       const reverse = await db.query(
@@ -1548,17 +1581,17 @@ export async function buildApp(deps: AppDeps) {
       if (reverse.length > 0) {
         await db.query("UPDATE interests SET status = 'accepted' WHERE from_user = $1 AND to_user = $2", [target, req.uid]);
         await db.query(
-          `INSERT INTO interests (from_user, to_user, status) VALUES ($1, $2, 'accepted')
-           ON CONFLICT (from_user, to_user) DO UPDATE SET status = 'accepted'`,
-          [req.uid, target],
+          `INSERT INTO interests (from_user, to_user, status, question) VALUES ($1, $2, 'accepted', $3)
+           ON CONFLICT (from_user, to_user) DO UPDATE SET status = 'accepted', question = EXCLUDED.question`,
+          [req.uid, target, question],
         );
         const matchId = await createMatch(req.uid, target);
         notifier.news(target, req.uid);
         return { status: "matched", matchId };
       }
       const added = await db.query(
-        "INSERT INTO interests (from_user, to_user) VALUES ($1, $2) ON CONFLICT (from_user, to_user) DO NOTHING RETURNING 1",
-        [req.uid, target],
+        "INSERT INTO interests (from_user, to_user, question) VALUES ($1, $2, $3) ON CONFLICT (from_user, to_user) DO NOTHING RETURNING 1",
+        [req.uid, target, question],
       );
       // Declined them just before, and asks them now instead: then declining can't be undone any more.
       await db.query("UPDATE interests SET declined_at = NULL WHERE from_user = $1 AND to_user = $2 AND status = 'declined'", [target, req.uid]);
@@ -1596,8 +1629,8 @@ export async function buildApp(deps: AppDeps) {
   app.get("/v1/interests", { preHandler: authenticate }, async (req) => {
     const { box } = z.object({ box: z.enum(["received", "sent"]).default("received") }).parse(req.query);
     const [mine, theirs] = box === "received" ? ["to_user", "from_user"] : ["from_user", "to_user"];
-    const rows = await db.query<ProfileRow & { status: string; sent_at: Date }>(
-      `SELECT ${PROFILE_COLS}, i.status, i.created_at AS sent_at
+    const rows = await db.query<ProfileRow & { status: string; sent_at: Date; question: string | null }>(
+      `SELECT ${PROFILE_COLS}, i.status, i.created_at AS sent_at, i.question
        FROM interests i JOIN profiles p ON p.user_id = i.${theirs} JOIN users u ON u.id = p.user_id
          JOIN profiles me ON me.user_id = $1
        -- One of us looks for friends since, and the other doesn't: kept out of the way, until that's changed back.
@@ -1607,7 +1640,7 @@ export async function buildApp(deps: AppDeps) {
       [req.uid],
     );
     return {
-      interests: rows.map((r) => ({ profile: publicProfile(r), status: r.status, sentAt: new Date(r.sent_at).toISOString() })),
+      interests: rows.map((r) => ({ profile: publicProfile(r), status: r.status, sentAt: new Date(r.sent_at).toISOString(), ...(r.question ? { question: r.question } : {}) })),
     };
   });
 
@@ -1707,7 +1740,8 @@ export async function buildApp(deps: AppDeps) {
     const rows = await db.query<ProfileRow>(
       `SELECT ${PROFILE_COLS}, true AS favorite,
          CASE WHEN EXISTS (SELECT 1 FROM matches m WHERE (m.user_a = $1 AND m.user_b = p.user_id) OR (m.user_b = $1 AND m.user_a = p.user_id)) THEN 'matched'
-              WHEN EXISTS (SELECT 1 FROM interests i WHERE i.from_user = $1 AND i.to_user = p.user_id) THEN 'sent' END AS contact
+              WHEN EXISTS (SELECT 1 FROM interests i WHERE i.from_user = $1 AND i.to_user = p.user_id) THEN 'sent' END AS contact,
+         EXISTS (SELECT 1 FROM interests i WHERE i.from_user = p.user_id AND i.to_user = $1 AND i.status = 'pending') AS asked_me
        FROM favorites f JOIN profiles p ON p.user_id = f.target_id
          JOIN users u ON u.id = p.user_id JOIN profiles me ON me.user_id = $1
        WHERE f.user_id = $1 AND NOT u.banned
@@ -1731,12 +1765,14 @@ export async function buildApp(deps: AppDeps) {
 
   app.get("/v1/matches", { preHandler: authenticate }, async (req) => {
     const rows = await db.query<
-      ProfileRow & { match_id: string; room_id: string | null; matched_at: Date; shared_by_me: boolean; shared_by_them: boolean; my_name_hidden: boolean }
+      ProfileRow & { match_id: string; room_id: string | null; matched_at: Date; shared_by_me: boolean; shared_by_them: boolean; my_name_hidden: boolean; my_question: string | null; their_question: string | null }
     >(
       `SELECT ${PROFILE_COLS}, m.id AS match_id, m.room_id, m.created_at AS matched_at,
          EXISTS (SELECT 1 FROM name_shares s WHERE s.user_id = $1 AND s.to_user = p.user_id) AS shared_by_me,
          EXISTS (SELECT 1 FROM name_shares s WHERE s.user_id = p.user_id AND s.to_user = $1) AS shared_by_them,
-         (SELECT me.name_hidden FROM profiles me WHERE me.user_id = $1) AS my_name_hidden
+         (SELECT me.name_hidden FROM profiles me WHERE me.user_id = $1) AS my_name_hidden,
+         (SELECT i.question FROM interests i WHERE i.from_user = $1 AND i.to_user = p.user_id AND i.status = 'accepted') AS my_question,
+         (SELECT i.question FROM interests i WHERE i.from_user = p.user_id AND i.to_user = $1 AND i.status = 'accepted') AS their_question
        FROM matches m JOIN profiles p ON p.user_id = CASE WHEN m.user_a = $1 THEN m.user_b ELSE m.user_a END
        JOIN users u ON u.id = p.user_id AND NOT u.banned
        WHERE (m.user_a = $1 OR m.user_b = $1)
@@ -1753,6 +1789,8 @@ export async function buildApp(deps: AppDeps) {
         matrixUserId: matrixUserId(r.user_id, config.matrix.serverName),
         roomId: r.room_id,
         matchedAt: new Date(r.matched_at).toISOString(),
+        ...(r.my_question ? { myQuestion: r.my_question } : {}),
+        ...(r.their_question ? { theirQuestion: r.their_question } : {}),
       })),
     };
   });

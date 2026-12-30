@@ -719,11 +719,11 @@ ${card("day", "Today", "today only")}${card("month", "This month", "this month o
     const [u] = await db.query<{
       email: string | null; created_at: string; banned: boolean; banned_at: string | null;
       display_name: string | null; gender: string | null; age: number | null; atoll: string | null; island: string | null;
-      job: string | null; marital_status: string | null; looking_for: string | null; about: string | null; name_hidden: boolean | null;
+      job: string | null; marital_status: string | null; looking_for: string | null; about: string | null; answers: { question: string; answer: string }[] | null; name_hidden: boolean | null;
       matches: number; reports_by: number;
     }>(
       `SELECT u.email, u.created_at, u.banned, u.banned_at, p.display_name, p.gender,
-         date_part('year', age(p.birth_date))::int AS age, p.atoll, p.island, p.job, p.marital_status, p.looking_for, p.about, p.name_hidden,
+         date_part('year', age(p.birth_date))::int AS age, p.atoll, p.island, p.job, p.marital_status, p.looking_for, p.about, p.answers, p.name_hidden,
          (SELECT count(*) FROM matches m WHERE m.user_a = u.id OR m.user_b = u.id)::int AS matches,
          (SELECT count(*) FROM reports r WHERE r.reporter = u.id)::int AS reports_by
        FROM users u LEFT JOIN profiles p ON p.user_id = u.id WHERE u.id = $1`,
@@ -743,7 +743,7 @@ ${notice ? `<p class="notice">${esc(notice)}</p>` : ""}
 ${field("Email", u.email)}${field("Joined", when(u.created_at))}${u.banned ? field("Banned", when(u.banned_at)) : ""}
 ${field("Gender", u.gender)}${field("Age", u.age)}${field("Atoll", u.atoll)}${field("Island", u.island)}${field("Job", u.job)}
 ${field("Status", u.marital_status)}${field("Looking for", u.looking_for)}${field("Name hidden", u.name_hidden ? "yes" : null)}
-${field("About", u.about)}${field("Matches", u.matches)}${field("Reports sent", u.reports_by)}
+${field("About", u.about)}${(u.answers ?? []).map((a) => field(`Answer (${esc(a.question)})`, a.answer)).join("")}${field("Matches", u.matches)}${field("Reports sent", u.reports_by)}
 </dl><div class="actions">${action}</div>
 <p class="small muted" style="margin:10px 0 0">Banning hides them from Discover, signs them out of the app and locks their chat account. Unbanning undoes all of it.</p></div>
 <h2>Reports about them (${against.length})</h2>

@@ -108,7 +108,7 @@ export const STAND_INS = {
 const MAX_ABOUT = 500;
 
 /** Swaps only the sentences with rude words, so one word doesn't cost someone their whole text. */
-export function cleanAbout(text: string, isRude: (text: string) => boolean): string {
+export function cleanAbout(text: string, isRude: (text: string) => boolean, max = MAX_ABOUT): string {
   if (!isRude(text)) return text;
   let n = 0;
   const cleaned = text
@@ -117,5 +117,5 @@ export function cleanAbout(text: string, isRude: (text: string) => boolean): str
     .join("")
     .trim();
   // Rude only across sentences ("f. u. c. k."), or now too long to save again: swap all of it.
-  return isRude(cleaned) || cleaned.length > MAX_ABOUT ? STAND_INS.about[0]! : cleaned;
+  return isRude(cleaned) || cleaned.length > max ? STAND_INS.about[0]! : cleaned;
 }

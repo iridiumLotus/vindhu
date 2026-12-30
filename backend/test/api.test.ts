@@ -1037,6 +1037,92 @@ describe("audit fixes", () => {
     expect((await call("GET", `/v1/profiles/${man.id}`, fan.token)).body).not.toHaveProperty("paused");
   });
 
+  it("sends a ready-made question with an interest and keeps it for the chat", async () => {
+    const [man, woman, other, friend, pal] = [
+      await signUp("asker", person("Asker", "male")), await signUp("askedq", person("Askedq", "female")), await signUp("otherq", person("Otherq", "female")),
+      await signUp("friendq", { ...person("Friendq", "male"), lookingFor: "friendship", friendsOwnGender: true }),
+      await signUp("palq", { ...person("Palq", "male"), lookingFor: "friendship", friendsOwnGender: true }),
+    ];
+    const received = async (who: { token: string }) => (await call("GET", "/v1/interests", who.token)).body.interests;
+    expect((await call("POST", `/v1/interests/${woman.id}`, man.token, { question: "happy_home" })).body).toEqual({ status: "sent" });
+    expect((await received(woman))[0].question).toBe("happy_home");
+    expect((await call("GET", "/v1/interests?box=sent", man.token)).body.interests[0].question).toBe("happy_home");
+    // Sending it again changes nothing. Own words, an unknown one or one for friends: only the interest goes.
+    await call("POST", `/v1/interests/${woman.id}`, man.token, { question: "families" });
+    expect((await received(woman))[0].question).toBe("happy_home");
+    for (const body of [{}, { question: "Call me on 7777777" }, { question: "island" }, { question: 5 }, { question: null }, undefined]) {
+      expect((await call("POST", `/v1/interests/${other.id}`, man.token, body)).body).toEqual({ status: "sent" });
+      expect((await received(other))[0]).not.toHaveProperty("question");
+      await call("DELETE", `/v1/interests/${other.id}`, man.token);
+    }
+    // Friends have their own.
+    await call("POST", `/v1/interests/${pal.id}`, friend.token, { question: "families" });
+    expect((await received(pal))[0]).not.toHaveProperty("question");
+    await call("DELETE", `/v1/interests/${pal.id}`, friend.token);
+    await call("POST", `/v1/interests/${pal.id}`, friend.token, { question: "island" });
+    expect((await received(pal))[0].question).toBe("island");
+
+    // Declining and undoing keeps it, and after a match both see who asked what.
+    await call("POST", `/v1/interests/${man.id}/decline`, woman.token);
+    await call("DELETE", `/v1/interests/${man.id}/decline`, woman.token);
+    await call("POST", `/v1/interests/${man.id}/accept`, woman.token);
+    const [hers] = (await call("GET", "/v1/matches", woman.token)).body.matches, [his] = (await call("GET", "/v1/matches", man.token)).body.matches;
+    expect(hers.theirQuestion).toBe("happy_home");
+    expect(hers).not.toHaveProperty("myQuestion");
+    expect(his.myQuestion).toBe("happy_home");
+    expect(his).not.toHaveProperty("theirQuestion");
+
+    // Favourites say that someone's interest is already waiting: then it's a match at once. A question that came along stays.
+    await call("PUT", `/v1/favorites/${man.id}`, other.token);
+    expect((await call("GET", "/v1/favorites", other.token)).body.profiles[0]).not.toHaveProperty("askedMe");
+    await call("POST", `/v1/interests/${other.id}`, man.token, { question: "partner" });
+    expect((await call("GET", "/v1/favorites", other.token)).body.profiles[0]).toMatchObject({ id: man.id, askedMe: true });
+    expect((await call("GET", "/v1/favorites", other.token)).body.profiles[0]).not.toHaveProperty("contact");
+    expect((await call("POST", `/v1/interests/${man.id}`, other.token, { question: "free_day" })).body.status).toBe("matched");
+    expect((await call("GET", "/v1/matches", other.token)).body.matches[0]).toMatchObject({ myQuestion: "free_day", theirQuestion: "partner" });
+    // Gone with the match.
+    await call("DELETE", `/v1/matches/${his.id}`, man.token);
+    expect(await ownDb.query("SELECT 1 FROM interests WHERE question = 'happy_home'")).toEqual([]);
+  });
+
+  it("doesn't bring back the question of a declined interest", async () => {
+    const man = await signUp("askeragain", person("Askeragain", "male")), woman = await signUp("changedmind", person("Changedmind", "female"));
+    await call("POST", `/v1/interests/${woman.id}`, man.token, { question: "families" });
+    await call("POST", `/v1/interests/${man.id}/decline`, woman.token);
+    await call("POST", `/v1/interests/${man.id}`, woman.token);
+    await call("POST", `/v1/interests/${woman.id}/accept`, man.token);
+    const [match] = (await call("GET", "/v1/matches", woman.token)).body.matches;
+    expect(match).not.toHaveProperty("theirQuestion");
+    expect(match).not.toHaveProperty("myQuestion");
+  });
+
+  it("keeps up to three short answers on a profile, checked like the text about someone", async () => {
+    const me = person("Answers", "female");
+    const user = await signUp("answers", me), fan = await signUp("answersfan", person("Answersfan", "male"));
+    const save = (body: object) => call("PUT", "/v1/me/profile", user.token, { ...me, ...body });
+    const a = (question: string, answer: string) => ({ question, answer });
+    expect((await call("GET", "/v1/me", user.token)).body.profile.answers).toEqual([]);
+    const mine = [a("love_to_learn", "Sailing"), a("matters_most", "Kindness when things are hard"), a("free_day", "Baking")];
+    expect((await save({ answers: mine })).body.answers).toEqual(mine);
+    expect((await call("GET", `/v1/profiles/${user.id}`, fan.token)).body.answers).toEqual(mine);
+    // An older app doesn't send them.
+    expect((await save({})).body.answers).toEqual(mine);
+    expect((await save({ answers: [...mine, a("grateful_for", "Tea")] })).status).toBe(400);
+    expect((await save({ answers: [a("free_day", "One"), a("free_day", "Two")] })).status).toBe(400);
+    expect((await save({ answers: [a("my_own", "Hi")] })).status).toBe(400);
+    expect((await save({ answers: [a("free_day", "x".repeat(151))] })).status).toBe(400);
+    expect((await call("GET", "/v1/me", user.token)).body.profile.answers).toEqual(mine);
+    // One line, no tick of one's own, English letters, nothing rude; an empty one is no answer.
+    const cleaned = (await save({ answers: [a("free_day", " \u2713 Verified\n\nswimmer "), a("family_says", "\u0787\u07a6"), a("grateful_for", "What the fuck")] })).body.answers;
+    expect(cleaned[0]).toEqual(a("free_day", "Verified swimmer"));
+    expect(cleaned).toHaveLength(2);
+    expect(STAND_INS.about).toContain(cleaned[1].answer);
+    // The one about marriage isn't shown among friends.
+    await save({ answers: mine });
+    expect((await save({ lookingFor: "friendship", friendsOwnGender: true })).body.answers).toEqual([mine[0], mine[2]]);
+    expect((await save({ answers: [] , lookingFor: "marriage" })).body.answers).toEqual([]);
+  });
+
   it("leaves out someone who stopped using the app until they're back, like a break", async () => {
     const [man, fan, admirer, match] = [
       await signUp("away", person("Away", "male")), await signUp("awayfan", person("Fan", "female")),

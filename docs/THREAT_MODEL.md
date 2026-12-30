@@ -13,8 +13,8 @@ Every room is created encrypted, and Synapse also enforces `encryption_enabled_b
 | Data | Why |
 |---|---|
 | Email address | Sign-in. Also kept in a simple form (without the dots or +tags its provider ignores), so the same address can't be used for a second account. The same name at another domain of that provider counts as another address. New accounts need an address from a big mail provider, which keeps throwaway addresses out but not someone with several real ones. Never shown to other users. |
-| Profile (name, age, atoll, island, job, education, height, marital status, about, optional lifestyle answers and interests) | The server shows it to possible matches and filters on it. |
-| Interests, favourites, matches, blocks and people someone chose not to see, with timestamps | It has to, to run matching. |
+| Profile (name, age, atoll, island, job, education, height, marital status, about, short answers to profile questions, optional lifestyle answers and interests) | The server shows it to possible matches and filters on it. |
+| Interests and the ready-made question sent with one, favourites, matches, blocks and people someone chose not to see, with timestamps | It has to, to run matching. The question at the top of a chat comes from the server too, not from the encrypted chat: a dishonest server could show another one from the app's own list, but no words of its own. The answer is an ordinary encrypted message. |
 | The day someone last used the app | To leave them out of Discover after 60 days without it, until they come back. Only the date, written at most once a day, and never sent to an app. Others can guess a little from it: someone who disappears from Discover may be away, on a break or gone. |
 | That two people were matched, and when it ended, for 7 days after | So that ending the match first doesn't keep messages out of a report. This record doesn't say who ended it. |
 | That someone took back an interest before it was answered, and when, for 7 days after | So that they can still be reported or blocked if they then delete their account. |

@@ -427,6 +427,11 @@ UPDATE profiles SET friends = false WHERE friends AND looking_for <> 'friendship
 -- AWAY_DAYS in app.ts). Whoever was here before this counts from the day it was added.
 ALTER TABLE profiles ADD COLUMN IF NOT EXISTS last_used date NOT NULL DEFAULT CURRENT_DATE;
 
+-- Which ready-made question came with an interest, if any (QUESTIONS in app.ts). It stays with the match.
+ALTER TABLE interests ADD COLUMN IF NOT EXISTS question text;
+-- Up to three short answers on a profile, in their own order: [{"question": ..., "answer": ...}].
+ALTER TABLE profiles ADD COLUMN IF NOT EXISTS answers jsonb NOT NULL DEFAULT '[]';
+
 -- Which HASH_KEY_FILE this database was used with (see hashKey.ts): something made with the key, never the key. One row.
 CREATE TABLE IF NOT EXISTS hash_key_check (
   one    boolean PRIMARY KEY DEFAULT true CHECK (one),
