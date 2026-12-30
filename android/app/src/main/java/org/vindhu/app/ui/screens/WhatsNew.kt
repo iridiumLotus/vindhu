@@ -54,6 +54,9 @@ class WhatsNew(context: Context) {
     fun read() = prefs.edit().putString("read", NEWS).apply()
 }
 
+/** Whether anyone can open the app's page in Google Play. Testers can't rate it there, so nothing asks them to. */
+private const val IN_GOOGLE_PLAY = false
+
 /** Shown once after an update that brought something. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -77,17 +80,19 @@ fun WhatsNewSheet(onRead: () -> Unit) {
                         Rule(Icons.AutoMirrored.Outlined.Chat, "Tell us what you think", "Something missing or not working? Go to Me and tap Send feedback.")
                     }
                 }
-                Spacer(Modifier.height(20.dp))
-                Text(
-                    "A rating helps more people find Vindhu. Google Play shows your Google name with it.",
-                    Modifier.fillMaxWidth(), style = MaterialTheme.typography.bodyMedium, color = palette.textMuted, textAlign = TextAlign.Center,
-                )
-                Spacer(Modifier.height(12.dp))
-                ActionButton("Rate Vindhu", {
-                    // Always the released app's page, also from a test build. On the web where there's no Google Play.
-                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=org.vindhu.app"))) }
-                        .onFailure { uri.openUri("https://play.google.com/store/apps/details?id=org.vindhu.app") }
-                }, Modifier.fillMaxWidth(), icon = Icons.Rounded.StarBorder)
+                if (IN_GOOGLE_PLAY) {
+                    Spacer(Modifier.height(20.dp))
+                    Text(
+                        "A rating helps more people find Vindhu. Google Play shows your Google name with it.",
+                        Modifier.fillMaxWidth(), style = MaterialTheme.typography.bodyMedium, color = palette.textMuted, textAlign = TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    ActionButton("Rate Vindhu", {
+                        // Always the released app's page, also from a test build. On the web where there's no Google Play.
+                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=org.vindhu.app"))) }
+                            .onFailure { uri.openUri("https://play.google.com/store/apps/details?id=org.vindhu.app") }
+                    }, Modifier.fillMaxWidth(), icon = Icons.Rounded.StarBorder)
+                }
                 Spacer(Modifier.height(12.dp))
             }
             ActionButton("Continue", { scope.launch { sheet.hide() }.invokeOnCompletion { onRead() } }, Modifier.fillMaxWidth(), prominent = true)
