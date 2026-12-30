@@ -175,6 +175,8 @@ fun ProfileEditScreen(
     var interests by rememberSaveable { mutableStateOf(existing?.interests ?: emptyList()) }
     // Pairs, in their order: a map can lose it when the app is closed in between.
     var shortAnswers by rememberSaveable { mutableStateOf(existing?.answers.orEmpty().map { it.question to it.answer }) }
+    /** A hidden answer that made room for another one: back once there's room again. */
+    var setAside by rememberSaveable { mutableStateOf<Pair<String, String>?>(null) }
     /** The question just chosen: the keyboard goes to it. */
     var chosenQuestion by remember { mutableStateOf<String?>(null) }
     var showDate by remember { mutableStateOf(false) }
@@ -222,7 +224,7 @@ fun ProfileEditScreen(
                         details = if (existing != null) details else null,
                         interests = if (existing != null) interests else null,
                         // Also one that isn't offered while looking for friends: only hidden from others, not lost.
-                        answers = if (existing != null) shortAnswers.filter { it.second.isNotBlank() }.map { (q, a) -> Answer(q, a.trim()) } else null,
+                        answers = if (existing != null) (shortAnswers + listOfNotNull(setAside)).filter { it.second.isNotBlank() }.take(MAX_ANSWERS).map { (q, a) -> Answer(q, a.trim()) } else null,
                         friendsOwnGender = !friendshipUnanswered),
                 )
             }.onSuccess(onSaved).onFailure {
@@ -423,10 +425,13 @@ fun ProfileEditScreen(
                 offeredAnswers.forEach { (question, answer) ->
                     val prompt = prompts.first { it.first == question }.second
                     key(question) {
-                        ShortAnswer(prompt, answer, justChosen = question == chosenQuestion, onShown = { chosenQuestion = null }, onChange = { new -> shortAnswers = shortAnswers.map { if (it.first == question) question to new else it } }, onRemove = { shortAnswers = shortAnswers.filter { it.first != question } })
+                        ShortAnswer(prompt, answer, justChosen = question == chosenQuestion, onShown = { chosenQuestion = null }, onChange = { new -> shortAnswers = shortAnswers.map { if (it.first == question) question to new else it } }, onRemove = {
+                            shortAnswers = shortAnswers.filter { it.first != question } + listOfNotNull(setAside)
+                            setAside = null
+                        })
                     }
                 }
-                val left = prompts.filter { p -> shortAnswers.none { it.first == p.first } }
+                val left = prompts.filter { p -> shortAnswers.none { it.first == p.first } && setAside?.first != p.first }
                 if (offeredAnswers.size < MAX_ANSWERS && left.isNotEmpty()) {
                     var choosing by remember { mutableStateOf(false) }
                     Box {
@@ -437,7 +442,11 @@ fun ProfileEditScreen(
                                     choosing = false
                                     chosenQuestion = question
                                     // One that isn't offered now makes room for it, but only if there's none.
-                                    shortAnswers = (if (shortAnswers.size < MAX_ANSWERS) shortAnswers else offeredAnswers) + (question to "")
+                                    if (shortAnswers.size >= MAX_ANSWERS) {
+                                        setAside = shortAnswers.firstOrNull { it !in offeredAnswers }
+                                        shortAnswers = offeredAnswers
+                                    }
+                                    shortAnswers = shortAnswers + (question to "")
                                 })
                             }
                         }

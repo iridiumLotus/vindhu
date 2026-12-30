@@ -272,7 +272,7 @@ fun DiscoverScreen(
     val words = ContactWords(friends)
     var asking by rememberSaveable(stateSaver = ProfileSaver) { mutableStateOf<Profile?>(null) }
     // On their way: a second tap would open the question again for someone already asked.
-    val sending = remember { mutableSetOf<String>() }
+    val sending = repo.interestsOnTheirWay
     fun ask(p: Profile) { if (p.id !in sending) asking = p }
     fun interest(p: Profile, question: String?) {
         if (!sending.add(p.id)) return

@@ -20,6 +20,8 @@ interface VindhuRepository {
     suspend fun discover(filter: DiscoverFilter, cursor: String? = null): DiscoverPage
     /** [question]: what to ask along with it, if anything. */
     suspend fun sendInterest(userId: String, question: String? = null): InterestResult
+    /** Whom an interest is being sent to: a second tap would ask the question again, also after a look at another tab. */
+    val interestsOnTheirWay: MutableSet<String>
     suspend fun interests(box: InterestBox): List<Interest>
     suspend fun accept(userId: String): InterestResult
     suspend fun decline(userId: String)
@@ -54,6 +56,7 @@ class RemoteRepository(private val api: ApiClient) : VindhuRepository {
     override suspend fun startIdCheck(fullName: String) = api.startIdCheck(fullName)
     override suspend fun setCheckedOnly(on: Boolean) = api.setCheckedOnly(on)
     override suspend fun discover(filter: DiscoverFilter, cursor: String?) = api.discover(filter, cursor)
+    override val interestsOnTheirWay = mutableSetOf<String>()
     override suspend fun sendInterest(userId: String, question: String?) = api.sendInterest(userId, question)
     override suspend fun interests(box: InterestBox) = api.interests(box)
     override suspend fun accept(userId: String) = api.accept(userId)
@@ -185,6 +188,7 @@ class DemoRepository : VindhuRepository {
         )
     }
 
+    override val interestsOnTheirWay = mutableSetOf<String>()
     override suspend fun sendInterest(userId: String, question: String?): InterestResult {
         pause()
         sent[userId] = question

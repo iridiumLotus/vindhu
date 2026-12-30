@@ -35,6 +35,8 @@ struct ProfileEditView: View {
     @State private var details: [String: String] = [:]
     @State private var interests: [String] = []
     @State private var shortAnswers: [Answer] = []
+    /// A hidden answer that made room for another one: back once there's room again.
+    @State private var setAside: Answer?
     /// The question just chosen: the keyboard goes to it.
     @State private var chosenQuestion: String?
     @State private var busy = false
@@ -389,18 +391,27 @@ struct ProfileEditView: View {
         .id("more")
         ForEach(offeredAnswers, id: \.question) { a in
             ShortAnswerField(prompt: prompts.first { $0.0 == a.question }?.1 ?? "", saved: existing?.answers?.first { $0.question == a.question }?.answer,
-                             justChosen: a.question == chosenQuestion, text: answerBinding(a.question)) { shortAnswers.removeAll { $0.question == a.question } }
+                             justChosen: a.question == chosenQuestion, text: answerBinding(a.question)) {
+                shortAnswers.removeAll { $0.question == a.question }
+                if let back = setAside { shortAnswers.append(back) }
+                setAside = nil
+            }
                 // Only now: not when this answer is hidden for a while and comes back.
                 .onAppear { if a.question == chosenQuestion { chosenQuestion = nil } }
         }
-        let left = prompts.filter { p in !shortAnswers.contains { $0.question == p.0 } }
+        let left = prompts.filter { p in !shortAnswers.contains { $0.question == p.0 } && setAside?.question != p.0 }
         if offeredAnswers.count < maxAnswers && !left.isEmpty {
             Menu {
                 ForEach(left, id: \.0) { question, prompt in
                     Button(prompt) {
                         chosenQuestion = question
                         // One that isn't offered now makes room for it, but only if there's none.
-                        shortAnswers = (shortAnswers.count < maxAnswers ? shortAnswers : offeredAnswers) + [Answer(question: question, answer: "")]
+                        if shortAnswers.count >= maxAnswers {
+                            let offered = offeredAnswers
+                            setAside = shortAnswers.first { a in !offered.contains { $0.question == a.question } }
+                            shortAnswers = offered
+                        }
+                        shortAnswers.append(Answer(question: question, answer: ""))
                     }
                 }
             } label: {
@@ -473,7 +484,8 @@ struct ProfileEditView: View {
         error = nil
         defer { busy = false }
         // Also one that isn't offered while looking for friends: only hidden from others, not lost.
-        let written = shortAnswers.map { Answer(question: $0.question, answer: $0.answer.trimmed) }.filter { !$0.answer.isEmpty }
+        let written = Array((shortAnswers + (setAside.map { [$0] } ?? [])).map { Answer(question: $0.question, answer: $0.answer.trimmed) }
+            .filter { !$0.answer.isEmpty }.prefix(maxAnswers))
         let input = ProfileInput(displayName: name.trimmed, gender: gender, birthDate: Self.isoDay.string(from: birthDate),
                                  atoll: atoll, island: island.trimmed, job: job.trimmed, education: education.trimmed,
                                  heightCm: heightSet ? Int(height) : nil, maritalStatus: marital, about: about.trimmed,

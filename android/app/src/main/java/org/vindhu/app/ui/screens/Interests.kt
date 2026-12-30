@@ -183,7 +183,7 @@ fun InterestsScreen(
                 .onFailure { if (it.isGone) noLongerThere(p) else snackbar.notice(it.userMessage(words.notWithdrawn)) }
         }
     }
-    val sending = remember { mutableSetOf<String>() }
+    val sending = repo.interestsOnTheirWay
     fun interest(p: Profile, question: String? = null) {
         // A second tap while the first is on its way.
         if (!sending.add(p.id)) return
