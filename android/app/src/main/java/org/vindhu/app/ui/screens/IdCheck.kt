@@ -186,7 +186,7 @@ fun IdCheckScreen(
                 TextButton({ uri.openUri("https://vindhu.date/privacy") }) { Text("Privacy policy") }
                 if (!noneLeft) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Your full name, as it is on your card", style = MaterialTheme.typography.titleMedium, color = palette.text, modifier = Modifier.padding(horizontal = 6.dp))
-                    TextInput(fullName, { fullName = englishLetters(it).take(100) }, "Full name",
+                    TextInput(fullName, { fullName = englishLetters(it).upTo(100) }, "Full name",
                         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, autoCorrectEnabled = false), label = "Your full name, as it is on your card")
                     Text(
                         "Only you see it. Your name for others, \"$name\", has to be part of it. You can change that one under Me, Edit profile.",

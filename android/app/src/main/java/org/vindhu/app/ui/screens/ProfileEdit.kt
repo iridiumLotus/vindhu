@@ -357,11 +357,11 @@ fun ProfileEditScreen(
                 }
             }
             Field("Island (optional)", Dv.ISLAND) {
-                TextInput(island, { island = englishLetters(it).take(60) }, "e.g. Malé, Hithadhoo",
+                TextInput(island, { island = englishLetters(it).upTo(60) }, "e.g. Malé, Hithadhoo",
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words))
             }
-            Field("Job (optional)", Dv.JOB) { TextInput(job, { job = englishLetters(it).take(60) }, "e.g. Teacher") }
-            Field("Education (optional)", Dv.EDUCATION) { TextInput(education, { education = englishLetters(it).take(60) }, "e.g. Degree") }
+            Field("Job (optional)", Dv.JOB) { TextInput(job, { job = englishLetters(it).upTo(60) }, "e.g. Teacher") }
+            Field("Education (optional)", Dv.EDUCATION) { TextInput(education, { education = englishLetters(it).upTo(60) }, "e.g. Degree") }
             Field("Height (optional)", Dv.HEIGHT) {
                 Panel(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
                     Column(Modifier.padding(horizontal = 18.dp, vertical = 10.dp)) {
