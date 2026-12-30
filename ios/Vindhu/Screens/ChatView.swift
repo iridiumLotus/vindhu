@@ -52,8 +52,9 @@ struct ChatView: View {
     @State private var pickedPhoto: PhotosPickerItem?
     @State private var preparingPhoto = false
     @State private var viewing: ChatPhoto?
-    /// The `eventId` of the message I'm answering: kept with the draft, and gone if it's taken back.
+    /// The `mark` of the message I'm answering: kept with the draft, and gone if it's taken back.
     @State private var replyTo: String?
+    @State private var answers = Answers()
     /// My message that was held down, to take it back.
     @State private var unsending: ChatMessage?
     @State private var removing: Set<String> = []
@@ -690,7 +691,7 @@ struct ChatView: View {
                 .surface(12)
                 .frame(maxWidth: .infinity, alignment: .trailing)
         }
-        if replyTo != nil, !messages.isEmpty { replyBar(replying) }
+        if replyTo != nil { replyBar(replying) }
         GlassEffectContainer(spacing: 10) {
             HStack(alignment: .bottom, spacing: 10) {
                 PhotosPicker(selection: $pickedPhoto, matching: .images) {
@@ -757,14 +758,15 @@ struct ChatView: View {
         .surface(16)
     }
 
-    private func answered(by m: ChatMessage) -> ChatMessage? { m.answered(among: messages) }
+    private func answered(by m: ChatMessage) -> ChatMessage? { answers.found(in: messages)[m.id] }
 
     /// Above a reply: the message it answers, as this chat shows it now.
     private func quote(_ answered: ChatMessage?) -> some View {
         HStack(spacing: 8) {
             Capsule().fill(Palette.of(scheme).accent.opacity(0.6)).frame(width: 3)
             VStack(alignment: .leading, spacing: 1) {
-                if let answered {
+                // Nothing is left to check of one that was removed, so it doesn't say whose it was.
+                if let answered, !answered.removed {
                     Text(answered.isOwn ? "You" : current.profile.displayName).font(.caption2.weight(.semibold)).lineLimit(1)
                 }
                 Text(answered?.quote ?? "Earlier message")
@@ -795,7 +797,7 @@ struct ChatView: View {
         var reply: String?
         if m.replyTo != nil {
             let to = answered(by: m)
-            reply = to.map { "Reply to \($0.isOwn ? "You" : current.profile.displayName): \($0.quote)" } ?? "Reply to an earlier message"
+            reply = to?.removed == true ? "Reply to a removed message" : to.map { "Reply to \($0.isOwn ? "You" : current.profile.displayName): \($0.quote)" } ?? "Reply to an earlier message"
         }
         return [reply, "\(who): \(text)", m.edited ? "Edited" : nil, sendStatus(m), time(m)].compactMap { $0 }.joined(separator: ". ")
     }
@@ -962,7 +964,8 @@ struct ChatView: View {
     private func send() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !tooLong, theyHaveChat == true, !keyHold, !ended else { return }
-        let answered = replyTo
+        // As it's shown now: it may have been edited since it was picked.
+        let answered = replying?.mark ?? replyTo
         draft = ""
         replyTo = nil
         model.chat.activity.replies[match.id] = nil
@@ -1015,6 +1018,21 @@ struct ChatView: View {
                 self.error = friendlyMessage(error, fallback: "Photo not sent. Check your connection and try again.")
             }
         }
+    }
+}
+
+/// What the replies on screen answer: worked out when the messages change, not each time a letter is typed.
+@MainActor
+private final class Answers {
+    private var messages: [ChatMessage] = []
+    private var found: [String: ChatMessage] = [:]
+
+    func found(in now: [ChatMessage]) -> [String: ChatMessage] {
+        if now != messages {
+            messages = now
+            found = ChatMessage.answered(in: now)
+        }
+        return found
     }
 }
 

@@ -87,7 +87,7 @@ final class ChatActivity {
     private(set) var earlier: Set<String> = []
     /// Text typed but not sent. Only in memory, until signing out. Only use it on the main thread.
     @ObservationIgnored var drafts: [String: String] = [:]
-    /// The `eventId` of the message being answered in each chat, by match id. Kept and forgotten like `drafts`.
+    /// The `mark` of the message being answered in each chat, by match id. Kept and forgotten like `drafts`.
     @ObservationIgnored var replies: [String: String] = [:]
 
     /// From any thread, in the order they were called.

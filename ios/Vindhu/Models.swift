@@ -297,10 +297,14 @@ struct ChatMessage: Identifiable, Equatable {
 
     /// Names a message in a reply to it: what the server calls it, and a hash of who wrote it and what it says. The
     /// server picks the names, so without the hash it could put a reply above another message than the one it answers.
-    var mark: String? { eventId.map { Self.mark($0, byReplier: isOwn, body: body) } }
+    var mark: String? { mark(byReplier: isOwn) }
 
-    private static func mark(_ eventId: String, byReplier: Bool, body: String) -> String {
-        let hash = SHA256.hash(data: Data(((byReplier ? "own\n" : "theirs\n") + body).utf8))
+    private func mark(byReplier: Bool) -> String? {
+        guard let eventId else { return nil }
+        let who = byReplier ? "own" : "theirs"
+        // A photo says nothing itself: which one it is, is the hash of its encrypted file, from inside the message.
+        let said = photo.map { "\(who) photo\n\($0.fileHash)" } ?? "\(who)\n\(body)"
+        let hash = SHA256.hash(data: Data(said.utf8))
         return eventId + "/" + hash.prefix(16).map { String(format: "%02x", $0) }.joined()
     }
 
@@ -309,10 +313,17 @@ struct ChatMessage: Identifiable, Equatable {
         mark.flatMap { m in m.lastIndex(of: "/").map { String(m[..<$0]) } }
     }
 
-    /// The message this answers, among the ones that passed the chat's own checks; nil when it isn't here, or changed since.
-    func answered(among shown: [ChatMessage]) -> ChatMessage? {
-        guard let id = Self.markedEvent(replyTo), let found = shown.first(where: { $0.eventId == id && !$0.undecryptable }) else { return nil }
-        return found.removed || Self.mark(id, byReplier: found.isOwn == isOwn, body: found.body) == replyTo ? found : nil
+    /// What each reply in `shown` answers, by the reply's `id`, among the messages that passed the chat's own checks.
+    /// Left out: one that isn't here, or changed since.
+    static func answered(in shown: [ChatMessage]) -> [String: ChatMessage] {
+        guard shown.contains(where: { $0.replyTo != nil }) else { return [:] }
+        let byEvent = Dictionary(shown.filter { !$0.undecryptable }.compactMap { m in m.eventId.map { ($0, m) } }, uniquingKeysWith: { first, _ in first })
+        var answered: [String: ChatMessage] = [:]
+        for reply in shown {
+            guard let id = markedEvent(reply.replyTo), let found = byEvent[id] else { continue }
+            if found.removed || found.mark(byReplier: found.isOwn == reply.isOwn) == reply.replyTo { answered[reply.id] = found }
+        }
+        return answered
     }
 
     /// A mark as it travels: in the formatted part of the message, which is encrypted with the text and which the apps
@@ -334,6 +345,13 @@ struct ChatPhoto: Equatable, Hashable {
     var thumbnail: String?
     var width: Int
     var height: Int
+
+    /// The hash of the encrypted file, which is the same on both phones.
+    var fileHash: String {
+        let json = (try? JSONSerialization.jsonObject(with: Data(source.utf8))) as? [String: Any]
+        let hashes = (json?["file"] as? [String: Any])?["hashes"] as? [String: Any]
+        return hashes?["sha256"] as? String ?? source
+    }
 }
 
 /// A photo ready to send: already resized and re-encoded, so no location or camera data is left in it.

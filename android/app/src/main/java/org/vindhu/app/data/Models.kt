@@ -1,5 +1,8 @@
 package org.vindhu.app.data
 
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.security.MessageDigest
 import kotlinx.serialization.Serializable
 
@@ -207,12 +210,20 @@ data class Answered(val message: ChatMessage?)
  * Names a message in a reply to it: what the server calls it, and a hash of who wrote it and what it says. The
  * server picks the names, so without the hash it could put a reply above another message than the one it answers.
  */
-fun ChatMessage.mark(): String? = eventId?.let { markOf(it, isOwn, body) }
+fun ChatMessage.mark(): String? = markFor(byReplier = isOwn)
 
-private fun markOf(eventId: String, byReplier: Boolean, body: String): String {
-    val hash = MessageDigest.getInstance("SHA-256").digest(((if (byReplier) "own\n" else "theirs\n") + body).toByteArray())
-    return eventId + "/" + hash.take(16).joinToString("") { "%02x".format(it) }
+private fun ChatMessage.markFor(byReplier: Boolean): String? {
+    val who = if (byReplier) "own" else "theirs"
+    // A photo says nothing itself: which one it is, is the hash of its encrypted file, from inside the message.
+    val said = if (photo == null) "$who\n$body" else "$who photo\n${photo.fileHash}"
+    val hash = MessageDigest.getInstance("SHA-256").digest(said.toByteArray())
+    return eventId?.let { id -> id + "/" + hash.take(16).joinToString("") { "%02x".format(it) } }
 }
+
+private val ChatPhoto.fileHash: String
+    get() = runCatching {
+        Json.parseToJsonElement(source).jsonObject["file"]!!.jsonObject["hashes"]!!.jsonObject["sha256"]!!.jsonPrimitive.content
+    }.getOrDefault(source)
 
 /** The [ChatMessage.eventId] in a [mark]. */
 fun markedEvent(mark: String?): String? = mark?.substringBeforeLast('/')
@@ -221,7 +232,7 @@ fun markedEvent(mark: String?): String? = mark?.substringBeforeLast('/')
 fun ChatMessage.answers(shown: List<ChatMessage>): Answered {
     val id = markedEvent(replyTo)
     val found = shown.firstOrNull { it.eventId == id && !it.undecryptable }
-    return Answered(found?.takeIf { it.removed || markOf(it.eventId!!, it.isOwn == isOwn, it.body) == replyTo })
+    return Answered(found?.takeIf { it.removed || it.markFor(byReplier = it.isOwn == isOwn) == replyTo })
 }
 
 /**

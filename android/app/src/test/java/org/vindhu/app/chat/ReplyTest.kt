@@ -6,6 +6,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.vindhu.app.data.ChatMessage
+import org.vindhu.app.data.ChatPhoto
 import org.vindhu.app.data.answers
 import org.vindhu.app.data.canBeAnswered
 import org.vindhu.app.data.mark
@@ -41,6 +42,15 @@ class ReplyTest {
         assertNull(replyThere.answers(listOf(askedThere.copy(isOwn = false))).message)
         assertNull(replyThere.answers(listOf(askedThere.copy(undecryptable = true, body = ""))).message)
         assertNull(replyThere.answers(emptyList()).message)
+    }
+
+    @Test fun `a reply belongs to one photo`() {
+        fun photo(hash: String) = asked.copy(body = "Photo", photo = ChatPhoto("""{"file":{"url":"mxc://vindhu.date/a","hashes":{"sha256":"$hash"}}}""", null, 4, 3))
+        val nice = reply.copy(replyTo = photo("SW1hZ2VIYXNo").mark())
+        assertEquals("$id/9314392c1c6a698baca82055a7dcdf7b", nice.replyTo)
+        assertEquals("Photo", nice.answers(listOf(photo("SW1hZ2VIYXNo"))).message?.body)
+        assertNull(nice.answers(listOf(photo("QW5vdGhlcg"))).message)
+        assertNull(nice.answers(listOf(asked.copy(body = "Photo"))).message)
     }
 
     @Test fun `one that was taken back says so`() {

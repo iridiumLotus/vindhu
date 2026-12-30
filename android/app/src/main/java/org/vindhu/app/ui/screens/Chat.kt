@@ -579,7 +579,7 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
                 Spacer(Modifier.height(8.dp))
             }
             // Not loaded, after opening the chat again: still answered, so it still says so.
-            if (replyTo != null && messages.isNotEmpty()) messages.firstOrNull { it.eventId == markedEvent(replyTo) }.let { m ->
+            if (replyTo != null) messages.firstOrNull { it.eventId == markedEvent(replyTo) }.let { m ->
                 Panel(Modifier.fillMaxWidth()) {
                     Row(Modifier.padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f).padding(vertical = 10.dp)) {
@@ -618,7 +618,8 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
                         if (text.isNotEmpty() && theyHaveChat == null && !ended) {
                             error = notReady
                         } else if (text.isNotEmpty() && length <= MESSAGE_MAX && theyHaveChat == true && !keyHold && !ended) {
-                            val answered = replyTo
+                            // As it's shown now: it may have been edited since it was picked.
+                            val answered = messages.firstOrNull { it.eventId == markedEvent(replyTo) }?.mark() ?: replyTo
                             draft = ""
                             replyTo = null
                             container.chat.replies.remove(match.id)
@@ -966,7 +967,10 @@ private fun Bubble(
     val shown = if (whole || start == null) m.body else start
     // Screen readers hear who wrote it, the message and when, in one go.
     val spoken = listOfNotNull(
-        answered?.let { if (it.message == null) "Reply to an earlier message" else "Reply to ${it.who(theirName)}: ${it.text()}" },
+        answered?.let {
+            if (it.message == null) "Reply to an earlier message" else if (it.message.removed) "Reply to a removed message"
+            else "Reply to ${it.who(theirName)}: ${it.text()}"
+        },
         "${if (m.isOwn) "You" else theirName}: ${if (m.undecryptable) "waiting for this message's key" else shown}",
         "Edited".takeIf { m.edited },
         sendStatus(m),
@@ -1025,7 +1029,7 @@ private fun ChatMessage.quote(): String = listOfNotNull(
     if (photo != null) "Photo" else body.take(200).replace('\n', ' '),
 ).joinToString(" · ")
 
-private fun Answered.who(theirName: String) = if (message == null) "an earlier message" else if (message.isOwn) "You" else theirName
+private fun Answered.who(theirName: String) = if (message?.isOwn == true) "You" else theirName
 private fun Answered.text() = message?.quote() ?: "Earlier message"
 
 /** Above a reply: the message it answers, as this chat shows it now. */
@@ -1038,7 +1042,8 @@ private fun Quote(answered: Answered, theirName: String, own: Boolean) {
     ) {
         Box(Modifier.width(3.dp).fillMaxHeight().background(palette.accent.copy(alpha = 0.6f), CircleShape))
         Column(Modifier.weight(1f, fill = false), horizontalAlignment = Alignment.Start) {
-            if (answered.message != null) Text(
+            // Nothing is left to check of one that was removed, so it doesn't say whose it was.
+            if (answered.message?.removed == false) Text(
                 answered.who(theirName), style = MaterialTheme.typography.labelSmall, color = palette.text, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
             Text(
