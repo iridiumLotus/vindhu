@@ -1,5 +1,8 @@
 package org.vindhu.app.ui.screens
 
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import org.vindhu.app.data.Interest
 import org.vindhu.app.ui.glass.ActionButton
 import androidx.compose.ui.semantics.contentDescription
@@ -282,9 +285,9 @@ fun InterestsScreen(
                         }
                         if (tab != InterestTab.Favourites) questions[p.id]?.let { QuestionNote(if (tab == InterestTab.Received) "${p.displayName} asks" else "You asked", it) }
                         if (tab == InterestTab.Received) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                ActionButton("Decline", { decline(p) }, Modifier.weight(1f).semantics { contentDescription = "Decline ${p.displayName}" })
-                                ActionButton(words.accept, { accepting = p }, Modifier.weight(1f).semantics { contentDescription = words.acceptLabel(p.displayName) }, prominent = true)
+                            Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                ActionButton("Decline", { decline(p) }, Modifier.weight(1f).fillMaxHeight().semantics { contentDescription = "Decline ${p.displayName}" })
+                                ActionButton(words.accept, { accepting = p }, Modifier.weight(1f).fillMaxHeight().semantics { contentDescription = words.acceptLabel(p.displayName) }, prominent = true)
                             }
                         }
                         }

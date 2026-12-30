@@ -46,7 +46,16 @@ struct QuestionSheet: View {
 
     private var buttons: some View {
         HStack(spacing: 12) {
-            Button { onSend(nil) } label: { wide("Skip") }.buttonStyle(.glass)
+            // Not glass: what's behind the sheet would shine through. As high as the other one.
+            Button { onSend(nil) } label: {
+                wide("Skip")
+                    .frame(minHeight: 44)
+                    .padding(.horizontal, 16)
+                    .background(Palette.of(scheme).surface, in: .capsule)
+                    .overlay(Capsule().strokeBorder(Palette.of(scheme).line))
+                    .contentShape(.capsule)
+            }
+            .buttonStyle(.plain)
             Button { onSend(picked) } label: { wide(words.send) }.buttonStyle(.primary).disabled(picked == nil)
         }
         .padding(.horizontal, 20)

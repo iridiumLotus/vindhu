@@ -1,5 +1,8 @@
 package org.vindhu.app.ui.screens
 
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.PathEffect
@@ -172,6 +175,8 @@ fun ProfileEditScreen(
     var interests by rememberSaveable { mutableStateOf(existing?.interests ?: emptyList()) }
     // Pairs, in their order: a map can lose it when the app is closed in between.
     var shortAnswers by rememberSaveable { mutableStateOf(existing?.answers.orEmpty().map { it.question to it.answer }) }
+    /** The question just chosen: the keyboard goes to it. */
+    var chosenQuestion by remember { mutableStateOf<String?>(null) }
     var showDate by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -417,7 +422,7 @@ fun ProfileEditScreen(
                 offeredAnswers.forEach { (question, answer) ->
                     val prompt = prompts.first { it.first == question }.second
                     key(question) {
-                        ShortAnswer(prompt, answer, onChange = { new -> shortAnswers = shortAnswers.map { if (it.first == question) question to new else it } }, onRemove = { shortAnswers = shortAnswers.filter { it.first != question } })
+                        ShortAnswer(prompt, answer, justChosen = question == chosenQuestion, onChange = { new -> shortAnswers = shortAnswers.map { if (it.first == question) question to new else it } }, onRemove = { shortAnswers = shortAnswers.filter { it.first != question } })
                     }
                 }
                 val left = prompts.filter { p -> shortAnswers.none { it.first == p.first } }
@@ -427,8 +432,12 @@ fun ProfileEditScreen(
                         AddButton("Choose a question") { choosing = true }
                         DropdownMenu(choosing, { choosing = false }) {
                             left.forEach { (question, prompt) ->
-                                // One that isn't offered now makes room for it.
-                                DropdownMenuItem(text = { Text(prompt) }, onClick = { choosing = false; shortAnswers = offeredAnswers + (question to "") })
+                                DropdownMenuItem(text = { Text(prompt) }, onClick = {
+                                    choosing = false
+                                    chosenQuestion = question
+                                    // One that isn't offered now makes room for it, but only if there's none.
+                                    shortAnswers = (if (shortAnswers.size < MAX_ANSWERS) shortAnswers else offeredAnswers) + (question to "")
+                                })
                             }
                         }
                     }
@@ -575,9 +584,15 @@ private fun utcDay(millis: Long): LocalDate = Instant.ofEpochMilli(millis).atZon
 
 /** One of the short answers on the form, on a card of its own. */
 @Composable
-private fun ShortAnswer(prompt: String, answer: String, onChange: (String) -> Unit, onRemove: () -> Unit) {
+private fun ShortAnswer(prompt: String, answer: String, justChosen: Boolean, onChange: (String) -> Unit, onRemove: () -> Unit) {
     val palette = LocalPalette.current
     val style = MaterialTheme.typography.bodyLarge
+    val focus = remember { FocusRequester() }
+    if (justChosen) LaunchedEffect(Unit) {
+        // The closing menu gives the focus back to where it was.
+        delay(150)
+        runCatching { focus.requestFocus() }
+    }
     Panel(Modifier.fillMaxWidth().padding(bottom = 10.dp), shape = RoundedCornerShape(16.dp)) {
         Column(Modifier.padding(start = 16.dp, bottom = 12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -589,7 +604,7 @@ private fun ShortAnswer(prompt: String, answer: String, onChange: (String) -> Un
                 BasicTextField(
                     // Shown as one paragraph.
                     answer, { onChange(englishLetters(it.replace('\n', ' ')).take(ANSWER_LENGTH)) },
-                    Modifier.fillMaxWidth().semantics { contentDescription = if (answer.isEmpty()) prompt else "$prompt, $answer" },
+                    Modifier.fillMaxWidth().focusRequester(focus).semantics { contentDescription = if (answer.isEmpty()) prompt else "$prompt, $answer" },
                     minLines = 2, textStyle = style.copy(color = palette.text), cursorBrush = SolidColor(palette.accent),
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                 )

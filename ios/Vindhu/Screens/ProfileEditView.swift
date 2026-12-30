@@ -35,6 +35,8 @@ struct ProfileEditView: View {
     @State private var details: [String: String] = [:]
     @State private var interests: [String] = []
     @State private var shortAnswers: [Answer] = []
+    /// The question just chosen: the keyboard goes to it.
+    @State private var chosenQuestion: String?
     @State private var busy = false
     @State private var error: String?
     @State private var mismatch: String?
@@ -387,14 +389,17 @@ struct ProfileEditView: View {
         .id("more")
         ForEach(offeredAnswers, id: \.question) { a in
             ShortAnswerField(prompt: prompts.first { $0.0 == a.question }?.1 ?? "", saved: existing?.answers?.first { $0.question == a.question }?.answer,
-                             text: answerBinding(a.question)) { shortAnswers.removeAll { $0.question == a.question } }
+                             justChosen: a.question == chosenQuestion, text: answerBinding(a.question)) { shortAnswers.removeAll { $0.question == a.question } }
         }
         let left = prompts.filter { p in !shortAnswers.contains { $0.question == p.0 } }
         if offeredAnswers.count < maxAnswers && !left.isEmpty {
             Menu {
                 ForEach(left, id: \.0) { question, prompt in
-                    // One that isn't offered now makes room for it.
-                    Button(prompt) { shortAnswers = offeredAnswers + [Answer(question: question, answer: "")] }
+                    Button(prompt) {
+                        chosenQuestion = question
+                        // One that isn't offered now makes room for it, but only if there's none.
+                        shortAnswers = (shortAnswers.count < maxAnswers ? shortAnswers : offeredAnswers) + [Answer(question: question, answer: "")]
+                    }
                 }
             } label: {
                 Label("Choose a question", systemImage: "plus")
@@ -495,9 +500,11 @@ struct ProfileEditView: View {
 private struct ShortAnswerField: View {
     var prompt: String
     var saved: String?
+    var justChosen: Bool
     @Binding var text: String
     var onRemove: () -> Void
     @Environment(\.colorScheme) private var scheme
+    @FocusState private var writing: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -512,6 +519,9 @@ private struct ShortAnswerField: View {
             }
             TextField("Your answer", text: $text, axis: .vertical)
                 .lineLimit(2...6)
+                .focused($writing)
+                // Otherwise the cursor stays in the answer written before it.
+                .onAppear { if justChosen { writing = true } }
                 .limited($text, to: answerLength)
                 .englishLetters($text, saved: saved)
                 // Shown as one paragraph.

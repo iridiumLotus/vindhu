@@ -1,5 +1,7 @@
 package org.vindhu.app.ui.screens
 
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -81,11 +83,12 @@ fun QuestionSheet(other: Profile, onDismiss: () -> Unit, onSend: (String?) -> Un
                         }
                     }
                 }
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(4.dp))
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                ActionButton("Skip", { send(null) }, Modifier.weight(1f))
-                ActionButton(words.send, { send(picked) }, Modifier.weight(1f), prominent = true, enabled = picked != null)
+            // As high as each other, also when large text wraps in one of them.
+            Row(Modifier.height(IntrinsicSize.Min).padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                ActionButton("Skip", { send(null) }, Modifier.weight(1f).fillMaxHeight())
+                ActionButton(words.send, { send(picked) }, Modifier.weight(1f).fillMaxHeight(), prominent = true, enabled = picked != null)
             }
             Spacer(Modifier.height(20.dp))
         }
