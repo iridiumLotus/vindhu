@@ -52,7 +52,8 @@ export async function round(env, now) {
   if (problems[0] === NO_DATABASE) problems[1] ??= NO_DATABASE;
   PARTS.forEach((p, i) => note(state, p.id, problems[i], now));
   state.checked = now;
-  state.incidents = state.incidents.filter((x) => x.to === null || x.to > now - KEEP).slice(-MOST);
+  const over = state.incidents.filter((x) => x.to !== null && x.to > now - KEEP);
+  state.incidents = [...over.slice(-MOST), ...state.incidents.filter((x) => x.to === null)];
   state.gaps = state.gaps.filter((x) => x.to > now - KEEP).slice(-MOST);
   await save(env, state);
   // Only after saving, and saved again: a notice that fails is tried again the next minute.
@@ -63,7 +64,7 @@ const NO_DATABASE = "error 503";
 
 /** What is wrong with a part, for the notice only, or null when it answers as it should. */
 async function problem(id, env) {
-  const url = { app: `${env.API_URL}/health`, chat: `${env.API_URL}/_matrix/client/versions`, site: `${env.SITE_URL}/` }[id];
+  const url = { app: `${env.API_URL}/health`, chat: `${env.API_URL}/_matrix/client/versions`, site: new URL(env.SITE_URL).href }[id];
   try {
     const r = await fetch(url, { redirect: "manual", headers: { "cache-control": "no-cache" }, signal: AbortSignal.timeout(WAIT) });
     await r.body?.cancel();
@@ -96,6 +97,11 @@ function note(state, id, wrong, now) {
   }
 }
 
+/** How much of this time went by without checks. */
+const unseen = (state, from, to) => state.gaps.reduce((sum, x) => sum + Math.max(0, Math.min(x.to, to) - Math.max(x.from, from)), 0);
+/** How much of this time the checks cover. */
+const covered = (state, from, to) => (to > from ? to - from - unseen(state, from, to) : 0);
+
 /** Tells the owner what changed since the last notice. True when something was sent. */
 async function tell(state, env, now) {
   const webhook = (env.DISCORD_WEBHOOK ?? "").trim();
@@ -105,7 +111,7 @@ async function tell(state, env, now) {
     const part = state.parts[p.id];
     const last = state.incidents.findLast((x) => x.part === p.id);
     return part.up
-      ? `🟢 **${p.name}** is working again${last ? ` after ${length(last.to - last.from)}` : ""}.`
+      ? `🟢 **${p.name}** is working again${last ? ` after ${length(covered(state, last.from, last.to))}` : ""}.`
       : `🔴 **${p.name}** isn't working since <t:${Math.floor((last?.from ?? now) / 1000)}:t> (${part.wrong}).`;
   });
   if (!state.hello) lines.unshift("Vindhu's status notices are on. You'll get one here when a part stops working and when it's back.");
@@ -179,11 +185,11 @@ export function page(state, now, timeZone, env) {
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#F8F5F7" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#141016" media="(prefers-color-scheme: dark)">
-<link rel="icon" type="image/png" href="${env.SITE_URL}/img/favicon.png">
+<link rel="icon" type="image/png" href="${new URL("/img/favicon.png", env.SITE_URL)}">
 <style>${STYLE}</style>
 </head>
 <body>
-<header class="wrap"><a class="brand" href="${env.SITE_URL}/"><img src="${env.SITE_URL}/img/favicon.png" alt="" width="28" height="28">Vindhu<span class="dv" lang="dv" dir="rtl">ވިންދު</span></a><span class="tag">Status</span></header>
+<header class="wrap"><a class="brand" href="${new URL("/", env.SITE_URL)}"><img src="${new URL("/img/favicon.png", env.SITE_URL)}" alt="" width="28" height="28">Vindhu<span class="dv" lang="dv" dir="rtl">ވިންދު</span></a><span class="tag">Status</span></header>
 <main class="wrap">
   <h1 class="${tone}"><i aria-hidden="true"></i>${headline}</h1>
   <p class="line">${line}</p>
@@ -200,10 +206,8 @@ export function page(state, now, timeZone, env) {
 function history(state, id, now) {
   const mine = state.incidents.filter((x) => x.part === id);
   const end = state.checked;
-  const within = (list, from, to) => list.reduce((sum, x) => sum + Math.max(0, Math.min(x.to ?? end, to) - Math.max(x.from, from)), 0);
-  const downIn = (from, to) => within(mine, from, to);
-  /** How much of this time the checks cover. */
-  const seenIn = (from, to) => Math.max(0, Math.min(to, end) - Math.max(from, state.began)) - within(state.gaps, from, to);
+  const downIn = (from, to) => mine.reduce((sum, x) => sum + covered(state, Math.max(x.from, from), Math.min(x.to ?? end, to)), 0);
+  const seenIn = (from, to) => covered(state, Math.max(from, state.began), Math.min(to, end));
   let bars = "";
   for (let i = BARS - 1; i >= 0; i--) {
     const to = now - i * DAY;
@@ -213,7 +217,7 @@ function history(state, id, now) {
   const seen = seenIn(now - BARS * DAY, now);
   // Rounded down: 100% is only for no problem at all.
   const share = Math.max(0, Math.floor((1 - downIn(now - BARS * DAY, now) / seen) * 10_000) / 100);
-  return `<div class="bars" aria-hidden="true">${bars}</div><div class="ends"><span aria-hidden="true">30 days ago</span><span>${seen < DAY ? "Checks just started" : `Working ${share}% of the time`}</span><span aria-hidden="true">Now</span></div>`;
+  return `<div class="bars" aria-hidden="true">${bars}</div><div class="ends"><span aria-hidden="true">30 days ago</span><span>${seen < DAY ? "Checks just started" : `Working ${share}%`}</span><span aria-hidden="true">Now</span></div>`;
 }
 
 function problems(state, now, time) {
@@ -231,7 +235,7 @@ function problems(state, now, time) {
   if (groups.length === 0) return `<p>${state.began > now - KEEP ? `None since ${time(state.began)}, when these checks started.` : "None in the last 90 days."}</p>`;
   return `<ul class="list">${groups.slice(0, 10).map((g) => {
     const names = PARTS.filter((p) => g.parts.includes(p.id)).map((p) => p.name).join(", ");
-    return `<li><strong>${names}</strong> ${g.to === null ? `Not working since ${time(g.from)}` : `${time(g.from)}, for ${length(g.to - g.from)}`}</li>`;
+    return `<li><strong>${names}</strong> ${g.to === null ? `Not working since ${time(g.from)}` : `${time(g.from)}, for ${length(covered(state, g.from, g.to))}`}</li>`;
   }).join("")}</ul>`;
 }
 
@@ -297,7 +301,7 @@ h2 { margin: 0; color: var(--text); font-size: 17px; font-weight: 500; line-heig
 .is { font-size: 15px; font-weight: 500; line-height: 24px; } .is.ok { color: var(--ok); } .is.bad { color: var(--bad); } .is.unknown { color: var(--muted); }
 .bars { display: flex; gap: 3px; height: 28px; } .bars i { flex: 1; border-radius: 3px; background: var(--none); }
 .bars .ok { background: var(--ok); } .bars .some { background: var(--some); } .bars .bad { background: var(--bad); }
-.ends { display: flex; justify-content: space-between; gap: 8px; white-space: nowrap; margin-top: 6px; font-size: 13px; color: var(--muted); }
+.ends { display: flex; justify-content: space-between; gap: 8px; margin-top: 6px; font-size: 13px; color: var(--muted); }
 .past { margin: 40px 0 8px; } .past + p { margin: 0; }
 .list li { padding: 12px 0; border-top: 1px solid var(--line); } .list strong { display: block; color: var(--text); font-weight: 500; }
 a { color: var(--accent); text-underline-offset: 3px; } a:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 4px; }

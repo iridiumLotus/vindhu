@@ -97,6 +97,26 @@ describe("checks", () => {
     expect(html()).toContain("Checks just started");
   });
 
+  it("doesn't count time without checks into an open problem", async () => {
+    env.DISCORD_WEBHOOK = HOOK;
+    await minutes(1);
+    const s = state(); s.began -= 10 * DAY; row = JSON.stringify(s);
+    down(); await minutes(4);
+    now += 5 * DAY; back(); await minutes(6);
+    expect(html()).toMatch(/Working 99\.\d+%/);
+    expect(html()).toMatch(/for \d minutes</);
+    expect(notices.at(-1)).toMatch(/after \d minutes\./);
+  });
+
+  it("keeps an open problem however many others there were", async () => {
+    answers[`${SITE}/`] = 502; await minutes(3);
+    const s = state();
+    s.incidents.push(...Array.from({ length: 500 }, (_, i) => ({ part: "app", from: now - DAY + i * MINUTE, to: now - DAY + (i + 0.5) * MINUTE })));
+    row = JSON.stringify(s); await minutes(1);
+    expect(state().incidents).toHaveLength(201);
+    expect(state().incidents.at(-1)).toMatchObject({ part: "site", to: null });
+  });
+
   it("never keeps more than it can show quickly", async () => {
     await minutes(1);
     const s = state();
@@ -196,7 +216,7 @@ describe("the page", () => {
     expect(bars[0].match(/class="none"/g)).toHaveLength(19);
     expect(bars[0].match(/class="bad"/g)).toHaveLength(1);
     expect(bars[2]).not.toContain('class="bad"');
-    expect(text).toMatch(/Working 99\.7\d?% of the time/);
+    expect(text).toMatch(/Working 99\.7\d?%/);
   });
 
   it("uses the visitor's time zone, and copes with one it doesn't know", async () => {
