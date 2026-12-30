@@ -131,6 +131,12 @@ struct ProfileEditView: View {
                 try? await Task.sleep(for: .milliseconds(150))
                 scroll.scrollTo("more", anchor: .top)
             }
+            // With large text on a small phone an answer grows behind the keyboard: keep its end in view while it's
+            // written. Not for a change in the middle, which may be further up.
+            .onChange(of: shortAnswers) { old, new in
+                guard let grown = new.first(where: { a in old.contains { $0.question == a.question && a.answer.count > $0.answer.count && a.answer.hasPrefix($0.answer) } }) else { return }
+                DispatchQueue.main.async { scroll.scrollTo("end of \(grown.question)") }
+            }
         }
     }
 
@@ -390,7 +396,7 @@ struct ProfileEditView: View {
         .padding(.top, 10)
         .id("more")
         ForEach(offeredAnswers, id: \.question) { a in
-            ShortAnswerField(prompt: prompts.first { $0.0 == a.question }?.1 ?? "", saved: existing?.answers?.first { $0.question == a.question }?.answer,
+            ShortAnswerField(question: a.question, prompt: prompts.first { $0.0 == a.question }?.1 ?? "", saved: existing?.answers?.first { $0.question == a.question }?.answer,
                              justChosen: a.question == chosenQuestion, text: answerBinding(a.question)) {
                 shortAnswers.removeAll { $0.question == a.question }
                 if let back = setAside { shortAnswers.append(back) }
@@ -513,6 +519,7 @@ struct ProfileEditView: View {
 
 /// One of the short answers on the form, on a card of its own.
 private struct ShortAnswerField: View {
+    var question: String
     var prompt: String
     var saved: String?
     var justChosen: Bool
@@ -547,6 +554,7 @@ private struct ShortAnswerField: View {
                 .frame(maxWidth: .infinity, alignment: .trailing)
                 .padding(.trailing, 16)
                 .accessibilityLabel("\(text.utf16.count) of \(answerLength) characters")
+                .id("end of \(question)")
         }
         .padding(.leading, 16)
         .padding(.bottom, 12)
