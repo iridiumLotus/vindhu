@@ -1,5 +1,7 @@
 package org.vindhu.app.ui.screens
 
+import androidx.compose.foundation.border
+import androidx.compose.runtime.remember
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.background
@@ -54,7 +56,7 @@ fun QuestionSheet(other: Profile, onDismiss: () -> Unit, onSend: (String?) -> Un
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var picked by rememberSaveable { mutableStateOf<String?>(null) }
     // Only one tap counts while the sheet slides away.
-    var sending by rememberSaveable { mutableStateOf(false) }
+    var sending by remember { mutableStateOf(false) }
     fun send(question: String?) {
         if (sending) return
         sending = true
@@ -95,13 +97,17 @@ fun QuestionSheet(other: Profile, onDismiss: () -> Unit, onSend: (String?) -> Un
     }
 }
 
-/** A question that came with an interest, and who asked it. Nothing for one this version doesn't know. */
+/** A question that came with an interest, and who asked it. Nothing for one this version doesn't know. [plain] where it isn't inside a card. */
 @Composable
-fun QuestionNote(who: String, question: String?, modifier: Modifier = Modifier) {
+fun QuestionNote(who: String, question: String?, modifier: Modifier = Modifier, plain: Boolean = false) {
     val text = questionText(question) ?: return
     val palette = LocalPalette.current
     Column(
-        modifier.fillMaxWidth().background(palette.accentSoft, RoundedCornerShape(14.dp))
+        modifier.fillMaxWidth()
+            .then(
+                if (plain) Modifier.background(palette.surface, RoundedCornerShape(20.dp)).border(1.dp, palette.line, RoundedCornerShape(20.dp))
+                else Modifier.background(palette.accentSoft, RoundedCornerShape(14.dp)),
+            )
             .semantics(mergeDescendants = true) {}.padding(horizontal = 14.dp, vertical = 10.dp),
     ) {
         Text(who, style = MaterialTheme.typography.labelLarge, color = palette.accent)

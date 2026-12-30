@@ -29,6 +29,8 @@ struct InterestsView: View {
     @State private var openId: String?
     @State private var accepting: Profile?
     @State private var asking: Profile?
+    /// On their way: a second tap would open the question again for someone already asked.
+    @State private var sending: Set<String> = []
     /// What was asked with the interests in this list, by person.
     @State private var questions: [String: String] = [:]
 
@@ -106,7 +108,7 @@ struct InterestsView: View {
             ProfileDetailView(profile: { var f = p; f.favorite = true; return f }(),
                               // Not to someone already asked or matched. Nor a question to someone whose interest
                               // is waiting: that's a match at once.
-                              onInterest: p.contact == nil ? { if p.askedMe == true { Task { await interest(p, nil) } } else { asking = p } } : nil,
+                              onInterest: p.contact == nil ? { if p.askedMe == true { Task { await interest(p, nil) } } else if !sending.contains(p.id) { asking = p } } : nil,
                               onFavorite: { on in if !on { Task { await unfavourite(p) } } },
                               onReported: { reported(p, blocked: $0, $1) }, onBlock: { Task { await block(p) } }, notices: notices)
         }
@@ -143,10 +145,11 @@ struct InterestsView: View {
     private func decline(_ p: Profile) async {
         do {
             let index = rows.firstIndex { $0.id == p.id } ?? 0
+            let question = questions[p.id]
             try await model.repository.decline(p.id)
             drop(p)
             onAnswered(p.id)
-            notices.show("Declined \(p.displayName).") { Task { await undoDecline(p, at: index) } }
+            notices.show("Declined \(p.displayName).") { Task { await undoDecline(p, at: index, question) } }
         } catch where isGone(error) {
             noLongerThere(p)
         } catch {
@@ -154,7 +157,7 @@ struct InterestsView: View {
         }
     }
 
-    private func undoDecline(_ p: Profile, at index: Int) async {
+    private func undoDecline(_ p: Profile, at index: Int, _ question: String?) async {
         do {
             try await model.repository.undoDecline(p.id)
             guard tab == "received" else {
@@ -163,6 +166,8 @@ struct InterestsView: View {
                 return
             }
             guard !rows.contains(where: { $0.id == p.id }) else { return }
+            // The list may have loaded without them meanwhile.
+            if let question { questions[p.id] = question }
             withAnimation { rows.insert(p, at: min(index, rows.count)) }
             onWaiting(rows.count)
         } catch {
@@ -184,6 +189,8 @@ struct InterestsView: View {
     }
 
     private func interest(_ p: Profile, _ question: String?) async {
+        guard sending.insert(p.id).inserted else { return }
+        defer { sending.remove(p.id) }
         let between = ContactWords(p, viewer: viewer?.wrappedValue)
         do {
             let r = try await model.repository.sendInterest(p.id, question: question)

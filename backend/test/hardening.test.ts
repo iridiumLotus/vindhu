@@ -612,7 +612,7 @@ describe("store review account", () => {
   it("only reaches the listed test accounts once REVIEW_CONTACTS is set", async () => {
     const limited = await buildApp({
       db, matrix,
-      config: { ...config, reviewEmail: "reviewer@hardening.test", reviewContacts: ["helper@hardening.test"], hiddenEmails: ["helper@hardening.test"] },
+      config: { ...config, reviewEmail: "reviewer@hardening.test", reviewContacts: ["helper@hardening.test", "contact@hardening.test"], hiddenEmails: ["helper@hardening.test"] },
     });
     try {
       const inj = async (method: string, url: string, token?: string, payload?: object) =>
@@ -628,6 +628,7 @@ describe("store review account", () => {
       const reviewer = await signUp("reviewer", "male");
       const helper = await signUp("helper", "female");
       const stranger = await signUp("stranger", "female");
+      const contact = await signUp("contact", "female");
       expect((await inj("POST", `/v1/interests/${stranger.id}`, reviewer.token)).status).toBe("sent");
       expect((await inj("GET", "/v1/interests", stranger.token)).interests).toHaveLength(0);
       expect(await db.query("SELECT 1 FROM interests WHERE from_user = $1", [reviewer.id])).toHaveLength(0);
@@ -641,10 +642,13 @@ describe("store review account", () => {
       expect((await inj("POST", "/v1/reports", reviewer.token, { userId: stranger.id, reason: "other" })).reported).toBe(true);
       expect(await db.query("SELECT 1 FROM reports WHERE reported = $1", [stranger.id])).toHaveLength(before);
       // The reviewers' test accounts are never away, however long nobody used them. Anyone else is.
-      await db.query("UPDATE profiles SET last_used = CURRENT_DATE - 400 WHERE user_id = ANY($1)", [[helper.id, stranger.id]]);
+      await db.query("UPDATE profiles SET last_used = CURRENT_DATE - 400 WHERE user_id = ANY($1)", [[helper.id, stranger.id, contact.id, reviewer.id]]);
       const shown = (await inj("GET", "/v1/discover", reviewer.token)).profiles.map((p: { id: string }) => p.id);
       expect(shown).toContain(helper.id);
+      expect(shown).toContain(contact.id);
       expect(shown).not.toContain(stranger.id);
+      await db.query("UPDATE profiles SET last_used = CURRENT_DATE - 400 WHERE user_id = $1", [reviewer.id]);
+      expect((await inj("GET", `/v1/profiles/${reviewer.id}`, helper.token)).id).toBe(reviewer.id);
       await db.query("UPDATE profiles SET last_used = CURRENT_DATE WHERE user_id = $1", [stranger.id]);
       // Hidden names and breaks hold for it like for any member.
       const others = async () => (await inj("GET", "/v1/discover", reviewer.token)).profiles.find((p: { id: string }) => p.id === stranger.id);

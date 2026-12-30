@@ -1117,9 +1117,15 @@ describe("audit fixes", () => {
     expect(cleaned[0]).toEqual(a("free_day", "Verified swimmer"));
     expect(cleaned).toHaveLength(2);
     expect(STAND_INS.about).toContain(cleaned[1].answer);
-    // The one about marriage isn't shown among friends.
+    // The one about marriage isn't shown among friends. It's kept for them, also when they save again.
     await save({ answers: mine });
-    expect((await save({ lookingFor: "friendship", friendsOwnGender: true })).body.answers).toEqual([mine[0], mine[2]]);
+    const among = { lookingFor: "friendship", friendsOwnGender: true };
+    const friend = await signUp("answersfriend", { ...person("Answersfriend", "female"), ...among });
+    for (const body of [among, { ...among, answers: mine }]) {
+      expect((await save(body)).body.answers).toEqual(mine);
+      expect((await call("GET", `/v1/profiles/${user.id}`, friend.token)).body.answers).toEqual([mine[0], mine[2]]);
+    }
+    expect((await save({ lookingFor: "marriage" })).body.answers).toEqual(mine);
     expect((await save({ answers: [] , lookingFor: "marriage" })).body.answers).toEqual([]);
   });
 

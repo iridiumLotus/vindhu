@@ -49,6 +49,8 @@ struct DiscoverView: View {
     @State private var openId: String?
     /// Whom a question can be asked before the interest goes.
     @State private var asking: Profile?
+    /// On their way: a second tap would open the question again for someone already asked.
+    @State private var sending: Set<String> = []
     @Environment(\.viewer) private var viewer
 
     /// What the people shown here can be looking for: they're the opposite gender.
@@ -97,7 +99,7 @@ struct DiscoverView: View {
                         ForEach(profiles) { p in
                             ProfileCard(
                                 profile: p,
-                                onInterest: { asking = p },
+                                onInterest: { ask(p) },
                                 onFavorite: { on in Task { await setFavorite(p, on) } },
                                 onBlock: { Task { await block(p) } },
                                 onHide: { Task { await hide(p) } },
@@ -153,7 +155,7 @@ struct DiscoverView: View {
             if let p = profiles.first(where: { $0.id == id }) {
                 ProfileDetailView(
                     profile: p,
-                    onInterest: { asking = p },
+                    onInterest: { ask(p) },
                     onFavorite: { on in Task { await setFavorite(p, on) } },
                     onHide: { Task { await hide(p) } },
                     onReported: { blocked, message in reported(p, blocked: blocked, message) },
@@ -289,7 +291,13 @@ struct DiscoverView: View {
         if wasLast { Task { await loadMore() } }
     }
 
+    private func ask(_ p: Profile) {
+        if !sending.contains(p.id) { asking = p }
+    }
+
     private func sendInterest(_ p: Profile, _ question: String?) async {
+        guard sending.insert(p.id).inserted else { return }
+        defer { sending.remove(p.id) }
         let words = ContactWords(friends: friends)
         do {
             let r = try await model.repository.sendInterest(p.id, question: question)

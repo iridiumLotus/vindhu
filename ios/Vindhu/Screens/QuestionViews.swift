@@ -57,6 +57,8 @@ struct QuestionSheet: View {
             }
             .buttonStyle(.plain)
             Button { onSend(picked) } label: { wide(words.send) }.buttonStyle(.primary).disabled(picked == nil)
+                // While it's off it's see-through too.
+                .background(Palette.of(scheme).surface, in: .capsule)
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 8)
@@ -101,6 +103,8 @@ extension View {
 struct QuestionNote: View {
     var who: String
     var question: String?
+    /// Where it isn't inside a card.
+    var plain = false
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
@@ -114,7 +118,8 @@ struct QuestionNote: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
-            .background(Palette.tint.opacity(0.14), in: .rect(cornerRadius: 14))
+            .background(plain ? AnyShapeStyle(Palette.of(scheme).surface) : AnyShapeStyle(Palette.tint.opacity(0.14)), in: .rect(cornerRadius: plain ? 20 : 14))
+            .overlay { if plain { RoundedRectangle(cornerRadius: 20).strokeBorder(Palette.of(scheme).line) } }
             .accessibilityElement(children: .combine)
         }
     }

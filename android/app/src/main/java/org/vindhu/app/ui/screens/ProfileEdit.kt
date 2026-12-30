@@ -221,7 +221,8 @@ fun ProfileEditScreen(
                         if (heightSet) height.toInt() else null, marital, about.trim(), lookingFor, nameHidden, art, artHue,
                         details = if (existing != null) details else null,
                         interests = if (existing != null) interests else null,
-                        answers = if (existing != null) offeredAnswers.filter { it.second.isNotBlank() }.map { (q, a) -> Answer(q, a.trim()) } else null,
+                        // Also one that isn't offered while looking for friends: only hidden from others, not lost.
+                        answers = if (existing != null) shortAnswers.filter { it.second.isNotBlank() }.map { (q, a) -> Answer(q, a.trim()) } else null,
                         friendsOwnGender = !friendshipUnanswered),
                 )
             }.onSuccess(onSaved).onFailure {
@@ -422,7 +423,7 @@ fun ProfileEditScreen(
                 offeredAnswers.forEach { (question, answer) ->
                     val prompt = prompts.first { it.first == question }.second
                     key(question) {
-                        ShortAnswer(prompt, answer, justChosen = question == chosenQuestion, onChange = { new -> shortAnswers = shortAnswers.map { if (it.first == question) question to new else it } }, onRemove = { shortAnswers = shortAnswers.filter { it.first != question } })
+                        ShortAnswer(prompt, answer, justChosen = question == chosenQuestion, onShown = { chosenQuestion = null }, onChange = { new -> shortAnswers = shortAnswers.map { if (it.first == question) question to new else it } }, onRemove = { shortAnswers = shortAnswers.filter { it.first != question } })
                     }
                 }
                 val left = prompts.filter { p -> shortAnswers.none { it.first == p.first } }
@@ -584,7 +585,7 @@ private fun utcDay(millis: Long): LocalDate = Instant.ofEpochMilli(millis).atZon
 
 /** One of the short answers on the form, on a card of its own. */
 @Composable
-private fun ShortAnswer(prompt: String, answer: String, justChosen: Boolean, onChange: (String) -> Unit, onRemove: () -> Unit) {
+private fun ShortAnswer(prompt: String, answer: String, justChosen: Boolean, onShown: () -> Unit, onChange: (String) -> Unit, onRemove: () -> Unit) {
     val palette = LocalPalette.current
     val style = MaterialTheme.typography.bodyLarge
     val focus = remember { FocusRequester() }
@@ -592,6 +593,8 @@ private fun ShortAnswer(prompt: String, answer: String, justChosen: Boolean, onC
         // The closing menu gives the focus back to where it was.
         delay(150)
         runCatching { focus.requestFocus() }
+        // Only now: not when this answer is hidden for a while and comes back.
+        onShown()
     }
     Panel(Modifier.fillMaxWidth().padding(bottom = 10.dp), shape = RoundedCornerShape(16.dp)) {
         Column(Modifier.padding(start = 16.dp, bottom = 12.dp)) {

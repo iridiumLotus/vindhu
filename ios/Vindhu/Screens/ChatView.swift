@@ -218,8 +218,8 @@ struct ChatView: View {
                             .foregroundStyle(Palette.muted)
                             .padding(.horizontal, 24)
                     }
-                    QuestionNote(who: "\(current.profile.displayName) asked you", question: current.theirQuestion).padding(.top, 8)
-                    QuestionNote(who: "You asked", question: current.myQuestion).padding(.top, 8)
+                    QuestionNote(who: "\(current.profile.displayName) asked you", question: current.theirQuestion, plain: true).padding(.top, 8)
+                    QuestionNote(who: "You asked", question: current.myQuestion, plain: true).padding(.top, 8)
                 }
                 .multilineTextAlignment(.center)
                 .padding(.bottom, 12)

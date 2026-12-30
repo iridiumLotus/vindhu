@@ -154,6 +154,7 @@ fun InterestsScreen(
         }
     }
     fun decline(p: Profile) {
+        val question = questions[p.id]
         scope.launch {
             runCatching { repo.decline(p.id) }
                 .onSuccess {
@@ -167,6 +168,8 @@ fun InterestsScreen(
                             if (!open.get()) return@onSuccess onBroughtBack()
                             if (tab != InterestTab.Received || rows.any { it.id == p.id }) return@onSuccess
                             rows.add(at.coerceIn(0, rows.size), p)
+                            // The list may have loaded without them meanwhile.
+                            if (question != null) questions = questions + (p.id to question)
                         }
                         .onFailure { snackbar.notice("Couldn't undo that.") }
                 }
@@ -180,7 +183,10 @@ fun InterestsScreen(
                 .onFailure { if (it.isGone) noLongerThere(p) else snackbar.notice(it.userMessage(words.notWithdrawn)) }
         }
     }
+    val sending = remember { mutableSetOf<String>() }
     fun interest(p: Profile, question: String? = null) {
+        // A second tap while the first is on its way.
+        if (!sending.add(p.id)) return
         val between = ContactWords(friends = p.gender == myGender)
         scope.launch {
             runCatching { repo.sendInterest(p.id, question) }
@@ -188,11 +194,12 @@ fun InterestsScreen(
                     openId = null
                     val at = rows.indexOfFirst { row -> row.id == p.id }
                     if (at >= 0) rows[at] = p.copy(contact = it.status)
+                    sending.remove(p.id)
                     onAnswered(p.id)
                     if (it.status == "matched") onMatch()
                     snackbar.notice(if (it.status == "matched") between.matched else between.sent)
                 }
-                .onFailure { if (it.isGone) drop(p); snackbar.notice(it.interestMessage(between.tooMany)) }
+                .onFailure { sending.remove(p.id); if (it.isGone) drop(p); snackbar.notice(it.interestMessage(between.tooMany)) }
         }
     }
     fun unfavourite(p: Profile) {
@@ -210,7 +217,11 @@ fun InterestsScreen(
         }
     }
     // Among other people now: nobody from before stays open.
+    var shownFriends by rememberSaveable { mutableStateOf(friends) }
     LaunchedEffect(friends) {
+        // Only when it changes: what was open comes back when the screen is made again.
+        if (friends == shownFriends) return@LaunchedEffect
+        shownFriends = friends
         rows.clear()
         openId = null
         accepting = null
@@ -316,7 +327,7 @@ fun InterestsScreen(
                 p.copy(favorite = true), onDismiss = { openId = null },
                 // Not to someone already asked or matched.
                 // Nor a question to someone whose interest is waiting: that's a match at once.
-                onInterest = if (p.contact == null) ({ if (p.askedMe) interest(p) else asking = p }) else null, onFavorite = { if (!it) unfavourite(p) },
+                onInterest = if (p.contact == null) ({ if (p.askedMe) interest(p) else if (p.id !in sending) asking = p }) else null, onFavorite = { if (!it) unfavourite(p) },
                 onReport = { reporting = p }, onBlock = { block(p) }, notices = snackbar,
             )
         }

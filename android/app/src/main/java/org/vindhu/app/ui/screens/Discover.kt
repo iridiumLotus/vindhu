@@ -271,15 +271,20 @@ fun DiscoverScreen(
     }
     val words = ContactWords(friends)
     var asking by rememberSaveable(stateSaver = ProfileSaver) { mutableStateOf<Profile?>(null) }
+    // On their way: a second tap would open the question again for someone already asked.
+    val sending = remember { mutableSetOf<String>() }
+    fun ask(p: Profile) { if (p.id !in sending) asking = p }
     fun interest(p: Profile, question: String?) {
+        if (!sending.add(p.id)) return
         scope.launch {
             runCatching { repo.sendInterest(p.id, question) }
                 .onSuccess {
                     remove(p)
+                    sending.remove(p.id)
                     if (it.status == "matched") onMatch()
                     snackbar.notice(if (it.status == "matched") words.matched else words.sent)
                 }
-                .onFailure { if (it.isGone) remove(p); snackbar.notice(it.interestMessage(words.tooMany)) }
+                .onFailure { sending.remove(p.id); if (it.isGone) remove(p); snackbar.notice(it.interestMessage(words.tooMany)) }
         }
     }
     fun favorite(p: Profile, fav: Boolean) {
@@ -383,7 +388,7 @@ fun DiscoverScreen(
                         }
                         ProfileCard(
                             profile = p,
-                            onInterest = { asking = p },
+                            onInterest = { ask(p) },
                             onFavorite = { favorite(p, it) },
                             onHide = { hide(p) },
                             onBlock = { block(p) },
@@ -402,7 +407,7 @@ fun DiscoverScreen(
         ProfileDetail(
             profile = p,
             onDismiss = { openId = null },
-            onInterest = { asking = p },
+            onInterest = { ask(p) },
             onFavorite = { favorite(p, it) },
             onHide = { hide(p) },
             onReport = { reporting = p },

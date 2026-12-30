@@ -272,7 +272,8 @@ function publicProfile(r: ProfileRow, nameVisible = false) {
 
 /** My own profile. Only I'm told of a break, or that I only see verified people: to others I'm just not there. Nobody else gets the full name. */
 const ownProfile = (r: ProfileRow) => ({
-  ...publicProfile(r, true), birthDate: isoDate(r.birth_date), friends: r.friends, paused: r.paused, checkedOnly: r.checked_only, fullName: r.id_checked ? r.full_name : null,
+  // All their answers, also the one others don't see while they look for friends: saving sends them back.
+  ...publicProfile(r, true), answers: r.answers, birthDate: isoDate(r.birth_date), friends: r.friends, paused: r.paused, checkedOnly: r.checked_only, fullName: r.id_checked ? r.full_name : null,
 });
 
 function isoDate(d: string | Date): string {
@@ -621,6 +622,7 @@ export async function buildApp(deps: AppDeps) {
    * Whether profile `p` isn't shown to anyone new: they're taking a break, or haven't used the app for a while.
    * Our own test accounts (`$own`, their emails) are never away: the store reviewers need them.
    */
+  const neverAway = [...(config.hiddenEmails ?? []), ...(config.reviewContacts ?? []), ...(config.reviewEmail ? [config.reviewEmail] : [])];
   const away = (p: string, own: string) => `(${p}.paused OR (${p}.last_used < CURRENT_DATE - ${AWAY_DAYS}
     AND NOT EXISTS (SELECT 1 FROM users o WHERE o.id = ${p}.user_id AND o.email = ANY(${own}::text[]))))`;
 
@@ -637,7 +639,7 @@ export async function buildApp(deps: AppDeps) {
          AND NOT EXISTS (SELECT 1 FROM interests i WHERE (i.status = 'pending' AND i.from_user = $1 AND i.to_user = $2)
            OR (i.from_user = $2 AND i.to_user = $1 AND (i.status = 'pending' OR (i.status = 'declined' AND i.declined_at > now() - interval '5 minutes'))))
          AND NOT EXISTS (SELECT 1 FROM matches m WHERE (m.user_a = $1 AND m.user_b = $2) OR (m.user_a = $2 AND m.user_b = $1))`,
-      [viewer, target, config.hiddenEmails ?? []],
+      [viewer, target, neverAway],
     );
     return rows.length > 0;
   }
@@ -1504,7 +1506,7 @@ export async function buildApp(deps: AppDeps) {
          EXISTS (SELECT 1 FROM favorites f WHERE f.user_id = $1 AND f.target_id = p.user_id) AS favorite,
          to_char(p.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') || '|' || p.user_id AS cursor
        FROM profiles p JOIN users u ON u.id = p.user_id JOIN profiles me ON me.user_id = $1
-       WHERE p.user_id <> $1 AND NOT u.banned AND NOT ${away("p", "$2")} AND ${canMeet("p", "me")}
+       WHERE p.user_id <> $1 AND NOT u.banned AND NOT ${away("p", "$12")} AND ${canMeet("p", "me")}
          AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.blocker = $1 AND b.blocked = p.user_id) OR (b.blocker = p.user_id AND b.blocked = $1))
          AND NOT EXISTS (SELECT 1 FROM interests i WHERE (i.from_user = $1 AND i.to_user = p.user_id) OR (i.from_user = p.user_id AND i.to_user = $1 AND i.status = 'pending'))
          AND NOT EXISTS (SELECT 1 FROM matches m WHERE (m.user_a = $1 AND m.user_b = p.user_id) OR (m.user_b = $1 AND m.user_a = p.user_id))
@@ -1526,7 +1528,7 @@ export async function buildApp(deps: AppDeps) {
        ORDER BY p.updated_at DESC, p.user_id DESC
        LIMIT $6`,
       [req.uid, config.hiddenEmails ?? [], q.minAge, q.maxAge, q.atoll ?? null, q.limit, config.reviewEmail, afterTime, afterId,
-        q.maritalStatus ?? null, looking.length ? looking : null],
+        q.maritalStatus ?? null, looking.length ? looking : null, neverAway],
     );
     const last = rows.length === q.limit ? cursors.seal(rows[rows.length - 1].cursor) : null;
     return { profiles: rows.map((r) => publicProfile(r)), nextCursor: last };
@@ -1756,7 +1758,7 @@ export async function buildApp(deps: AppDeps) {
            OR EXISTS (SELECT 1 FROM matches m WHERE (m.user_a = $1 AND m.user_b = p.user_id) OR (m.user_b = $1 AND m.user_a = p.user_id)))
          AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.blocker = $1 AND b.blocked = p.user_id) OR (b.blocker = p.user_id AND b.blocked = $1))
        ORDER BY f.created_at DESC`,
-      [req.uid, config.hiddenEmails ?? []],
+      [req.uid, neverAway],
     );
     return { profiles: rows.map((r) => publicProfile(r)) };
   });

@@ -390,6 +390,8 @@ struct ProfileEditView: View {
         ForEach(offeredAnswers, id: \.question) { a in
             ShortAnswerField(prompt: prompts.first { $0.0 == a.question }?.1 ?? "", saved: existing?.answers?.first { $0.question == a.question }?.answer,
                              justChosen: a.question == chosenQuestion, text: answerBinding(a.question)) { shortAnswers.removeAll { $0.question == a.question } }
+                // Only now: not when this answer is hidden for a while and comes back.
+                .onAppear { if a.question == chosenQuestion { chosenQuestion = nil } }
         }
         let left = prompts.filter { p in !shortAnswers.contains { $0.question == p.0 } }
         if offeredAnswers.count < maxAnswers && !left.isEmpty {
@@ -470,7 +472,8 @@ struct ProfileEditView: View {
         busy = true
         error = nil
         defer { busy = false }
-        let written = offeredAnswers.map { Answer(question: $0.question, answer: $0.answer.trimmed) }.filter { !$0.answer.isEmpty }
+        // Also one that isn't offered while looking for friends: only hidden from others, not lost.
+        let written = shortAnswers.map { Answer(question: $0.question, answer: $0.answer.trimmed) }.filter { !$0.answer.isEmpty }
         let input = ProfileInput(displayName: name.trimmed, gender: gender, birthDate: Self.isoDay.string(from: birthDate),
                                  atoll: atoll, island: island.trimmed, job: job.trimmed, education: education.trimmed,
                                  heightCm: heightSet ? Int(height) : nil, maritalStatus: marital, about: about.trimmed,

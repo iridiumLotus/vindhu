@@ -421,8 +421,8 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
                                 modifier = Modifier.padding(top = 6.dp, start = 24.dp, end = 24.dp),
                             )
                         }
-                        live.theirQuestion?.let { QuestionNote("${live.profile.displayName} asked you", it, Modifier.padding(top = 14.dp)) }
-                        live.myQuestion?.let { QuestionNote("You asked", it, Modifier.padding(top = 14.dp)) }
+                        live.theirQuestion?.let { QuestionNote("${live.profile.displayName} asked you", it, Modifier.padding(top = 14.dp), plain = true) }
+                        live.myQuestion?.let { QuestionNote("You asked", it, Modifier.padding(top = 14.dp), plain = true) }
                     }
                 }
                 if (match.id in hasEarlier) {
