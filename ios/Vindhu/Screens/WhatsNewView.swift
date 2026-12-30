@@ -14,7 +14,7 @@ enum WhatsNew {
 }
 
 /// Shown once after an update that brought something. It has no background of its own, so the sheet keeps
-/// its Liquid Glass; only pulled up to full height does iOS make it solid.
+/// its Liquid Glass; only pulled up to full height does iOS make it solid. Muted text is too weak on it.
 struct WhatsNewView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
@@ -31,16 +31,16 @@ struct WhatsNewView: View {
                 VStack(spacing: 12) {
                     Text("A rating helps more people find Vindhu. If you write a review too, your App Store nickname shows with it.")
                         .font(.subheadline)
-                        .foregroundStyle(Palette.muted)
                         .multilineTextAlignment(.center)
                     Button { openURL(URL(string: "https://apps.apple.com/app/id6840902089?action=write-review")!) } label: {
-                        Label("Rate Vindhu", systemImage: "star.fill")
+                        Label { Text("Rate Vindhu") } icon: { Image(systemName: "star.fill").foregroundStyle(Palette.tint) }
                             .font(.headline)
-                            .foregroundStyle(Palette.tint)
                             .padding(.horizontal, 20)
+                            .padding(.vertical, 8)
                             .frame(minHeight: 44)
-                            .background(Palette.tint.opacity(0.16), in: .capsule)
-                            .contentShape(.capsule)
+                            // A capsule on one line; with large text on two, the corners stay clear of the words.
+                            .background(Palette.tint.opacity(0.16), in: .rect(cornerRadius: 22))
+                            .contentShape(.rect(cornerRadius: 22))
                     }
                     .buttonStyle(.plain)
                 }
@@ -63,7 +63,7 @@ struct WhatsNewView: View {
 
     /// See-through, so the glass behind it stays visible.
     private func card(_ icon: String, _ title: String, _ text: String) -> some View {
-        rule(icon, title, text)
+        rule(icon, title, text, color: .primary)
             .padding(18)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Palette.tint.opacity(0.14), in: .rect(cornerRadius: 20))

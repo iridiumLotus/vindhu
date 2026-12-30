@@ -337,13 +337,10 @@ struct ChatView: View {
                             .accessibilityHint("See profile")
                         }
                         Button { aboutCheck = true } label: {
-                            // Easier to hit than the small words are high, without taking taps from the name.
+                            // Easier to hit than the small words are high. Negative padding doesn't work in a toolbar.
                             VerifiedBadge(verified: verified)
-                                .padding(.bottom, 12)
-                                .padding(.trailing, 24)
+                                .frame(minHeight: 22, alignment: .top)
                                 .contentShape(.rect)
-                                .padding(.bottom, -12)
-                                .padding(.trailing, -24)
                         }
                         .accessibilityHint("What this means")
                     }
