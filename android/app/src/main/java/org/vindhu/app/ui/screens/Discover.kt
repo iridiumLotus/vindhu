@@ -270,9 +270,10 @@ fun DiscoverScreen(
         if (openId == p.id) openId = null
     }
     val words = ContactWords(friends)
-    fun interest(p: Profile) {
+    var asking by rememberSaveable(stateSaver = ProfileSaver) { mutableStateOf<Profile?>(null) }
+    fun interest(p: Profile, question: String?) {
         scope.launch {
-            runCatching { repo.sendInterest(p.id) }
+            runCatching { repo.sendInterest(p.id, question) }
                 .onSuccess {
                     remove(p)
                     if (it.status == "matched") onMatch()
@@ -382,7 +383,7 @@ fun DiscoverScreen(
                         }
                         ProfileCard(
                             profile = p,
-                            onInterest = { interest(p) },
+                            onInterest = { asking = p },
                             onFavorite = { favorite(p, it) },
                             onHide = { hide(p) },
                             onBlock = { block(p) },
@@ -401,7 +402,7 @@ fun DiscoverScreen(
         ProfileDetail(
             profile = p,
             onDismiss = { openId = null },
-            onInterest = { interest(p) },
+            onInterest = { asking = p },
             onFavorite = { favorite(p, it) },
             onHide = { hide(p) },
             onReport = { reporting = p },
@@ -409,6 +410,8 @@ fun DiscoverScreen(
             notices = snackbar,
         )
     }
+
+    asking?.let { p -> QuestionSheet(p, onDismiss = { asking = null }) { interest(p, it) } }
 
     reporting?.let { p ->
         ReportDialog(p, onDismiss = { reporting = null }) { blocked, message ->

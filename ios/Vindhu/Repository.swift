@@ -17,7 +17,8 @@ protocol VindhuRepository: AnyObject {
     func setCheckedOnly(_ on: Bool) async throws
     /// `cursor` is the previous page's `nextCursor`; nil starts from the top.
     func discover(_ filter: DiscoverFilter, cursor: String?) async throws -> DiscoverPage
-    func sendInterest(_ id: String) async throws -> InterestResult
+    /// `question`: what to ask along with it, if anything.
+    func sendInterest(_ id: String, question: String?) async throws -> InterestResult
     func interests(_ box: InterestBox) async throws -> [Interest]
     func accept(_ id: String) async throws -> InterestResult
     func decline(_ id: String) async throws
@@ -57,7 +58,7 @@ final class RemoteRepository: VindhuRepository {
     func startIdCheck(fullName: String) async throws -> IdCheck { try await api.startIdCheck(fullName: fullName) }
     func setCheckedOnly(_ on: Bool) async throws { try await api.setCheckedOnly(on) }
     func discover(_ filter: DiscoverFilter, cursor: String?) async throws -> DiscoverPage { try await api.discover(filter, cursor: cursor) }
-    func sendInterest(_ id: String) async throws -> InterestResult { try await api.sendInterest(id) }
+    func sendInterest(_ id: String, question: String?) async throws -> InterestResult { try await api.sendInterest(id, question: question) }
     func interests(_ box: InterestBox) async throws -> [Interest] { try await api.interests(box) }
     func accept(_ id: String) async throws -> InterestResult { try await api.accept(id) }
     func decline(_ id: String) async throws { try await api.decline(id) }
@@ -103,7 +104,8 @@ final class DemoRepository: VindhuRepository {
     private var profiles = DemoData.profiles
     private var friendProfiles = DemoData.friendProfiles
     private var favoriteIds: Set<String> = [DemoData.profiles[1].id]
-    private var sent: Set<String> = []
+    /// What I asked with each interest I sent; empty for nothing.
+    private var sent: [String: String] = [:]
     private var received = DemoData.received
     private var receivedAsFriend = [Interest(profile: DemoData.friendProfiles[2], status: "pending", sentAt: "")]
     private var matchList = DemoData.matches
@@ -138,7 +140,7 @@ final class DemoRepository: VindhuRepository {
                         atoll: i.atoll, island: i.island, job: i.job, education: i.education, heightCm: i.heightCm,
                         maritalStatus: i.maritalStatus, about: i.about, lookingFor: i.lookingFor,
                         nameHidden: i.nameHidden, art: i.art, artHue: i.artHue, birthDate: i.birthDate,
-                        details: i.details ?? myProfile?.details, interests: i.interests ?? myProfile?.interests)
+                        details: i.details ?? myProfile?.details, interests: i.interests ?? myProfile?.interests, answers: i.answers ?? myProfile?.answers)
         p.paused = myProfile?.paused ?? false
         p.idChecked = myProfile?.idChecked
         p.checkedOnly = myProfile?.checkedOnly
@@ -177,7 +179,7 @@ final class DemoRepository: VindhuRepository {
         let matched = Set(matchList.map(\.profile.id))
         let page: [Profile] = (myProfile?.friends == true ? friendProfiles : profiles)
             .filter { p in !receivedAsFriend.contains { $0.profile.id == p.id } }
-            .filter { !sent.contains($0.id) && !hidden.contains($0.id) && !matched.contains($0.id) }
+            .filter { sent[$0.id] == nil && !hidden.contains($0.id) && !matched.contains($0.id) }
             .filter { (f.minAge...f.maxAge).contains($0.age) }
             .filter { myProfile?.checkedOnly != true || $0.idChecked == true }
             .filter { f.atoll == nil || $0.atoll == f.atoll }
@@ -187,9 +189,9 @@ final class DemoRepository: VindhuRepository {
         return DiscoverPage(profiles: page, nextCursor: nil)
     }
 
-    func sendInterest(_ id: String) async throws -> InterestResult {
+    func sendInterest(_ id: String, question: String?) async throws -> InterestResult {
         await pause()
-        sent.insert(id)
+        sent[id] = question ?? ""
         return InterestResult(status: "sent")
     }
 
@@ -197,7 +199,7 @@ final class DemoRepository: VindhuRepository {
         await pause()
         switch box {
         case .received: return waiting
-        case .sent: return (myProfile?.friends == true ? friendProfiles : profiles).filter { sent.contains($0.id) }.map { Interest(profile: $0, status: "pending", sentAt: "") }
+        case .sent: return (myProfile?.friends == true ? friendProfiles : profiles).filter { sent[$0.id] != nil }.map { Interest(profile: $0, status: "pending", sentAt: "", question: sent[$0.id]) }
         }
     }
 
@@ -205,7 +207,7 @@ final class DemoRepository: VindhuRepository {
         await pause()
         guard let i = waiting.firstIndex(where: { $0.profile.id == id }) else { return InterestResult(status: "declined") }
         let interest = waiting.remove(at: i)
-        let m = Match(id: "m-\(id)", profile: interest.profile, matrixUserId: "@demo-\(id):vindhu.local", roomId: nil, matchedAt: "")
+        let m = Match(id: "m-\(id)", profile: interest.profile, matrixUserId: "@demo-\(id):vindhu.local", roomId: nil, matchedAt: "", theirQuestion: interest.question)
         matchList.insert(m, at: 0)
         return InterestResult(status: "matched", matchId: m.id)
     }
@@ -221,7 +223,7 @@ final class DemoRepository: VindhuRepository {
         declined.removeAll { $0.profile.id == id }
         hidden.remove(id)
     }
-    func withdrawInterest(_ id: String) async throws { await pause(); sent.remove(id) }
+    func withdrawInterest(_ id: String) async throws { await pause(); sent[id] = nil }
     func setFavorite(_ id: String, _ on: Bool) async throws { if on { favoriteIds.insert(id) } else { favoriteIds.remove(id) } }
     func favorites() async throws -> [Profile] { (myProfile?.friends == true ? friendProfiles : profiles).filter { favoriteIds.contains($0.id) } }
     func matches() async throws -> [Match] { await pause(); return matchList }
@@ -291,7 +293,9 @@ enum DemoData {
                 job: "Teacher", education: "Degree", heightCm: 160, maritalStatus: "never_married",
                 about: "Happiest by the sea with a good book. Teaching is my calling, and family comes first.",
                 details: ["smoking": "no", "children": "none", "wantsChildren": "yes", "moveIsland": "maybe", "livesWith": "family", "schedule": "early"],
-                interests: ["reading", "snorkelling", "baking", "travel"], idChecked: true),
+                interests: ["reading", "snorkelling", "baking", "travel"],
+                answers: [Answer(question: "matters_most", answer: "Kindness when things are hard, not only when they're easy."),
+                          Answer(question: "free_day", answer: "Baking for my nieces, then a swim before sunset.")], idChecked: true),
         Profile(id: "p2", displayName: "Mariyam", gender: "female", age: 27, atoll: "Seenu", island: "Hithadhoo",
                 job: "Nurse", education: "Diploma", heightCm: 158, maritalStatus: "never_married",
                 about: "Night shifts taught me patience. Family means everything to me. I make the best mas huni on Addu."),
@@ -312,7 +316,7 @@ enum DemoData {
     static let received: [Interest] = [
         Interest(profile: Profile(id: "r1", displayName: "Nashwa", gender: "female", age: 27, atoll: "Laamu", island: "Gan",
                                   job: "Pharmacist", education: "Degree", heightCm: 159, maritalStatus: "never_married",
-                                  about: "Simple, honest and close to my family."), status: "pending", sentAt: ""),
+                                  about: "Simple, honest and close to my family."), status: "pending", sentAt: "", question: "happy_home"),
         Interest(profile: Profile(id: "r2", displayName: "Raheema", gender: "female", age: 30, atoll: "Raa", island: "Ungoofaaru",
                                   job: "Island council officer", education: "Diploma", heightCm: 161, maritalStatus: "widowed",
                                   about: "Strong faith, warm heart. Looking for a respectful, patient partner."), status: "pending", sentAt: ""),

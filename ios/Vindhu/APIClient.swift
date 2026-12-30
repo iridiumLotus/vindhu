@@ -136,7 +136,9 @@ final class APIClient: @unchecked Sendable {
 
     private static let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
 
-    func sendInterest(_ id: String) async throws -> InterestResult { try await post("/v1/interests/\(id)") }
+    func sendInterest(_ id: String, question: String?) async throws -> InterestResult {
+        try await send("POST", "/v1/interests/\(id)", question.map { ["question": $0] } ?? [:])
+    }
     func interests(_ box: InterestBox) async throws -> [Interest] {
         let r: InterestsResponse = try await get("/v1/interests?box=\(box.rawValue)")
         return r.interests

@@ -34,6 +34,7 @@ struct ProfileEditView: View {
     @State private var about = ""
     @State private var details: [String: String] = [:]
     @State private var interests: [String] = []
+    @State private var shortAnswers: [Answer] = []
     @State private var busy = false
     @State private var error: String?
     @State private var mismatch: String?
@@ -92,8 +93,14 @@ struct ProfileEditView: View {
         all.append(artHue.map(String.init) ?? "")
         all += details.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
         all += interests.sorted()
+        all += shortAnswers.map { "\($0.question)=\($0.answer)" }
         return all.joined(separator: "\u{1F}")
     }
+
+    private var prompts: [(String, String)] { answerPrompts(friends: seeking == "friendship" && !friendshipUnanswered) }
+
+    /// The short answers that go with what they're looking for now.
+    private var offeredAnswers: [Answer] { shortAnswers.filter { a in prompts.contains { $0.0 == a.question } } }
 
     private var changed: Bool { loadedAnswers != nil && loadedAnswers != answers }
 
@@ -312,13 +319,13 @@ struct ProfileEditView: View {
                 }
                 // Sign-up stays short: these are offered once the profile exists, with no nagging to finish them.
                 if existing != nil {
+                    inYourWords
                     VStack(alignment: .leading, spacing: 2) {
                         Text("More about you").font(.headline)
                         Text("All optional. Tap an answer again to clear it.").font(.subheadline).foregroundStyle(Palette.muted)
                     }
                     .padding(.horizontal, 6)
                     .padding(.top, 10)
-                    .id("more")
                     ForEach(detailFields, id: \.key) { f in
                         field(f.label, "") { Choices(options: f.options.map { ($0.value, $0.choice) }, selection: detailBinding(f.key)) }
                     }
@@ -368,6 +375,43 @@ struct ProfileEditView: View {
         .englishLetters($about, saved: existing?.about)
     }
 
+    /// Short answers to questions of their choice.
+    @ViewBuilder
+    private var inYourWords: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("In your words").font(.headline)
+            Text("Answer up to three. It helps people see who you are.").font(.subheadline).foregroundStyle(Palette.muted)
+        }
+        .padding(.horizontal, 6)
+        .padding(.top, 10)
+        .id("more")
+        ForEach(offeredAnswers, id: \.question) { a in
+            ShortAnswerField(prompt: prompts.first { $0.0 == a.question }?.1 ?? "", saved: existing?.answers?.first { $0.question == a.question }?.answer,
+                             text: answerBinding(a.question)) { shortAnswers.removeAll { $0.question == a.question } }
+        }
+        let left = prompts.filter { p in !shortAnswers.contains { $0.question == p.0 } }
+        if offeredAnswers.count < maxAnswers && !left.isEmpty {
+            Menu {
+                ForEach(left, id: \.0) { question, prompt in
+                    // One that isn't offered now makes room for it.
+                    Button(prompt) { shortAnswers = offeredAnswers + [Answer(question: question, answer: "")] }
+                }
+            } label: {
+                Label("Choose a question", systemImage: "plus")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Palette.of(scheme).accent)
+                    .frame(maxWidth: .infinity, minHeight: 52)
+                    .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Palette.of(scheme).accent.opacity(0.6), style: StrokeStyle(lineWidth: 1.5, dash: [6, 5])))
+                    .contentShape(.rect)
+            }
+        }
+    }
+
+    private func answerBinding(_ question: String) -> Binding<String> {
+        Binding(get: { shortAnswers.first { $0.question == question }?.answer ?? "" },
+                set: { new in if let i = shortAnswers.firstIndex(where: { $0.question == question }) { shortAnswers[i].answer = new } })
+    }
+
     private var leaveButtons: some View {
         HStack(spacing: 32) {
             Button("Sign out") { model.signOut() }
@@ -411,6 +455,7 @@ struct ProfileEditView: View {
         about = p.about
         details = p.details ?? [:]
         interests = p.interests ?? []
+        shortAnswers = p.answers ?? []
         // Read back once these are set.
         DispatchQueue.main.async { loadedAnswers = answers }
     }
@@ -420,11 +465,13 @@ struct ProfileEditView: View {
         busy = true
         error = nil
         defer { busy = false }
+        let written = offeredAnswers.map { Answer(question: $0.question, answer: $0.answer.trimmed) }.filter { !$0.answer.isEmpty }
         let input = ProfileInput(displayName: name.trimmed, gender: gender, birthDate: Self.isoDay.string(from: birthDate),
                                  atoll: atoll, island: island.trimmed, job: job.trimmed, education: education.trimmed,
                                  heightCm: heightSet ? Int(height) : nil, maritalStatus: marital, about: about.trimmed,
                                  lookingFor: seeking, nameHidden: nameHidden, art: art, artHue: artHue,
                                  details: existing == nil ? nil : details, interests: existing == nil ? nil : interests,
+                                 answers: existing == nil ? nil : written,
                                  friendsOwnGender: !friendshipUnanswered)
         do {
             let saved = try await model.repository.saveProfile(input)
@@ -441,6 +488,44 @@ struct ProfileEditView: View {
         } catch {
             self.error = "Couldn't save. Try again."
         }
+    }
+}
+
+/// One of the short answers on the form, on a card of its own.
+private struct ShortAnswerField: View {
+    var prompt: String
+    var saved: String?
+    @Binding var text: String
+    var onRemove: () -> Void
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Text(prompt).font(.subheadline.weight(.semibold)).foregroundStyle(Palette.of(scheme).accent)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button(action: onRemove) {
+                    Image(systemName: "xmark").font(.footnote.weight(.semibold)).foregroundStyle(Palette.muted).frame(width: 44, height: 44).contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Remove: \(prompt)")
+            }
+            TextField("Your answer", text: $text, axis: .vertical)
+                .lineLimit(2...6)
+                .limited($text, to: answerLength)
+                .englishLetters($text, saved: saved)
+                // Shown as one paragraph.
+                .onChange(of: text) { _, new in if new.contains("\n") { text = new.replacingOccurrences(of: "\n", with: " ") } }
+                .accessibilityLabel(prompt)
+                .padding(.trailing, 16)
+            Text("\(text.utf16.count) / \(answerLength)").font(.caption).monospacedDigit().foregroundStyle(Palette.muted)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .padding(.trailing, 16)
+                .accessibilityLabel("\(text.utf16.count) of \(answerLength) characters")
+        }
+        .padding(.leading, 16)
+        .padding(.bottom, 12)
+        .surface(16)
     }
 }
 

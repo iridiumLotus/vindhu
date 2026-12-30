@@ -54,6 +54,10 @@ private object Men {
             art = 0,
             details = mapOf("smoking" to "no", "children" to "none", "wantsChildren" to "yes", "moveIsland" to "maybe", "livesWith" to "family", "schedule" to "early"),
             interests = listOf("reading", "snorkelling", "baking", "travel"),
+            answers = listOf(
+                Answer("matters_most", "Kindness when things are hard, not only when they're easy."),
+                Answer("free_day", "Baking for my nieces, then a swim before sunset."),
+            ),
             idChecked = true,
         ),
         Profile(
@@ -87,7 +91,7 @@ private object Men {
         Interest(
             Profile("r1", "Nashwa", "female", 27, "Laamu", "Gan", "Pharmacist", "Degree", 159, "never_married",
                 "Simple, honest and close to my family.", art = 6),
-            "pending", "2026-11-29T07:40:00Z",
+            "pending", "2026-11-29T07:40:00Z", "happy_home",
         ),
         Interest(
             Profile("r2", "Raheema", "female", 30, "Raa", "Ungoofaaru", "Island council officer", "Diploma", 161, "widowed",
@@ -156,6 +160,10 @@ private object Women {
             art = 5,
             details = mapOf("smoking" to "no", "children" to "none", "wantsChildren" to "yes", "moveIsland" to "yes", "exercise" to "often"),
             interests = listOf("fishing", "diving", "football", "cooking"),
+            answers = listOf(
+                Answer("family_says", "The one who fixes everything, and burns the rice."),
+                Answer("home_feels_right", "There's garudhiya on the table and everyone's back from work."),
+            ),
         ),
         Profile(
             "w2", "Hassan", "male", 29, "Kaafu", "Malé", "Architect", "Master's", 175, "never_married",

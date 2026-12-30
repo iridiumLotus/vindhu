@@ -132,6 +132,8 @@ struct ProfileDetailView: View {
     /// After a report: whether they were blocked too, and what to tell the user. Nil hides Report.
     var onReported: ((Bool, String) -> Void)?
     var onBlock: (() -> Void)?
+    /// A question that came with the interest: who asks, and which.
+    var asked: (who: String, question: String)?
     /// Messages from the screen underneath, which would be covered by this one.
     var notices: Notices?
 
@@ -200,6 +202,23 @@ struct ProfileDetailView: View {
                 .padding(20)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .surface(20)
+                if let asked { QuestionNote(who: asked.who, question: asked.question) }
+                ForEach(profile.answers ?? [], id: \.question) { a in
+                    if let prompt = allPrompts.first(where: { $0.0 == a.question })?.1 {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(prompt).font(.subheadline.weight(.medium)).foregroundStyle(Palette.muted)
+                            Text(a.answer)
+                                .multilineTextAlignment(.leading)
+                                .contentDirection(of: a.answer)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 16)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .surface(20)
+                        .accessibilityElement(children: .combine)
+                    }
+                }
                 let facts = profile.detailFacts
                 let interests = (profile.interests ?? []).compactMap(interestLabel)
                 if !facts.isEmpty || !interests.isEmpty {

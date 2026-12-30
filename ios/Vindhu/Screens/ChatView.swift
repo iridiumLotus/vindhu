@@ -218,6 +218,8 @@ struct ChatView: View {
                             .foregroundStyle(Palette.muted)
                             .padding(.horizontal, 24)
                     }
+                    QuestionNote(who: "\(current.profile.displayName) asked you", question: current.theirQuestion).padding(.top, 8)
+                    QuestionNote(who: "You asked", question: current.myQuestion).padding(.top, 8)
                 }
                 .multilineTextAlignment(.center)
                 .padding(.bottom, 12)
@@ -737,9 +739,12 @@ struct ChatView: View {
     private func replyBar(_ m: ChatMessage?) -> some View {
         HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(m.map { $0.isOwn ? "Replying to yourself" : "Replying to \(current.profile.displayName)" } ?? "Replying to an earlier message")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(Palette.of(scheme).accent)
+                // While the chat is still loading nothing is said yet.
+                if m != nil || !messages.isEmpty {
+                    Text(m.map { $0.isOwn ? "Replying to yourself" : "Replying to \(current.profile.displayName)" } ?? "Replying to an earlier message")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Palette.of(scheme).accent)
+                }
                 if let m { Text(m.quote).font(.footnote).foregroundStyle(Palette.muted) }
             }
             .lineLimit(1)

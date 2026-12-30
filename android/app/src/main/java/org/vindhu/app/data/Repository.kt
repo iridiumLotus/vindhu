@@ -18,7 +18,8 @@ interface VindhuRepository {
     suspend fun setCheckedOnly(on: Boolean)
     /** One page of people; pass the page's [DiscoverPage.nextCursor] back for the next one. */
     suspend fun discover(filter: DiscoverFilter, cursor: String? = null): DiscoverPage
-    suspend fun sendInterest(userId: String): InterestResult
+    /** [question]: what to ask along with it, if anything. */
+    suspend fun sendInterest(userId: String, question: String? = null): InterestResult
     suspend fun interests(box: InterestBox): List<Interest>
     suspend fun accept(userId: String): InterestResult
     suspend fun decline(userId: String)
@@ -53,7 +54,7 @@ class RemoteRepository(private val api: ApiClient) : VindhuRepository {
     override suspend fun startIdCheck(fullName: String) = api.startIdCheck(fullName)
     override suspend fun setCheckedOnly(on: Boolean) = api.setCheckedOnly(on)
     override suspend fun discover(filter: DiscoverFilter, cursor: String?) = api.discover(filter, cursor)
-    override suspend fun sendInterest(userId: String) = api.sendInterest(userId)
+    override suspend fun sendInterest(userId: String, question: String?) = api.sendInterest(userId, question)
     override suspend fun interests(box: InterestBox) = api.interests(box)
     override suspend fun accept(userId: String) = api.accept(userId)
     override suspend fun decline(userId: String) = api.decline(userId)
@@ -119,7 +120,8 @@ class DemoRepository : VindhuRepository {
     private val profiles = DemoData.profiles.toMutableList()
     private val friendProfiles = DemoData.friendProfiles.toMutableList()
     private val favorites = mutableSetOf(DemoData.profiles[1].id)
-    private val sent = mutableSetOf<String>()
+    /** What I asked with each interest I sent. */
+    private val sent = mutableMapOf<String, String?>()
     private val received = DemoData.received.toMutableList()
     private val receivedAsFriend = mutableListOf(DemoData.receivedAsFriend)
     private val waiting get() = if (myProfile?.friends == true) receivedAsFriend else received
@@ -141,7 +143,7 @@ class DemoRepository : VindhuRepository {
             job = input.job, education = input.education, heightCm = input.heightCm,
             maritalStatus = input.maritalStatus, about = input.about, birthDate = input.birthDate,
             lookingFor = input.lookingFor, nameHidden = input.nameHidden, art = input.art, artHue = input.artHue,
-            details = input.details ?: myProfile?.details.orEmpty(), interests = input.interests ?: myProfile?.interests.orEmpty(),
+            details = input.details ?: myProfile?.details.orEmpty(), interests = input.interests ?: myProfile?.interests.orEmpty(), answers = input.answers ?: myProfile?.answers.orEmpty(),
             paused = myProfile?.paused ?: false, idChecked = myProfile?.idChecked ?: false, checkedOnly = myProfile?.checkedOnly, fullName = myProfile?.fullName,
             friends = input.lookingFor == "friendship",
         )
@@ -183,9 +185,9 @@ class DemoRepository : VindhuRepository {
         )
     }
 
-    override suspend fun sendInterest(userId: String): InterestResult {
+    override suspend fun sendInterest(userId: String, question: String?): InterestResult {
         pause()
-        sent += userId
+        sent[userId] = question
         return InterestResult("sent")
     }
 
@@ -193,7 +195,7 @@ class DemoRepository : VindhuRepository {
         pause()
         return when (box) {
             InterestBox.Received -> waiting.toList()
-            InterestBox.Sent -> (if (myProfile?.friends == true) friendProfiles else profiles).filter { it.id in sent }.map { Interest(it, "pending", "2026-11-28T10:00:00Z") }
+            InterestBox.Sent -> (if (myProfile?.friends == true) friendProfiles else profiles).filter { it.id in sent }.map { Interest(it, "pending", "2026-11-28T10:00:00Z", sent[it.id]) }
         }
     }
 
@@ -201,7 +203,7 @@ class DemoRepository : VindhuRepository {
         pause()
         val interest = waiting.firstOrNull { it.profile.id == userId } ?: return InterestResult("declined")
         waiting.remove(interest)
-        val match = Match("m-$userId", interest.profile, "@demo-$userId:vindhu.local", null, "2026-11-29T09:00:00Z")
+        val match = Match("m-$userId", interest.profile, "@demo-$userId:vindhu.local", null, "2026-11-29T09:00:00Z", theirQuestion = interest.question)
         matches.add(0, match)
         return InterestResult("matched", match.id)
     }

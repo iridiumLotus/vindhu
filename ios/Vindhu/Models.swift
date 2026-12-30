@@ -25,8 +25,12 @@ struct Profile: Codable, Identifiable, Hashable {
     /// Optional answers keyed by `detailFields` (smoking, children, ...). Optional so older JSON still decodes.
     var details: [String: String]?
     var interests: [String]?
+    /// Up to three short answers, in the order they chose (see `allPrompts`). Nil from a server that doesn't know them.
+    var answers: [Answer]?
     /// In Favourites: "matched", or "sent" when I've already asked them.
     var contact: String?
+    /// In Favourites: their interest already waits for my answer.
+    var askedMe: Bool?
     /// Only on my own profile: I'm taking a break. Nil from a server that doesn't know breaks.
     var paused: Bool?
     /// Has the "Verified" badge. Nil from a server that doesn't know it.
@@ -77,6 +81,11 @@ struct Profile: Codable, Identifiable, Hashable {
     }
 }
 
+struct Answer: Codable, Hashable {
+    var question: String
+    var answer: String
+}
+
 struct ProfileInput: Codable {
     var displayName: String
     var gender: String
@@ -95,6 +104,7 @@ struct ProfileInput: Codable {
     /// Nil keeps what is saved (the sign-up form doesn't ask for these).
     var details: [String: String]?
     var interests: [String]?
+    var answers: [Answer]?
     /// Tells the server that whoever chose "friendship" here was told it's with their own gender. Only when they were: it answers for them.
     var friendsOwnGender: Bool = false
 }
@@ -147,6 +157,8 @@ struct Interest: Codable, Identifiable {
     var profile: Profile
     var status: String
     var sentAt: String
+    /// What was asked along with it, one of `ContactWords.questions`.
+    var question: String?
     var id: String { profile.id }
 }
 
@@ -158,6 +170,9 @@ struct Match: Codable, Identifiable, Hashable {
     var matchedAt: String
     var nameSharedByMe: Bool = false
     var nameSharedByThem: Bool = false
+    /// What one of us asked with the interest that became this match.
+    var myQuestion: String?
+    var theirQuestion: String?
 }
 
 struct InterestResult: Codable {
@@ -501,6 +516,11 @@ struct ContactWords {
     var takeBreak: String { say("Hides you from Discover until you come back. Your matches and chats stay.", "Hides you from Discover until you come back. Your chats stay.") }
     var verifiedOnly: String { say("You and people without the badge can't find each other. Your matches, and interests still waiting for an answer, stay.", "You and people without the badge can't find each other. Your chats, and hellos still waiting for an answer, stay.") }
 
+    /// What can be asked along with it: ready-made ones only. Keep in step with the API's list.
+    var questions: [(String, String)] { friends ? friendQuestions : marriageQuestions }
+    var askHint: String { say("It's sent with your interest. You'll see the answer if you match.", "It's sent with your hello. You'll see the answer if they say hello back.") }
+    var send: String { say("Send interest", "Send hello") }
+
     func acceptTitle(_ name: String) -> String { say("Accept \(name)'s interest?", "Say hello back to \(name)?") }
     func acceptLabel(_ name: String) -> String { say("Accept \(name)", "Say hello back to \(name)") }
     func leaveTitle(_ name: String) -> String { say("Unmatch \(name)?", "Disconnect from \(name)?") }
@@ -522,6 +542,41 @@ struct ContactWords {
         return friendlyMessage(error, fallback: "Couldn't send. Check your connection and try again.")
     }
 }
+
+private let marriageQuestions: [(String, String)] = [
+    ("happy_home", "What does a happy home mean to you?"),
+    ("where_live", "Where would you like to live after marriage?"),
+    ("free_day", "What do you enjoy on a free day?"),
+    ("families", "How should our families be involved?"),
+    ("disagreement", "How do you handle a disagreement?"),
+    ("partner", "What are you looking for in a partner?"),
+]
+
+private let friendQuestions: [(String, String)] = [
+    ("free_day", "What do you enjoy on a free day?"),
+    ("reading_watching", "What are you reading or watching now?"),
+    ("island", "Which island do you love most?"),
+    ("talk_for_hours", "What could you talk about for hours?"),
+]
+
+/// The words of a question someone sent. Nil for one this version doesn't know: then it isn't shown.
+func questionText(_ id: String?) -> String? { (marriageQuestions + friendQuestions).first { $0.0 == id }?.1 }
+
+let maxAnswers = 3
+let answerLength = 150
+
+/// What the short answers on a profile are to. Keep in step with the API's list.
+let allPrompts: [(String, String)] = [
+    ("matters_most", "What matters most to me in a marriage"),
+    ("free_day", "On a free day you'll find me"),
+    ("family_says", "My family would say I'm"),
+    ("home_feels_right", "A home feels right when"),
+    ("grateful_for", "I'm grateful for"),
+    ("love_to_learn", "I'd love to learn"),
+]
+
+/// The ones to choose from. The one about marriage isn't for people looking for friends.
+func answerPrompts(friends: Bool) -> [(String, String)] { friends ? allPrompts.filter { $0.0 != "matters_most" } : allPrompts }
 
 /// What to ask before saving when status and "looking for" don't fit together; nil when they do.
 func statusMismatch(gender: String, maritalStatus: String, lookingFor: String) -> String? {

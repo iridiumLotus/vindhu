@@ -47,6 +47,9 @@ struct DiscoverView: View {
     @State private var shownFilter: DiscoverFilter?
     @State private var loadedAt = Date.distantPast
     @State private var openId: String?
+    /// Whom a question can be asked before the interest goes.
+    @State private var asking: Profile?
+    @Environment(\.viewer) private var viewer
 
     /// What the people shown here can be looking for: they're the opposite gender.
     /// Not friendship: those are only shown to each other, so there's nothing to choose between.
@@ -94,7 +97,7 @@ struct DiscoverView: View {
                         ForEach(profiles) { p in
                             ProfileCard(
                                 profile: p,
-                                onInterest: { Task { await sendInterest(p) } },
+                                onInterest: { asking = p },
                                 onFavorite: { on in Task { await setFavorite(p, on) } },
                                 onBlock: { Task { await block(p) } },
                                 onHide: { Task { await hide(p) } },
@@ -145,11 +148,12 @@ struct DiscoverView: View {
             FilterSheet(filter: filter, seekingOptions: seekingOptions, showsMen: myGender == "female" && !friends, onApply: apply)
                 .presentationDetents([.large])
         }
+        .askingQuestion($asking, viewer: viewer?.wrappedValue) { p, question in Task { await sendInterest(p, question) } }
         .navigationDestination(item: $openId) { id in
             if let p = profiles.first(where: { $0.id == id }) {
                 ProfileDetailView(
                     profile: p,
-                    onInterest: { Task { await sendInterest(p) } },
+                    onInterest: { asking = p },
                     onFavorite: { on in Task { await setFavorite(p, on) } },
                     onHide: { Task { await hide(p) } },
                     onReported: { blocked, message in reported(p, blocked: blocked, message) },
@@ -165,6 +169,7 @@ struct DiscoverView: View {
             nextCursor = nil
             moreError = nil
             openId = nil
+            asking = nil
             loading = true
         }
         // Not under an open profile: it would close.
@@ -284,10 +289,10 @@ struct DiscoverView: View {
         if wasLast { Task { await loadMore() } }
     }
 
-    private func sendInterest(_ p: Profile) async {
+    private func sendInterest(_ p: Profile, _ question: String?) async {
         let words = ContactWords(friends: friends)
         do {
-            let r = try await model.repository.sendInterest(p.id)
+            let r = try await model.repository.sendInterest(p.id, question: question)
             remove(p)
             if r.status == "matched" { onMatch() }
             notices.show(r.status == "matched" ? words.matched : words.sent)

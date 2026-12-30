@@ -142,6 +142,11 @@ class ContactWords(val friends: Boolean) {
     val takeBreak get() = say("Hides you from Discover until you come back. Your matches and chats stay.", "Hides you from Discover until you come back. Your chats stay.")
     val verifiedOnly get() = say("You and people without the badge can't find each other. Your matches, and interests still waiting for an answer, stay.", "You and people without the badge can't find each other. Your chats, and hellos still waiting for an answer, stay.")
 
+    /** What can be asked along with it: ready-made ones only. Keep in step with the API's list. */
+    val questions get() = if (friends) FriendQuestions else MarriageQuestions
+    val askHint get() = say("It's sent with your interest. You'll see the answer if you match.", "It's sent with your hello. You'll see the answer if they say hello back.")
+    val send get() = say("Send interest", "Send hello")
+
     fun acceptTitle(name: String) = say("Accept ${name}'s interest?", "Say hello back to $name?")
     fun acceptLabel(name: String) = say("Accept $name", "Say hello back to $name")
     fun leaveTitle(name: String) = say("Unmatch $name?", "Disconnect from $name?")
@@ -154,6 +159,41 @@ class ContactWords(val friends: Boolean) {
         else -> null
     }
 }
+
+private val MarriageQuestions = listOf(
+    "happy_home" to "What does a happy home mean to you?",
+    "where_live" to "Where would you like to live after marriage?",
+    "free_day" to "What do you enjoy on a free day?",
+    "families" to "How should our families be involved?",
+    "disagreement" to "How do you handle a disagreement?",
+    "partner" to "What are you looking for in a partner?",
+)
+
+private val FriendQuestions = listOf(
+    "free_day" to "What do you enjoy on a free day?",
+    "reading_watching" to "What are you reading or watching now?",
+    "island" to "Which island do you love most?",
+    "talk_for_hours" to "What could you talk about for hours?",
+)
+
+/** The words of a question someone sent. Null for one this version doesn't know: then it isn't shown. */
+fun questionText(id: String?): String? = (MarriageQuestions + FriendQuestions).firstOrNull { it.first == id }?.second
+
+const val MAX_ANSWERS = 3
+const val ANSWER_LENGTH = 150
+
+/** What the short answers on a profile are to. Keep in step with the API's list. */
+val AnswerPrompts = listOf(
+    "matters_most" to "What matters most to me in a marriage",
+    "free_day" to "On a free day you'll find me",
+    "family_says" to "My family would say I'm",
+    "home_feels_right" to "A home feels right when",
+    "grateful_for" to "I'm grateful for",
+    "love_to_learn" to "I'd love to learn",
+)
+
+/** The ones to choose from. The one about marriage isn't for people looking for friends. */
+fun answerPrompts(friends: Boolean) = if (friends) AnswerPrompts.filter { it.first != "matters_most" } else AnswerPrompts
 
 /** The gender of the person using the app. Empty outside the tabs. */
 val LocalMyGender = staticCompositionLocalOf { "" }

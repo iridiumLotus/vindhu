@@ -28,10 +28,15 @@ struct InterestsView: View {
     @State private var loadedTab: String?
     @State private var openId: String?
     @State private var accepting: Profile?
+    @State private var asking: Profile?
+    /// What was asked with the interests in this list, by person.
+    @State private var questions: [String: String] = [:]
 
     private var words: ContactWords { ContactWords(friends: friends) }
 
-    var body: some View { acceptQuestion(list) }
+    var body: some View {
+        acceptQuestion(list).askingQuestion($asking, viewer: viewer?.wrappedValue) { p, question in Task { await interest(p, question) } }
+    }
 
     private var list: some View {
         ScrollView {
@@ -68,6 +73,7 @@ struct InterestsView: View {
             rows = []
             openId = nil
             accepting = nil
+            asking = nil
             loadedTab = nil
             loading = true
         }
@@ -90,14 +96,17 @@ struct InterestsView: View {
         switch tab {
         case "received":
             ProfileDetailView(profile: p, onAccept: { Task { await accept(p) } }, onDecline: { Task { await decline(p) } },
-                              onReported: { reported(p, blocked: $0, $1) }, onBlock: { Task { await block(p) } }, notices: notices)
+                              onReported: { reported(p, blocked: $0, $1) }, onBlock: { Task { await block(p) } },
+                              asked: questions[p.id].map { ("\(p.displayName) asks", $0) }, notices: notices)
         case "sent":
             ProfileDetailView(profile: p, onWithdraw: { Task { await withdraw(p) } },
-                              onReported: { reported(p, blocked: $0, $1) }, onBlock: { Task { await block(p) } }, notices: notices)
+                              onReported: { reported(p, blocked: $0, $1) }, onBlock: { Task { await block(p) } },
+                              asked: questions[p.id].map { ("You asked", $0) }, notices: notices)
         default:
             ProfileDetailView(profile: { var f = p; f.favorite = true; return f }(),
-                              // Not to someone already asked or matched.
-                              onInterest: p.contact == nil ? { Task { await interest(p) } } : nil,
+                              // Not to someone already asked or matched. Nor a question to someone whose interest
+                              // is waiting: that's a match at once.
+                              onInterest: p.contact == nil ? { if p.askedMe == true { Task { await interest(p, nil) } } else { asking = p } } : nil,
                               onFavorite: { on in if !on { Task { await unfavourite(p) } } },
                               onReported: { reported(p, blocked: $0, $1) }, onBlock: { Task { await block(p) } }, notices: notices)
         }
@@ -174,10 +183,10 @@ struct InterestsView: View {
         }
     }
 
-    private func interest(_ p: Profile) async {
+    private func interest(_ p: Profile, _ question: String?) async {
         let between = ContactWords(p, viewer: viewer?.wrappedValue)
         do {
-            let r = try await model.repository.sendInterest(p.id)
+            let r = try await model.repository.sendInterest(p.id, question: question)
             openId = nil
             if let i = rows.firstIndex(where: { $0.id == p.id }) { rows[i].contact = r.status }
             onAnswered(p.id)
@@ -242,43 +251,50 @@ struct InterestsView: View {
 
     private func row(_ p: Profile) -> some View {
         CardRow {
-            // With very large text the buttons go under the words.
-            let layout = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12)) : AnyLayout(HStackLayout(spacing: 12))
-            layout {
-                Avatar(seed: p.id, art: p.art, hue: p.artHue)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(p.displayName).font(.headline).environment(\.layoutDirection, p.displayName.contentDirection)
-                    Text([String(p.age), p.place, p.idChecked == true ? "Verified" : ""].filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(Palette.muted)
-                    if tab == "received" {
-                        Text(statusLine(p)).font(.caption).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
-                    }
-                    if let line = ContactWords(p, viewer: viewer?.wrappedValue).line(p.contact) { Text(line).font(.caption).foregroundStyle(Palette.of(scheme).accent) }
-                    if !p.job.isEmpty { Text(p.job).font(.caption).foregroundStyle(Palette.muted).lineLimit(2) }
-                }
-                Spacer(minLength: 0)
-                if tab != "received" {
-                    Image(systemName: "chevron.right").foregroundStyle(.tertiary)
-                }
-                if tab == "received" {
-                    HStack(spacing: 8) {
-                        Button {
-                            Task { await decline(p) }
-                        } label: { Image(systemName: "xmark").frame(width: 30, height: 30) }
-                            .buttonStyle(.bordered)
-                            .buttonBorderShape(.circle)
-                            .tint(Color.secondary)
-                            .accessibilityLabel("Decline \(p.displayName)")
-                        Button {
-                            accepting = p
-                        } label: { Image(systemName: "checkmark").frame(width: 30, height: 30) }
-                            .buttonStyle(.borderedProminent)
-                            .buttonBorderShape(.circle)
-                            .tint(Palette.tint)
-                            .foregroundStyle(Palette.of(scheme).onAccent)
-                            .accessibilityLabel(words.acceptLabel(p.displayName))
-                    }
-                }
+            VStack(alignment: .leading, spacing: 12) {
+                person(p)
+                if tab != "favourites" { QuestionNote(who: tab == "received" ? "\(p.displayName) asks" : "You asked", question: questions[p.id]) }
+                if tab == "received" { answerButtons(p) }
             }
+        }
+    }
+
+    private func answerButtons(_ p: Profile) -> some View {
+        // With very large text one goes under the other.
+        let layout = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 10))
+        return layout {
+            Button { Task { await decline(p) } } label: { wide("Decline") }
+                .buttonStyle(.bordered)
+                .tint(Color.secondary)
+                .foregroundStyle(.primary)
+                .accessibilityLabel("Decline \(p.displayName)")
+            Button { accepting = p } label: { wide(words.accept) }
+                .buttonStyle(.borderedProminent)
+                .tint(Palette.tint)
+                .foregroundStyle(Palette.of(scheme).onAccent)
+                .accessibilityLabel(words.acceptLabel(p.displayName))
+        }
+        .buttonBorderShape(.capsule)
+    }
+
+    private func wide(_ title: String) -> some View {
+        Text(title).font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 30)
+    }
+
+    private func person(_ p: Profile) -> some View {
+        HStack(spacing: 12) {
+            Avatar(seed: p.id, art: p.art, hue: p.artHue)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(p.displayName).font(.headline).environment(\.layoutDirection, p.displayName.contentDirection)
+                Text([String(p.age), p.place, p.idChecked == true ? "Verified" : ""].filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(Palette.muted)
+                if tab == "received" {
+                    Text(statusLine(p)).font(.caption).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
+                }
+                if let line = ContactWords(p, viewer: viewer?.wrappedValue).line(p.contact) { Text(line).font(.caption).foregroundStyle(Palette.of(scheme).accent) }
+                if !p.job.isEmpty { Text(p.job).font(.caption).foregroundStyle(Palette.muted).lineLimit(2) }
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right").foregroundStyle(.tertiary)
         }
     }
 
@@ -305,13 +321,15 @@ struct InterestsView: View {
         // Another list was picked meanwhile: that one shows its own progress and result.
         defer { if list == tab, !Task.isCancelled { loading = false } }
         do {
-            let people = switch list {
-            case "received": try await model.repository.interests(.received).map(\.profile)
-            case "sent": try await model.repository.interests(.sent).map(\.profile)
-            default: try await model.repository.favorites()
+            let interests: [Interest] = switch list {
+            case "received": try await model.repository.interests(.received)
+            case "sent": try await model.repository.interests(.sent)
+            default: []
             }
+            let people = list == "favourites" ? try await model.repository.favorites() : interests.map(\.profile)
             guard list == tab, !Task.isCancelled else { return }
             rows = people
+            questions = Dictionary(interests.compactMap { i in i.question.map { (i.profile.id, $0) } }, uniquingKeysWith: { first, _ in first })
             loadedTab = list
             // Withdrawn or gone while their profile was open.
             if let id = openId, !people.contains(where: { $0.id == id }) { openId = nil }

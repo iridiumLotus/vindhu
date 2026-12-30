@@ -1,5 +1,23 @@
 package org.vindhu.app.ui.screens
 
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.width
+import org.vindhu.app.data.Answer
+import org.vindhu.app.ui.MAX_ANSWERS
+import org.vindhu.app.ui.ANSWER_LENGTH
+import org.vindhu.app.ui.answerPrompts
+import androidx.compose.runtime.key
+import androidx.compose.material3.IconButton
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.heightIn
@@ -152,6 +170,8 @@ fun ProfileEditScreen(
     var about by rememberSaveable { mutableStateOf(existing?.about ?: "") }
     var details by rememberSaveable { mutableStateOf(existing?.details ?: emptyMap()) }
     var interests by rememberSaveable { mutableStateOf(existing?.interests ?: emptyList()) }
+    // Pairs, in their order: a map can lose it when the app is closed in between.
+    var shortAnswers by rememberSaveable { mutableStateOf(existing?.answers.orEmpty().map { it.question to it.answer }) }
     var showDate by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -163,10 +183,14 @@ fun ProfileEditScreen(
     // What was chosen, or the first answer while that one isn't offered: tapping Married by mistake doesn't change it for good.
     val lookingFor = (lookingForChoices.firstOrNull { it.first == chosenLookingFor } ?: lookingForChoices.first()).first
 
+    val prompts = answerPrompts(friends = lookingFor == "friendship" && !friendshipUnanswered)
+    /** The short answers that go with what they're looking for now. */
+    val offeredAnswers = shortAnswers.filter { (q) -> prompts.any { it.first == q } }
+
     // Everything on the form, to tell whether leaving would lose something.
     val answers = listOf(
         name, gender, birthDate, atoll, island, job, education, if (heightSet) height.toInt() else null, marital, lookingFor, friendshipUnanswered,
-        nameHidden, art, artHue, about, details.toSortedMap(), interests.sorted(),
+        nameHidden, art, artHue, about, details.toSortedMap(), interests.sorted(), shortAnswers,
     ).toString()
     val loadedAnswers = rememberSaveable { answers }
     var confirmDiscard by remember { mutableStateOf(false) }
@@ -191,7 +215,9 @@ fun ProfileEditScreen(
                     ProfileInput(name.trim(), gender, birthDate, atoll, island.trim(), job.trim(), education.trim(),
                         if (heightSet) height.toInt() else null, marital, about.trim(), lookingFor, nameHidden, art, artHue,
                         details = if (existing != null) details else null,
-                        interests = if (existing != null) interests else null, friendsOwnGender = !friendshipUnanswered),
+                        interests = if (existing != null) interests else null,
+                        answers = if (existing != null) offeredAnswers.filter { it.second.isNotBlank() }.map { (q, a) -> Answer(q, a.trim()) } else null,
+                        friendsOwnGender = !friendshipUnanswered),
                 )
             }.onSuccess(onSaved).onFailure {
                 val refused = it as? ApiException
@@ -379,8 +405,38 @@ fun ProfileEditScreen(
             if (existing != null) {
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    "More about you", style = MaterialTheme.typography.titleMedium, color = palette.text,
+                    "In your words", style = MaterialTheme.typography.titleMedium, color = palette.text,
                     modifier = Modifier.padding(start = 6.dp).onPlaced { moreAt = it.positionInParent().y.toInt() },
+                )
+                Text(
+                    "Answer up to three. It helps people see who you are.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.textMuted,
+                    modifier = Modifier.padding(start = 6.dp, top = 2.dp, bottom = 10.dp),
+                )
+                offeredAnswers.forEach { (question, answer) ->
+                    val prompt = prompts.first { it.first == question }.second
+                    key(question) {
+                        ShortAnswer(prompt, answer, onChange = { new -> shortAnswers = shortAnswers.map { if (it.first == question) question to new else it } }, onRemove = { shortAnswers = shortAnswers.filter { it.first != question } })
+                    }
+                }
+                val left = prompts.filter { p -> shortAnswers.none { it.first == p.first } }
+                if (offeredAnswers.size < MAX_ANSWERS && left.isNotEmpty()) {
+                    var choosing by remember { mutableStateOf(false) }
+                    Box {
+                        AddButton("Choose a question") { choosing = true }
+                        DropdownMenu(choosing, { choosing = false }) {
+                            left.forEach { (question, prompt) ->
+                                // One that isn't offered now makes room for it.
+                                DropdownMenuItem(text = { Text(prompt) }, onClick = { choosing = false; shortAnswers = offeredAnswers + (question to "") })
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(24.dp))
+                Text(
+                    "More about you", style = MaterialTheme.typography.titleMedium, color = palette.text,
+                    modifier = Modifier.padding(start = 6.dp),
                 )
                 Text(
                     "All optional. Tap an answer again to clear it.",
@@ -516,6 +572,57 @@ private fun BirthDatePicker(current: String, onPick: (String) -> Unit, onDismiss
 }
 
 private fun utcDay(millis: Long): LocalDate = Instant.ofEpochMilli(millis).atZone(ZoneOffset.UTC).toLocalDate()
+
+/** One of the short answers on the form, on a card of its own. */
+@Composable
+private fun ShortAnswer(prompt: String, answer: String, onChange: (String) -> Unit, onRemove: () -> Unit) {
+    val palette = LocalPalette.current
+    val style = MaterialTheme.typography.bodyLarge
+    Panel(Modifier.fillMaxWidth().padding(bottom = 10.dp), shape = RoundedCornerShape(16.dp)) {
+        Column(Modifier.padding(start = 16.dp, bottom = 12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(prompt, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, color = palette.accent)
+                IconButton(onRemove) { Icon(Icons.Rounded.Close, "Remove: $prompt", tint = palette.textMuted) }
+            }
+            Box(Modifier.fillMaxWidth().padding(end = 16.dp)) {
+                if (answer.isEmpty()) Text("Your answer", color = palette.textMuted, style = style)
+                BasicTextField(
+                    // Shown as one paragraph.
+                    answer, { onChange(englishLetters(it.replace('\n', ' ')).take(ANSWER_LENGTH)) },
+                    Modifier.fillMaxWidth().semantics { contentDescription = if (answer.isEmpty()) prompt else "$prompt, $answer" },
+                    minLines = 2, textStyle = style.copy(color = palette.text), cursorBrush = SolidColor(palette.accent),
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                )
+            }
+            Text(
+                "${answer.length} / $ANSWER_LENGTH", style = MaterialTheme.typography.labelMedium, color = palette.textMuted, textAlign = TextAlign.End,
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp, end = 16.dp),
+            )
+        }
+    }
+}
+
+/** A dashed outline: room for one more. */
+@Composable
+private fun AddButton(text: String, onClick: () -> Unit) {
+    val palette = LocalPalette.current
+    val line = palette.accent.copy(alpha = 0.6f)
+    Row(
+        Modifier.fillMaxWidth().defaultMinSize(minHeight = 52.dp).clip(RoundedCornerShape(16.dp)).clickable(role = Role.Button, onClick = onClick)
+            .drawBehind {
+                val w = 1.5.dp.toPx()
+                drawRoundRect(
+                    line, Offset(w / 2, w / 2), Size(size.width - w, size.height - w), CornerRadius(16.dp.toPx() - w / 2),
+                    Stroke(w, pathEffect = PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 5.dp.toPx()))),
+                )
+            }.padding(horizontal = 16.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Rounded.Add, contentDescription = null, tint = palette.accent)
+        Spacer(Modifier.width(8.dp))
+        Text(text, style = MaterialTheme.typography.labelLarge, color = palette.accent)
+    }
+}
 
 @Composable
 private fun Field(english: String, dhivehi: String, content: @Composable () -> Unit) {

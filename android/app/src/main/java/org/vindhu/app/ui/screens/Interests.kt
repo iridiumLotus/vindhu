@@ -1,5 +1,9 @@
 package org.vindhu.app.ui.screens
 
+import org.vindhu.app.data.Interest
+import org.vindhu.app.ui.glass.ActionButton
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import org.vindhu.app.ui.LocalMyGender
 import org.vindhu.app.ui.contactWords
 import org.vindhu.app.ui.ContactWords
@@ -70,6 +74,11 @@ import kotlinx.coroutines.CoroutineScope
 import java.util.concurrent.atomic.AtomicBoolean
 import androidx.compose.runtime.DisposableEffect
 
+/** One of the lists, and what was asked with the interests in it, by person. */
+private class Listed(val people: List<Profile>, val questions: Map<String, String> = emptyMap())
+
+private fun List<Interest>.listed() = Listed(map { it.profile }, mapNotNull { i -> i.question?.let { i.profile.id to it } }.toMap())
+
 private enum class InterestTab(val label: String) { Received("Received"), Sent("Sent"), Favourites("Favourites") }
 
 @Composable
@@ -102,15 +111,17 @@ fun InterestsScreen(
     var tab by rememberSaveable { mutableStateOf(InterestTab.Received) }
     val loader = rememberLoader(tab, reload, friends) {
         when (tab) {
-            InterestTab.Received -> repo.interests(InterestBox.Received).map { it.profile }
-            InterestTab.Sent -> repo.interests(InterestBox.Sent).map { it.profile }
-            InterestTab.Favourites -> repo.favorites()
+            InterestTab.Received -> repo.interests(InterestBox.Received).listed()
+            InterestTab.Sent -> repo.interests(InterestBox.Sent).listed()
+            InterestTab.Favourites -> Listed(repo.favorites())
         }
     }
     ReloadOnReturn(loader)
     // The loaded list, which then changes locally as people are accepted, declined or withdrawn.
     val rows = remember { mutableStateListOf<Profile>() }
+    var questions by remember { mutableStateOf(emptyMap<String, String>()) }
     var openId by remember { mutableStateOf<String?>(null) }
+    var asking by rememberSaveable(stateSaver = ProfileSaver) { mutableStateOf<Profile?>(null) }
     var reporting by rememberSaveable(stateSaver = ProfileSaver) { mutableStateOf<Profile?>(null) }
     var accepting by remember { mutableStateOf<Profile?>(null) }
 
@@ -166,10 +177,10 @@ fun InterestsScreen(
                 .onFailure { if (it.isGone) noLongerThere(p) else snackbar.notice(it.userMessage(words.notWithdrawn)) }
         }
     }
-    fun interest(p: Profile) {
+    fun interest(p: Profile, question: String? = null) {
         val between = ContactWords(friends = p.gender == myGender)
         scope.launch {
-            runCatching { repo.sendInterest(p.id) }
+            runCatching { repo.sendInterest(p.id, question) }
                 .onSuccess {
                     openId = null
                     val at = rows.indexOfFirst { row -> row.id == p.id }
@@ -200,12 +211,14 @@ fun InterestsScreen(
         rows.clear()
         openId = null
         accepting = null
+        asking = null
     }
     LaunchedEffect(loader.value) {
         loader.value?.let {
             rows.clear()
-            rows.addAll(it)
-            if (tab == InterestTab.Received) onWaiting(it.isNotEmpty())
+            rows.addAll(it.people)
+            questions = it.questions
+            if (tab == InterestTab.Received) onWaiting(it.people.isNotEmpty())
         }
     }
 
@@ -249,7 +262,8 @@ fun InterestsScreen(
                         ) { openId = p.id },
                         shape = RoundedCornerShape(16.dp),
                     ) {
-                        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
                             Avatar(p.id, art = p.art, hue = p.artHue)
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
@@ -264,13 +278,15 @@ fun InterestsScreen(
                                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
-                            if (tab == InterestTab.Received) {
-                                CircleButton(Icons.Rounded.Close, "Decline ${p.displayName}", { decline(p) })
-                                Spacer(Modifier.width(8.dp))
-                                CircleButton(Icons.Rounded.Check, words.acceptLabel(p.displayName), { accepting = p }, prominent = true)
-                            } else {
-                                Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = palette.textMuted)
+                            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = palette.textMuted)
+                        }
+                        if (tab != InterestTab.Favourites) questions[p.id]?.let { QuestionNote(if (tab == InterestTab.Received) "${p.displayName} asks" else "You asked", it) }
+                        if (tab == InterestTab.Received) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                ActionButton("Decline", { decline(p) }, Modifier.weight(1f).semantics { contentDescription = "Decline ${p.displayName}" })
+                                ActionButton(words.accept, { accepting = p }, Modifier.weight(1f).semantics { contentDescription = words.acceptLabel(p.displayName) }, prominent = true)
                             }
+                        }
                         }
                     }
                 }
@@ -285,22 +301,25 @@ fun InterestsScreen(
         when (tab) {
             InterestTab.Received -> ProfileDetail(
                 p, onDismiss = { openId = null },
-                onAccept = { accept(p) }, onDecline = { decline(p) },
+                onAccept = { accept(p) }, onDecline = { decline(p) }, asked = questions[p.id]?.let { "${p.displayName} asks" to it },
                 onReport = { reporting = p }, onBlock = { block(p) }, notices = snackbar,
             )
             InterestTab.Sent -> ProfileDetail(
                 p, onDismiss = { openId = null },
-                onWithdraw = { withdraw(p) },
+                onWithdraw = { withdraw(p) }, asked = questions[p.id]?.let { "You asked" to it },
                 onReport = { reporting = p }, onBlock = { block(p) }, notices = snackbar,
             )
             InterestTab.Favourites -> ProfileDetail(
                 p.copy(favorite = true), onDismiss = { openId = null },
                 // Not to someone already asked or matched.
-                onInterest = if (p.contact == null) ({ interest(p) }) else null, onFavorite = { if (!it) unfavourite(p) },
+                // Nor a question to someone whose interest is waiting: that's a match at once.
+                onInterest = if (p.contact == null) ({ if (p.askedMe) interest(p) else asking = p }) else null, onFavorite = { if (!it) unfavourite(p) },
                 onReport = { reporting = p }, onBlock = { block(p) }, notices = snackbar,
             )
         }
     }
+
+    asking?.let { p -> QuestionSheet(p, onDismiss = { asking = null }) { interest(p, it) } }
 
     // One tap makes a match, so say who it is and what they're looking for first.
     accepting?.let { p ->

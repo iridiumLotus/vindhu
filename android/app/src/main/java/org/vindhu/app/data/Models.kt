@@ -31,8 +31,12 @@ data class Profile(
     /** Optional answers keyed by [org.vindhu.app.ui.DetailFields] (smoking, children, ...). */
     val details: Map<String, String> = emptyMap(),
     val interests: List<String> = emptyList(),
+    /** Up to three short answers, in the order they chose (see [org.vindhu.app.ui.AnswerPrompts]). */
+    val answers: List<Answer> = emptyList(),
     /** In Favourites: "matched", or "sent" when I've already asked them. */
     val contact: String? = null,
+    /** In Favourites: their interest already waits for my answer. */
+    val askedMe: Boolean = false,
     /** Only on my own profile: I'm taking a break. Null from a server that doesn't know breaks. */
     val paused: Boolean? = null,
     /** Has the "Verified" badge. */
@@ -50,6 +54,9 @@ data class Profile(
     /** In a chat a hidden name can have been shared: then "Name hidden" beside it would be wrong. */
     fun asInChat() = if (displayName == "Anonymous") this else copy(nameHidden = false)
 }
+
+@Serializable
+data class Answer(val question: String, val answer: String)
 
 @Serializable
 data class ProfileInput(
@@ -70,6 +77,7 @@ data class ProfileInput(
     /** Null keeps what is saved (the sign-up form doesn't ask for these). */
     val details: Map<String, String>? = null,
     val interests: List<String>? = null,
+    val answers: List<Answer>? = null,
     /** Tells the server that whoever chose "friendship" here was told it's with their own gender. Only when they were: it answers for them. */
     val friendsOwnGender: Boolean = false,
 )
@@ -117,7 +125,11 @@ data class IdCheck(
 )
 
 @Serializable
-data class Interest(val profile: Profile, val status: String, val sentAt: String)
+data class Interest(
+    val profile: Profile, val status: String, val sentAt: String,
+    /** What was asked along with it, one of [org.vindhu.app.ui.ContactWords.questions]. */
+    val question: String? = null,
+)
 
 @Serializable
 data class Match(
@@ -128,6 +140,9 @@ data class Match(
     val matchedAt: String,
     val nameSharedByMe: Boolean = false,
     val nameSharedByThem: Boolean = false,
+    /** What one of us asked with the interest that became this match. */
+    val myQuestion: String? = null,
+    val theirQuestion: String? = null,
 )
 
 @Serializable

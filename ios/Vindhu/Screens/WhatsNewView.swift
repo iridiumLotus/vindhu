@@ -24,6 +24,9 @@ struct WhatsNewView: View {
             VStack(alignment: .leading, spacing: 20) {
                 Text("What's new").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
                 VStack(spacing: 12) {
+                    card("questionmark.bubble", "Ask a question", "Send a ready-made question with your interest. It's waiting in the chat when you match.")
+                    card("quote.opening", "In your words", "Add up to three short answers to your profile: go to Me and tap Edit profile.")
+                    card("arrowshape.turn.up.left", "Reply to a message", "Hold down a message in a chat to answer that one.")
                     card("person.crop.circle", "Profiles in your chats", "Tap the picture or name at the top of a chat to see their profile again.")
                     card("text.bubble", "Tell us what you think", "Something missing or not working? Go to Me and tap Send feedback.")
                 }

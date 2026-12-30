@@ -421,6 +421,8 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
                                 modifier = Modifier.padding(top = 6.dp, start = 24.dp, end = 24.dp),
                             )
                         }
+                        live.theirQuestion?.let { QuestionNote("${live.profile.displayName} asked you", it, Modifier.padding(top = 14.dp)) }
+                        live.myQuestion?.let { QuestionNote("You asked", it, Modifier.padding(top = 14.dp)) }
                     }
                 }
                 if (match.id in hasEarlier) {
@@ -584,7 +586,8 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
                     Row(Modifier.padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f).padding(vertical = 10.dp)) {
                             Text(
-                                if (m == null) "Replying to an earlier message" else if (m.isOwn) "Replying to yourself" else "Replying to ${live.profile.displayName}",
+                                // While the chat is still loading nothing is said yet.
+                                if (m == null) (if (messages.isEmpty()) "" else "Replying to an earlier message") else if (m.isOwn) "Replying to yourself" else "Replying to ${live.profile.displayName}",
                                 style = MaterialTheme.typography.labelMedium, color = palette.accent, maxLines = 1, overflow = TextOverflow.Ellipsis,
                             )
                             if (m != null) Text(m.quote(), style = MaterialTheme.typography.bodySmall, color = palette.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)

@@ -1,5 +1,8 @@
 package org.vindhu.app.ui.screens
 
+import androidx.compose.material.icons.outlined.QuestionAnswer
+import androidx.compose.material.icons.outlined.FormatQuote
+import androidx.compose.material.icons.automirrored.outlined.Reply
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -67,6 +70,9 @@ fun WhatsNewSheet(onRead: () -> Unit) {
                 Spacer(Modifier.height(16.dp))
                 Panel(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
                     Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+                        Rule(Icons.Outlined.QuestionAnswer, "Ask a question", "Send a ready-made question with your interest. It's waiting in the chat when you match.")
+                        Rule(Icons.Outlined.FormatQuote, "In your words", "Add up to three short answers to your profile: go to Me and tap Edit profile.")
+                        Rule(Icons.AutoMirrored.Outlined.Reply, "Reply to a message", "Hold down a message in a chat to answer that one.")
                         Rule(Icons.Outlined.AccountCircle, "Profiles in your chats", "Tap the picture or name at the top of a chat to see their profile again.")
                         Rule(Icons.AutoMirrored.Outlined.Chat, "Tell us what you think", "Something missing or not working? Go to Me and tap Send feedback.")
                     }

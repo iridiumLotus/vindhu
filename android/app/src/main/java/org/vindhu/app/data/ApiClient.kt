@@ -125,7 +125,8 @@ class ApiClient(
         return get("/v1/discover?minAge=${f.minAge}&maxAge=${f.maxAge}$atoll$marital$seeking$after")
     }
 
-    suspend fun sendInterest(userId: String): InterestResult = post("/v1/interests/$userId")
+    @Serializable data class InterestBody(val question: String?)
+    suspend fun sendInterest(userId: String, question: String?): InterestResult = send("POST", "/v1/interests/$userId", InterestBody(question))
     suspend fun interests(box: InterestBox): List<Interest> =
         get<InterestsResponse>("/v1/interests?box=${box.name.lowercase()}").interests
     suspend fun accept(userId: String): InterestResult = post("/v1/interests/$userId/accept")

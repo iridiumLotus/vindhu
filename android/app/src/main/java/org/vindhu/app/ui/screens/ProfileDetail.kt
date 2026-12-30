@@ -1,5 +1,7 @@
 package org.vindhu.app.ui.screens
 
+import org.vindhu.app.ui.AnswerPrompts
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.material.icons.outlined.WavingHand
 import org.vindhu.app.ui.contactWords
 import androidx.compose.foundation.background
@@ -166,6 +168,8 @@ fun ProfileDetail(
     onHide: (() -> Unit)? = null,
     onReport: (() -> Unit)? = null,
     onBlock: (() -> Unit)? = null,
+    /** A question that came with the interest: who asks, and which. */
+    asked: Pair<String, String>? = null,
     /** Messages about what was tapped here: the page covers the ones on the screen below. */
     notices: SnackbarHostState? = null,
 ) {
@@ -224,6 +228,16 @@ fun ProfileDetail(
                                     modifier = Modifier.weight(1f),
                                 )
                             }
+                        }
+                    }
+                }
+                if (asked != null) QuestionNote(asked.first, asked.second)
+                profile.answers.forEach { a ->
+                    val prompt = AnswerPrompts.firstOrNull { it.first == a.question }?.second ?: return@forEach
+                    Panel(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+                        Column(Modifier.semantics(mergeDescendants = true) {}.padding(horizontal = 20.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(prompt, style = MaterialTheme.typography.labelLarge, color = palette.textMuted)
+                            Text(a.answer, style = MaterialTheme.typography.bodyLarge.merge(ContentDirection), color = palette.text)
                         }
                     }
                 }
