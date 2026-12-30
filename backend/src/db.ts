@@ -14,6 +14,9 @@ pg.types.setTypeParser(pg.types.builtins.DATE, (v) => v);
 
 export function pgDb(url: string): Db {
   const pool = new pg.Pool({ connectionString: url, max: 10 });
+  // A connection can break while nobody uses it, for example when the database restarts. Without a
+  // listener Node ends the whole server then; the pool opens a new connection for the next query anyway.
+  pool.on("error", (e) => console.error(`database connection lost (${e.message})`));
   return {
     async query(sql, params = []) {
       const r = await pool.query(sql, params as unknown[]);
