@@ -1652,3 +1652,23 @@ describe("odd input", () => {
     }
   });
 });
+
+describe("health", () => {
+  it("is only ok while the database answers", async () => {
+    let answer: () => Promise<never[]> = async () => [];
+    let asked = 0;
+    const own = await buildApp({ db: { ...db, query: async (sql: string, params?: unknown[]) => (sql === "SELECT 1" ? (asked++, await answer()) : await db.query(sql, params)) as never }, config, matrix });
+    const health = async () => { const r = await own.inject({ url: "/health" }); return [r.statusCode, r.json()]; };
+    expect(await health()).toEqual([200, { ok: true }]);
+    // One question for everyone who asks within some seconds.
+    await Promise.all([health(), health()]);
+    expect(asked).toBe(1);
+    await own.close();
+
+    answer = async () => { throw new Error("connect ECONNREFUSED 172.29.0.2:5432"); };
+    const broken = await buildApp({ db: { ...db, query: async (sql: string, params?: unknown[]) => (sql === "SELECT 1" ? await answer() : await db.query(sql, params)) as never }, config, matrix });
+    const r = await broken.inject({ url: "/health" });
+    expect([r.statusCode, r.json()]).toEqual([503, { ok: false }]);
+    await broken.close();
+  });
+});

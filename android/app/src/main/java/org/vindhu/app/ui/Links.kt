@@ -42,7 +42,10 @@ internal fun Context.openOnTop(uri: String) {
     }
 }
 
+/** Says whether Vindhu is working. It doesn't run on Vindhu's server, so it opens when that's down. */
+internal const val STATUS_PAGE = "https://status.vindhu.date"
+
 internal fun cannotOpen(uri: String): String =
     if (uri.startsWith("mailto:")) "No email app found. Our address is ${uri.removePrefix("mailto:")}"
-    else if (uri.startsWith("https://vindhu.date")) "No browser found. The page is ${uri.removePrefix("https://")}"
+    else if (uri.startsWith("https://vindhu.date") || uri == STATUS_PAGE) "No browser found. The page is ${uri.removePrefix("https://")}"
     else "No browser found."

@@ -775,7 +775,16 @@ export async function buildApp(deps: AppDeps) {
     [a, b, ...params],
   );
 
-  app.get("/health", async () => ({ ok: true }));
+  // Also asks the database, because without it nothing works. Anyone may call this, so one question
+  // serves everyone for some seconds.
+  let database: Promise<boolean> | null = null;
+  const databaseAnswers = () =>
+    (database ??= new Promise<boolean>((resolve) => {
+      setTimeout(() => (database = null), 5000).unref();
+      setTimeout(() => resolve(false), 3000).unref();
+      db.query("SELECT 1").then(() => resolve(true), () => resolve(false));
+    }));
+  app.get("/health", async (_req, reply) => ((await databaseAnswers()) ? { ok: true } : reply.code(503).send({ ok: false })));
 
   registerAdmin(app, { db, config, mailer, matrix, inTurn, leftHash: (email) => leftHash(email), idChecks });
 

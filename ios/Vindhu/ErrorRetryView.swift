@@ -26,6 +26,12 @@ struct ErrorRetryView: View {
                 Text("Try again").font(.headline).padding(.horizontal, 12).padding(.vertical, 4)
             }
             .buttonStyle(.primary)
+            // Without a connection the page wouldn't open either. It doesn't run on Vindhu's server.
+            if NetworkMonitor.shared.isOnline {
+                Link("Service status", destination: URL(string: "https://status.vindhu.date")!)
+                    .font(.subheadline.weight(.medium))
+                    .padding(.vertical, 8)
+            }
         }
     }
 }

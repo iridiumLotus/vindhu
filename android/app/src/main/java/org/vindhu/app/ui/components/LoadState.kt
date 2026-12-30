@@ -10,6 +10,7 @@ import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
@@ -22,6 +23,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -29,6 +31,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import kotlinx.coroutines.CancellationException
 import org.vindhu.app.data.userMessage
 import org.vindhu.app.ui.LocalContainer
+import org.vindhu.app.ui.STATUS_PAGE
 import org.vindhu.app.ui.glass.ActionButton
 import org.vindhu.app.ui.theme.LocalPalette
 
@@ -116,5 +119,12 @@ fun ErrorRetry(
         Text(message, style = MaterialTheme.typography.bodyMedium, color = palette.textMuted, textAlign = TextAlign.Center)
         Spacer(Modifier.height(20.dp))
         ActionButton("Try again", onRetry)
+        // Without a connection the page wouldn't open either.
+        val online by LocalContainer.current.connectivity.online.collectAsState()
+        if (online) {
+            val uri = LocalUriHandler.current
+            Spacer(Modifier.height(4.dp))
+            TextButton({ uri.openUri(STATUS_PAGE) }) { Text("Service status") }
+        }
     }
 }
