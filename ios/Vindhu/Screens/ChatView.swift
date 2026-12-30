@@ -1157,7 +1157,8 @@ private struct CoveredPhoto: View {
     /// None on one of mine.
     var onReport: (() -> Void)?
 
-    private let reportHeight: CGFloat = 44
+    // Without the Report row the picture gets that room: it's as high as the photo will be.
+    private var reportHeight: CGFloat { onReport == nil ? 0 : 44 }
 
     var body: some View {
         VStack(spacing: 0) {
