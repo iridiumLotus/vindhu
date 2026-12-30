@@ -347,9 +347,16 @@ struct ChatMessage: Identifiable, Equatable {
     static func html(mark: String) -> String { "<a href=\"https://matrix.to/#/\(mark)\"></a>" }
 
     static func mark(html: String?) -> String? {
-        guard let html, let m = html.trimmingCharacters(in: .whitespacesAndNewlines)
-            .wholeMatch(of: #/<a href="https://matrix\.to/\#/([^"<>\s]{1,255}/[0-9a-f]{32})"></a>/#) else { return nil }
-        return String(m.1)
+        // By hand, and nothing long: it runs for every loaded message each time the chat changes.
+        guard let html, html.utf8.count < 1500 else { return nil }
+        let text = html.trimmingCharacters(in: .whitespacesAndNewlines), start = "<a href=\"https://matrix.to/#/", end = "\"></a>"
+        guard text.count > start.count + end.count, text.hasPrefix(start), text.hasSuffix(end) else { return nil }
+        let mark = text.dropFirst(start.count).dropLast(end.count)
+        guard let slash = mark.lastIndex(of: "/") else { return nil }
+        let id = mark[..<slash], hash = mark[mark.index(after: slash)...]
+        guard (1...255).contains(id.count), !id.contains(where: { $0.isWhitespace || "\"<>".contains($0) }),
+              hash.utf8.count == 32, hash.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { return nil }
+        return String(mark)
     }
 }
 
@@ -518,7 +525,7 @@ struct ContactWords {
 
     /// What can be asked along with it: ready-made ones only. Keep in step with the API's list.
     var questions: [(String, String)] { friends ? friendQuestions : marriageQuestions }
-    var askHint: String { say("It's sent with your interest. You'll see the answer if you match.", "It's sent with your hello. You'll see the answer if they say hello back.") }
+    var askHint: String { say("It's sent with your interest. They can answer in the chat if you match.", "It's sent with your hello. They can answer in the chat if they say hello back.") }
     var send: String { say("Send interest", "Send hello") }
 
     func acceptTitle(_ name: String) -> String { say("Accept \(name)'s interest?", "Say hello back to \(name)?") }

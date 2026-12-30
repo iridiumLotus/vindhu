@@ -92,7 +92,7 @@ export function privacyPage(contactEmail: string, siteUrl?: string, idChecksBy?:
     `<h1>Privacy policy</h1>
 <p class="meta">Last updated 30 December 2026</p>
 
-<p>Vindhu is an app for adults who are looking for marriage. This policy explains what we collect, why, and what we can't see. Vindhu is open source, so anyone can check that it does what this page says.</p>
+<p>Vindhu is an app for adults who are looking for a life partner, or for friends. This policy explains what we collect, why, and what we can't see. Vindhu is open source, so anyone can check that it does what this page says.</p>
 
 <h2>Your chats are end-to-end encrypted</h2>
 <p>Messages and photos are encrypted on your phone and can only be decrypted on your match's phone (using the Matrix protocol). Our servers store only encrypted data and <strong>cannot read your messages or see your photos</strong>. Before a photo is sent, the app makes a resized copy, which removes location, camera and other details stored in the photo. So a new phone can read your old chats, the app keeps an encrypted backup of your message keys on our server; only your recovery key can unlock it, and we never see that key.</p>
@@ -104,7 +104,7 @@ export function privacyPage(contactEmail: string, siteUrl?: string, idChecksBy?:
 <tr><td>Which version of our <a href="/terms">terms of use</a> you agreed to, and when</td><td>To know that you agreed, and to ask again if they change.</td></tr>
 <tr><td>Your profile: name, gender, date of birth (shown as age), marital status, what you are looking for, and, if you add them, atoll and island, job, education, height, the "about you" text, your short answers to profile questions, lifestyle answers (such as smoking or wanting children) and interests</td><td>To show your profile to possible matches and to filter who you see. Your exact birth date is never shown to others. You can hide your name: others then see "Anonymous" until you both choose to share names in a chat.</td></tr>
 <tr><td>Whether you're taking a break</td><td>To leave you out of Discover until you come back. We don't tell anyone that you're on a break.</td></tr>
-<tr><td>The day you last used the app</td><td>To leave you out of Discover if you haven't used Vindhu for 60 days, until you come back. We keep only the date, not the time, and never show it to other people.</td></tr>
+<tr><td>The day you last used the app</td><td>To leave you out of Discover, and of other people's favourites, if you haven't used Vindhu for 60 days, until you come back. Your matches and interests that are waiting stay. We keep only the date, not the time, and never show it to other people.</td></tr>
 <tr><td>Interests and the question you choose to send with one, favourites, matches, blocks and people you chose not to see, with timestamps</td><td>To run matching, and so blocked people can't contact you.</td></tr>
 <tr><td>Chat metadata: that a chat exists between two matches, when encrypted messages are sent, and the size of encrypted photo files</td><td>Needed to deliver messages and photos. We can't see what they say or show.</td></tr>
 <tr><td>Reports you send, including any messages you choose to attach</td><td>To keep people safe. Messages are only included if you pick them. Photos are never attached: we only see that a photo was sent.</td></tr>

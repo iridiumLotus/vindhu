@@ -230,7 +230,7 @@ private func idCheckNews(_ check: IdCheck) -> (title: String, text: String)? {
     case "open":
         ("Your check is open", "Finish it on the page that opens, then close it. The result shows here and can take a few minutes.")
     case "failed":
-        ("The check didn't work", "Try again in good light, with the whole card in the picture and nothing covering your face. It has to be your own card, and one card can only be used for one account.")
+        ("The check didn't work", "Try again in good light, with the whole card in the picture and nothing covering your face. It has to be your own card that hasn't expired, and one card can only be used for one account.")
     case "mismatch":
         ("Your card doesn't match", idCheckMismatch(check.wrong ?? []))
     case "unfinished":

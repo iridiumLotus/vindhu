@@ -165,11 +165,14 @@ struct InterestsView: View {
                 if let received = try? await model.repository.interests(.received) { onWaiting(received.count) }
                 return
             }
-            guard !rows.contains(where: { $0.id == p.id }) else { return }
-            // The list may have loaded without them meanwhile.
-            if let question { questions[p.id] = question }
-            withAnimation { rows.insert(p, at: min(index, rows.count)) }
-            onWaiting(rows.count)
+            // Not into another list that's still on screen while this one loads.
+            if loadedTab == "received", !rows.contains(where: { $0.id == p.id }) {
+                if let question { questions[p.id] = question }
+                withAnimation { rows.insert(p, at: min(index, rows.count)) }
+                onWaiting(rows.count)
+            }
+            // The list may have been asked for before they were back in it.
+            await load(quietly: true)
         } catch {
             notices.show("Couldn't undo that.")
         }
@@ -194,7 +197,8 @@ struct InterestsView: View {
         let between = ContactWords(p, viewer: viewer?.wrappedValue)
         do {
             let r = try await model.repository.sendInterest(p.id, question: question)
-            openId = nil
+            // Not another one opened meanwhile.
+            if openId == p.id { openId = nil }
             if let i = rows.firstIndex(where: { $0.id == p.id }) { rows[i].contact = r.status }
             onAnswered(p.id)
             if r.status == "matched" { onMatch() }
@@ -252,7 +256,7 @@ struct InterestsView: View {
 
     /// Their status, and that they're looking for another wife when they are: worth knowing before accepting.
     private func statusLine(_ p: Profile) -> String {
-        ["second_wife", "third_wife", "fourth_wife"].contains(p.lookingFor)
+        p.contact != "matched" && ["second_wife", "third_wife", "fourth_wife"].contains(p.lookingFor)
             ? "\(p.maritalLabel) · \(seekingPhrase(p.lookingFor))" : p.maritalLabel
     }
 

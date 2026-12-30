@@ -310,11 +310,12 @@ struct ChatView: View {
     /// Their profile, over the chat so that keeps running. Report, Block and the rest are in the chat's own menu.
     private var profileSheet: some View {
         NavigationStack {
-            ProfileDetailView(profile: current.profile.asInChat)
+            ProfileDetailView(profile: current.profile.asInChat, matched: true)
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) { Button("Close", systemImage: "xmark") { seeProfile = false } }
                 }
         }
+        .hiddenWhenInactive()
         // From here, not from the tap: if iOS lost the sheet, nothing would say that it's gone.
         .onAppear { profileOpen = true }
         .environment(model)
@@ -545,9 +546,9 @@ struct ChatView: View {
             Button("Report") { reporting = true }
             Button("OK", role: .cancel) { dismiss() }
         } message: {
-            Text("\(words.over(match.profile.displayName)), so the chat is closed.")
+            Text("\(words.over(current.profile.displayName)), so the chat is closed.")
         }
-        .alert(words.leaveTitle(match.profile.displayName), isPresented: $confirmUnmatch) {
+        .alert(words.leaveTitle(current.profile.displayName), isPresented: $confirmUnmatch) {
             Button(words.leave, role: .destructive) {
                 Task {
                     do {
@@ -571,7 +572,7 @@ struct ChatView: View {
                 ? "It hasn't been sent."
                 : "It's removed for both of you. \(current.profile.displayName) may have seen it already, and will see that something was removed.")
         }
-        .blockConfirmation(match.profile.displayName, isPresented: $confirmBlock) {
+        .blockConfirmation(current.profile.displayName, isPresented: $confirmBlock) {
             Task {
                 do {
                     try await model.repository.block(match.profile.id)
@@ -608,7 +609,7 @@ struct ChatView: View {
             Button("OK") { error = nil }
         } message: { Text(error ?? "") }
         // Only real, readable messages can be shared, and nothing is shared unless picked.
-        .reportSheet(match.profile, isPresented: $reporting, candidates: reportable,
+        .reportSheet(current.profile, isPresented: $reporting, candidates: reportable,
                      onEarlier: hasEarlier ? { loadEarlier() } : nil, loadingEarlier: loadingEarlier, earlierError: earlierError,
                      onDismiss: {
                          reportOpen = false
@@ -637,7 +638,7 @@ struct ChatView: View {
     /// they moved to a new phone; it could also mean someone else got into their account.
     private var identityBanner: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Label("\(match.profile.displayName)'s security key changed", systemImage: "exclamationmark.shield.fill")
+            Label("\(current.profile.displayName)'s security key changed", systemImage: "exclamationmark.shield.fill")
                 .labelStyle(.titleAndIcon)
                 .font(.subheadline.weight(.semibold))
             Text("This usually means they moved to a new phone. Check with them by call or in person before you continue. Your messages are held until then.")
@@ -650,7 +651,7 @@ struct ChatView: View {
                     } catch ChatRoomError.ended {
                         chatEnded()
                     } catch {
-                        self.error = friendlyMessage(error, fallback: "Couldn't update \(match.profile.displayName)'s security key.")
+                        self.error = friendlyMessage(error, fallback: "Couldn't update \(current.profile.displayName)'s security key.")
                     }
                 }
             } label: {
@@ -668,7 +669,7 @@ struct ChatView: View {
     private var composer: some View {
         VStack(spacing: 8) {
         if ended {
-            Text("This chat has ended. \(words.over(match.profile.displayName)).")
+            Text("This chat has ended. \(words.over(current.profile.displayName)).")
                 .font(.footnote)
                 .foregroundStyle(Palette.muted)
                 .padding(16)
@@ -677,7 +678,7 @@ struct ChatView: View {
         } else {
         if keyHold || messages.contains(where: \.identityChanged) { identityBanner }
         if theyHaveChat == false {
-            Text("\(match.profile.displayName) hasn't opened their chats yet. You can send your first message once they do, so it's encrypted for their phone.")
+            Text("\(current.profile.displayName) hasn't opened their chats yet. You can send your first message once they do, so it's encrypted for their phone.")
                 .font(.footnote)
                 .foregroundStyle(Palette.muted)
                 .padding(16)

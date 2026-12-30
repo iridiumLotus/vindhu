@@ -134,6 +134,8 @@ struct ProfileDetailView: View {
     var onBlock: (() -> Void)?
     /// A question that came with the interest: who asks, and which.
     var asked: (who: String, question: String)?
+    /// Opened from the chat with them.
+    var matched = false
     /// Messages from the screen underneath, which would be covered by this one.
     var notices: Notices?
 
@@ -189,7 +191,10 @@ struct ProfileDetailView: View {
                         if !profile.job.isBlank { FactChip(icon: "briefcase", text: profile.job, wraps: true) }
                         if !profile.education.isBlank { FactChip(icon: "graduationcap", text: profile.education, wraps: true) }
                         FactChip(icon: "person", text: profile.maritalLabel, wraps: true)
-                        FactChip(icon: profile.lookingFor == "friendship" ? "person.2" : "heart", text: seekingPhrase(profile.lookingFor), wraps: true)
+                        // Not to a match: they'd see when someone changes between marriage and friendship.
+                        if !matched && profile.contact != "matched" {
+                            FactChip(icon: profile.lookingFor == "friendship" ? "person.2" : "heart", text: seekingPhrase(profile.lookingFor), wraps: true)
+                        }
                     }
                     if !profile.about.isBlank {
                         Text(profile.about)

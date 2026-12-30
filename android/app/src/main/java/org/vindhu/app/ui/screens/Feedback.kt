@@ -94,7 +94,7 @@ fun FeedbackScreen(onBack: () -> Unit) {
         )
         Label("Your feedback")
         TextInput(
-            message, { message = it.take(FEEDBACK_MAX) }, "What happened, or what would you change?",
+            message, { message = it.upTo(FEEDBACK_MAX) }, "What happened, or what would you change?",
             singleLine = false, minLines = 5, maxLines = 12, label = "Your feedback",
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
         )

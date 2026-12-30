@@ -122,6 +122,9 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.CompletableDeferred
 import org.vindhu.app.data.isConnectionProblem
 
+/** A message that couldn't be sent: its text, the mark of what it answered, and what to tell the person. */
+data class Unsent(val text: String, val answered: String?, val why: String)
+
 /** One chat per match. Messages are end-to-end encrypted by the Matrix SDK on this device. */
 interface ChatService {
     fun messages(match: Match): Flow<List<ChatMessage>>
@@ -189,6 +192,8 @@ interface ChatService {
     val drafts: MutableMap<String, String>
     /** The [ChatMessage.eventId] of the message being answered in each chat, by match id. Kept and forgotten like [drafts]. */
     val replies: MutableMap<String, String>
+    /** Messages that couldn't be sent, by match id, until their chat takes them back into its text box. Forgotten like [drafts]. */
+    val unsent: MutableStateFlow<Map<String, Unsent>>
 
     // ---- Emoji verification (see Verification.kt) ----
     val verification: StateFlow<VerificationState>
@@ -297,6 +302,7 @@ class DemoChatService : ChatService {
     override suspend fun markSeen(match: Match, timestamp: Long) = Unit
     override val drafts: MutableMap<String, String> = ConcurrentHashMap()
     override val replies: MutableMap<String, String> = ConcurrentHashMap()
+    override val unsent = MutableStateFlow<Map<String, Unsent>>(emptyMap())
 
     override val backup: StateFlow<BackupStatus> = MutableStateFlow(BackupStatus.On)
     override val recoveryKeyToSave: StateFlow<String?> = MutableStateFlow(null)
@@ -742,6 +748,7 @@ class MatrixChatService(
     override val unread: StateFlow<Set<String>> = unreadIds
     override val drafts: MutableMap<String, String> = ConcurrentHashMap()
     override val replies: MutableMap<String, String> = ConcurrentHashMap()
+    override val unsent = MutableStateFlow<Map<String, Unsent>>(emptyMap())
     private val prepareLock = Mutex()
     /** No new setup in the background before this: the user's own tap must still get through the hourly limit. */
     @Volatile private var nextSetupAt = 0L
@@ -1647,6 +1654,7 @@ class MatrixChatService(
             unreadIds.value = emptySet()
             drafts.clear()
             replies.clear()
+            unsent.value = emptyMap()
             nextSetupAt = 0L
             keyLaterUntil = 0L
             seenLock.withLock {
@@ -1678,6 +1686,7 @@ class MatrixChatService(
     suspend fun pause() {
         drafts.clear()
         replies.clear()
+        unsent.value = emptyMap()
         lock.withLock {
             if (client != null && !paused) {
                 paused = true

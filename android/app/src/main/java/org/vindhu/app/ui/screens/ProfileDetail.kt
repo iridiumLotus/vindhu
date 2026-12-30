@@ -170,6 +170,7 @@ fun ProfileDetail(
     onBlock: (() -> Unit)? = null,
     /** A question that came with the interest: who asks, and which. */
     asked: Pair<String, String>? = null,
+    matched: Boolean = profile.contact == "matched",
     /** Messages about what was tapped here: the page covers the ones on the screen below. */
     notices: SnackbarHostState? = null,
 ) {
@@ -217,7 +218,7 @@ fun ProfileDetail(
                                 modifier = Modifier.padding(bottom = 2.dp),
                             )
                         }
-                        FactFlow(profile, wrap = true, onVerified = { aboutBadge = true })
+                        FactFlow(profile, wrap = true, matched = matched, onVerified = { aboutBadge = true })
                         if (profile.about.isNotBlank()) {
                             BioRow(profile.about) {
                                 Text(

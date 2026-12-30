@@ -134,7 +134,9 @@ export function ageOn(birth: Date, today = new Date()): number {
 
 /** Characters that aren't text: they turn the writing around, take no room, or (the first) can't be stored. */
 const UNSEEN = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u00AD\u061C\u200B\u200E\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
-const cleanText = (s: string) => s.replace(/\r\n?/g, "\n").replace(UNSEEN, "").trim();
+/** Half a character, from a cut or a changed app: the database can't store it. */
+const HALF = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const cleanText = (s: string) => s.replace(/\r\n?/g, "\n").replace(UNSEEN, "").replace(HALF, "").trim();
 /** For what's shown on one line: more lines, or a tick of one's own, could pass for something the app says ("✓ Verified"). */
 const oneLine = (s: string) => cleanText(s.replace(/[\s\u0085]+/g, " ").replace(/[\u2611\u2705\u2713\u2714\u{1F5F8}\u{1F5F9}]\uFE0F?/gu, "")).replace(/ {2,}/g, " ");
 const line = (max: number) => z.string().transform(oneLine).pipe(z.string().max(max));
@@ -146,8 +148,7 @@ const line = (max: number) => z.string().transform(oneLine).pipe(z.string().max(
 function reportText(s: string, max: number): string {
   const text = s.replaceAll("\u0000", "");
   return (text.length > max ? `${text.slice(0, max - 1)}…` : text)
-    // Half a character, from the cut or from the app.
-    .replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "\uFFFD");
+    .replace(HALF, "\uFFFD");
 }
 
 /**
@@ -233,6 +234,8 @@ interface ProfileRow {
   contact?: string | null;
   /** Favourites only: their interest waits for my answer. */
   asked_me?: boolean;
+  /** Favourites and matches only: whether they have my gender, so they're there as a friend. */
+  same_gender?: boolean;
 }
 
 const PROFILE_COLS = `p.user_id, p.display_name, p.gender, p.birth_date, p.atoll, p.island, p.job, p.education,
@@ -241,9 +244,11 @@ const PROFILE_COLS = `p.user_id, p.display_name, p.gender, p.birth_date, p.atoll
 
 /**
  * How a profile looks to someone else. A hidden name shows as "Anonymous" unless `nameVisible`
- * (the profile owner, or a match where both people have shared names).
+ * (the profile owner, or a match where both people have shared names). `friends`: whether it's shown
+ * to someone who is there as a friend. For a match that's whether the two have the same gender, not
+ * what the owner is looking for now: their match shouldn't notice that from an answer that comes or goes.
  */
-function publicProfile(r: ProfileRow, nameVisible = false) {
+function publicProfile(r: ProfileRow, nameVisible = false, friends = r.friends) {
   return {
     id: r.user_id,
     displayName: r.name_hidden && !nameVisible ? ANONYMOUS : r.display_name,
@@ -262,7 +267,7 @@ function publicProfile(r: ProfileRow, nameVisible = false) {
     artHue: r.art_hue,
     details: r.details,
     interests: r.interests,
-    answers: r.friends ? r.answers.filter((a) => a.question !== MARRIAGE_PROMPT) : r.answers,
+    answers: friends ? r.answers.filter((a) => a.question !== MARRIAGE_PROMPT) : r.answers,
     idChecked: r.id_checked,
     ...(r.favorite === undefined ? {} : { favorite: r.favorite }),
     ...(r.contact ? { contact: r.contact } : {}),
@@ -1544,7 +1549,7 @@ export async function buildApp(deps: AppDeps) {
     if (!p || (id !== req.uid && !(await mayMeet(req.uid, id))) || (await isBanned(id)) || (await outOfSight(req.uid, id)) || (await keptApart(req.uid, id))) {
       return reply.code(404).send({ error: "not_found" });
     }
-    return publicProfile(p, await nameVisibleTo(id, req.uid));
+    return publicProfile(p, await nameVisibleTo(id, req.uid), id === req.uid ? p.friends : p.gender === me.gender);
   });
 
   // ---- Interests ------------------------------------------------------------
@@ -1740,7 +1745,7 @@ export async function buildApp(deps: AppDeps) {
 
   app.get("/v1/favorites", { preHandler: authenticate }, async (req) => {
     const rows = await db.query<ProfileRow>(
-      `SELECT ${PROFILE_COLS}, true AS favorite,
+      `SELECT ${PROFILE_COLS}, p.gender = me.gender AS same_gender, true AS favorite,
          CASE WHEN EXISTS (SELECT 1 FROM matches m WHERE (m.user_a = $1 AND m.user_b = p.user_id) OR (m.user_b = $1 AND m.user_a = p.user_id)) THEN 'matched'
               WHEN EXISTS (SELECT 1 FROM interests i WHERE i.from_user = $1 AND i.to_user = p.user_id) THEN 'sent' END AS contact,
          EXISTS (SELECT 1 FROM interests i WHERE i.from_user = p.user_id AND i.to_user = $1 AND i.status = 'pending') AS asked_me
@@ -1760,7 +1765,7 @@ export async function buildApp(deps: AppDeps) {
        ORDER BY f.created_at DESC`,
       [req.uid, neverAway],
     );
-    return { profiles: rows.map((r) => publicProfile(r)) };
+    return { profiles: rows.map((r) => publicProfile(r, false, r.same_gender)) };
   });
 
   // ---- Matches --------------------------------------------------------------
@@ -1769,7 +1774,7 @@ export async function buildApp(deps: AppDeps) {
     const rows = await db.query<
       ProfileRow & { match_id: string; room_id: string | null; matched_at: Date; shared_by_me: boolean; shared_by_them: boolean; my_name_hidden: boolean; my_question: string | null; their_question: string | null }
     >(
-      `SELECT ${PROFILE_COLS}, m.id AS match_id, m.room_id, m.created_at AS matched_at,
+      `SELECT ${PROFILE_COLS}, p.gender = (SELECT me.gender FROM profiles me WHERE me.user_id = $1) AS same_gender, m.id AS match_id, m.room_id, m.created_at AS matched_at,
          EXISTS (SELECT 1 FROM name_shares s WHERE s.user_id = $1 AND s.to_user = p.user_id) AS shared_by_me,
          EXISTS (SELECT 1 FROM name_shares s WHERE s.user_id = p.user_id AND s.to_user = $1) AS shared_by_them,
          (SELECT me.name_hidden FROM profiles me WHERE me.user_id = $1) AS my_name_hidden,
@@ -1785,7 +1790,7 @@ export async function buildApp(deps: AppDeps) {
     return {
       matches: rows.map((r) => ({
         id: r.match_id,
-        profile: publicProfile(r, revealed(r.name_hidden, r.shared_by_them, r.my_name_hidden, r.shared_by_me)),
+        profile: publicProfile(r, revealed(r.name_hidden, r.shared_by_them, r.my_name_hidden, r.shared_by_me), r.same_gender),
         nameSharedByMe: r.shared_by_me,
         nameSharedByThem: r.shared_by_them,
         matrixUserId: matrixUserId(r.user_id, config.matrix.serverName),

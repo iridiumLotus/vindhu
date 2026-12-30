@@ -148,8 +148,9 @@ let memory = null;
 /** Many people look at once when something is down, so the row is read a few times a minute at most. */
 async function remembered(env) {
   if (!memory || memory.db !== env.DB || Date.now() - memory.at > 15_000) {
-    memory = { db: env.DB, at: Date.now(), state: load(env) };
-    memory.state.catch(() => (memory = null));
+    // Kept once it's there: nobody waits for a read that belongs to another visitor, who may have left.
+    const state = await load(env);
+    memory = { db: env.DB, at: Date.now(), state };
   }
   return memory.state;
 }

@@ -97,8 +97,8 @@ struct WhatsNewNotice: ViewModifier {
                 guard !Task.isCancelled, ready else { return }
                 showing = true
             }
-            // Something else was open, so it never came up: tried again the next time the app is opened.
-            .onChange(of: phase) { if phase == .background && !shown { showing = false } }
+            // Something else was open, so it never came up: not later over a chat, but tried again the next time.
+            .onChange(of: ready) { if !ready && !shown { showing = false } }
             // A security check comes up under it, so make way for it.
             .onChange(of: model.chat.verification.state) { _, state in if state != .idle { showing = false } }
             .sheet(isPresented: $showing, onDismiss: { model.whatsNewRead() }) {

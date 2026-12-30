@@ -803,7 +803,7 @@ private val CardFade = 88.dp
 /** A person's quick facts as quiet icon-and-text items that wrap. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun FactFlow(profile: Profile, wrap: Boolean = false, onVerified: (() -> Unit)? = null) {
+internal fun FactFlow(profile: Profile, wrap: Boolean = false, matched: Boolean = false, onVerified: (() -> Unit)? = null) {
     FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (profile.idChecked) VerifiedChip(onVerified)
         if (profile.nameHidden) FactChip(Icons.Outlined.VisibilityOff, "Name hidden")
@@ -812,7 +812,8 @@ internal fun FactFlow(profile: Profile, wrap: Boolean = false, onVerified: (() -
         if (profile.job.isNotBlank()) FactChip(Icons.Outlined.WorkOutline, profile.job, wrap)
         if (profile.education.isNotBlank()) FactChip(Icons.Outlined.School, profile.education, wrap)
         FactChip(Icons.Outlined.Person, profile.maritalLabel())
-        FactChip(if (profile.lookingFor == "friendship") Icons.Outlined.Group else Icons.Outlined.FavoriteBorder, seeking(profile.lookingFor))
+        // Not to a match: they'd see when someone changes between marriage and friendship.
+        if (!matched) FactChip(if (profile.lookingFor == "friendship") Icons.Outlined.Group else Icons.Outlined.FavoriteBorder, seeking(profile.lookingFor))
     }
 }
 

@@ -287,7 +287,7 @@ fun ProfileEditScreen(
                     Text(name, color = palette.text, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp))
                     Text("It matches your ID card, so it can't be changed.", style = MaterialTheme.typography.labelSmall, color = palette.textMuted, modifier = Modifier.padding(start = 6.dp))
                 } else {
-                    TextInput(name, { name = englishLetters(it).take(40) }, "Your first name",
+                    TextInput(name, { name = englishLetters(it).upTo(40) }, "Your first name",
                         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words))
                 }
                 existing?.fullName?.let {
@@ -406,7 +406,7 @@ fun ProfileEditScreen(
                 }
             }
             Field("About you (optional)", Dv.ABOUT) {
-                TextInput(about, { about = englishLetters(it).take(500) }, "What matters to you? What are you looking for?",
+                TextInput(about, { about = englishLetters(it).upTo(500) }, "What matters to you? What are you looking for?",
                     singleLine = false, minLines = 4)
             }
             // Sign-up stays short: these are offered once the profile exists, with no nagging to finish them.
@@ -615,7 +615,7 @@ private fun ShortAnswer(prompt: String, answer: String, justChosen: Boolean, onS
                 if (answer.isEmpty()) Text("Your answer", color = palette.textMuted, style = style)
                 BasicTextField(
                     // Shown as one paragraph.
-                    answer, { onChange(englishLetters(it.replace('\n', ' ')).take(ANSWER_LENGTH)) },
+                    answer, { onChange(englishLetters(it.replace('\n', ' ')).upTo(ANSWER_LENGTH)) },
                     Modifier.fillMaxWidth().focusRequester(focus).semantics { contentDescription = if (answer.isEmpty()) prompt else "$prompt, $answer" },
                     minLines = 2, textStyle = style.copy(color = palette.text), cursorBrush = SolidColor(palette.accent),
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),

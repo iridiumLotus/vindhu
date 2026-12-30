@@ -144,7 +144,7 @@ class ContactWords(val friends: Boolean) {
 
     /** What can be asked along with it: ready-made ones only. Keep in step with the API's list. */
     val questions get() = if (friends) FriendQuestions else MarriageQuestions
-    val askHint get() = say("It's sent with your interest. You'll see the answer if you match.", "It's sent with your hello. You'll see the answer if they say hello back.")
+    val askHint get() = say("It's sent with your interest. They can answer in the chat if you match.", "It's sent with your hello. They can answer in the chat if they say hello back.")
     val send get() = say("Send interest", "Send hello")
 
     fun acceptTitle(name: String) = say("Accept ${name}'s interest?", "Say hello back to $name?")

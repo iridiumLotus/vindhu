@@ -229,7 +229,7 @@ private val NoneLeft = "No ID checks right now" to "Try again later."
 /** What to say about how the last check stands, as a title and a line; null when there's nothing to say. */
 internal fun idCheckNews(check: IdCheck?): Pair<String, String>? = when (check?.state) {
     "open" -> "Your check is open" to "Finish it on the page that opens, then close it. The result shows here and can take a few minutes."
-    "failed" -> "The check didn't work" to "Try again in good light, with the whole card in the picture and nothing covering your face. It has to be your own card, and one card can only be used for one account."
+    "failed" -> "The check didn't work" to "Try again in good light, with the whole card in the picture and nothing covering your face. It has to be your own card that hasn't expired, and one card can only be used for one account."
     "mismatch" -> "Your card doesn't match" to idCheckMismatch(check.wrong)
     "unfinished" -> "The check wasn't finished" to "There's no result, and nothing on your profile has changed. You can start again."
     else -> null

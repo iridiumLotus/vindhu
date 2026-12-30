@@ -1096,6 +1096,39 @@ describe("audit fixes", () => {
     expect(match).not.toHaveProperty("myQuestion");
   });
 
+  it("doesn't let a match see from the answers that someone changed between marriage and friendship", async () => {
+    const body = person("Mover", "female"), a = [{ question: "matters_most", answer: "Kindness" }, { question: "free_day", answer: "Baking" }];
+    const mover = await signUp("mover", body), man = await signUp("moverman", person("Moverman", "male"));
+    const among = { lookingFor: "friendship", friendsOwnGender: true };
+    const save = (more: object) => call("PUT", "/v1/me/profile", mover.token, { ...body, answers: a, ...more });
+    await save({});
+    await call("PUT", `/v1/favorites/${mover.id}`, man.token);
+    await call("POST", `/v1/interests/${mover.id}`, man.token);
+    await call("POST", `/v1/interests/${man.id}/accept`, mover.token);
+    const seenBy = async (who: { token: string }) => [
+      (await call("GET", "/v1/matches", who.token)).body.matches[0].profile.answers,
+      ...(await call("GET", "/v1/favorites", who.token)).body.profiles.map((p: { answers: unknown }) => p.answers),
+    ];
+    expect(await seenBy(man)).toEqual([a, a]);
+    expect((await save(among)).status).toBe(200);
+    expect(await seenBy(man)).toEqual([a, a]);
+    // And a friend doesn't get the one about marriage, whatever she's looking for later.
+    const friend = await signUp("moverfriend", { ...person("Moverfriend", "female"), ...among });
+    await call("PUT", `/v1/favorites/${mover.id}`, friend.token);
+    await call("POST", `/v1/interests/${mover.id}`, friend.token);
+    await call("POST", `/v1/interests/${friend.id}/accept`, mover.token);
+    expect(await seenBy(friend)).toEqual([[a[1]], [a[1]]]);
+    expect((await save({ lookingFor: "marriage" })).status).toBe(200);
+    expect(await seenBy(friend)).toEqual([[a[1]], [a[1]]]);
+  });
+
+  it("saves an answer with half an emoji without the half", async () => {
+    const body = person("Halfemoji", "male"), user = await signUp("halfemoji", body);
+    const saved = await call("PUT", "/v1/me/profile", user.token, { ...body, answers: [{ question: "free_day", answer: "Fishing \ud83d" }] });
+    expect(saved.status).toBe(200);
+    expect(saved.body.answers).toEqual([{ question: "free_day", answer: "Fishing" }]);
+  });
+
   it("keeps up to three short answers on a profile, checked like the text about someone", async () => {
     const me = person("Answers", "female");
     const user = await signUp("answers", me), fan = await signUp("answersfan", person("Answersfan", "male"));

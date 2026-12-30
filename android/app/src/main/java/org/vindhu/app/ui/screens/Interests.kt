@@ -191,7 +191,8 @@ fun InterestsScreen(
         scope.launch {
             runCatching { repo.sendInterest(p.id, question) }
                 .onSuccess {
-                    openId = null
+                    // Not another one opened meanwhile.
+                    if (openId == p.id) openId = null
                     val at = rows.indexOfFirst { row -> row.id == p.id }
                     if (at >= 0) rows[at] = p.copy(contact = it.status)
                     sending.remove(p.id)
@@ -363,4 +364,4 @@ fun InterestsScreen(
 
 /** Their status, and that they're looking for another wife when they are: worth knowing before accepting. */
 private fun Profile.statusLine(): String =
-    if (lookingFor in setOf("second_wife", "third_wife", "fourth_wife")) "${maritalLabel()} · ${seeking(lookingFor)}" else maritalLabel()
+    if (contact != "matched" && lookingFor in setOf("second_wife", "third_wife", "fourth_wife")) "${maritalLabel()} · ${seeking(lookingFor)}" else maritalLabel()

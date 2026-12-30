@@ -113,7 +113,7 @@ fun ReportDialog(profile: Profile, messages: List<ChatMessage>? = null, onEarlie
                 Spacer(Modifier.height(8.dp))
                 OutlinedTextField(
                     value = details,
-                    onValueChange = { details = it.take(REPORT_DETAILS_MAX) },
+                    onValueChange = { details = it.upTo(REPORT_DETAILS_MAX) },
                     label = { Text(if (detailsRequired) "What happened" else "Details (optional)") },
                     minLines = 2,
                     maxLines = 6,

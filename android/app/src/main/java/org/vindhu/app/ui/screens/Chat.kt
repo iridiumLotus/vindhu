@@ -1,5 +1,7 @@
 package org.vindhu.app.ui.screens
 
+import kotlinx.coroutines.flow.update
+import org.vindhu.app.chat.Unsent
 import org.vindhu.app.ui.ContactWords
 import org.vindhu.app.ui.contactWords
 import android.graphics.BitmapFactory
@@ -273,6 +275,17 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
     var replyTo by rememberSaveable(match.id) { mutableStateOf(container.chat.replies[match.id]) }
     LaunchedEffect(replyTo) { replyTo?.let { container.chat.replies[match.id] = it } ?: container.chat.replies.remove(match.id) }
     LaunchedEffect(messages, replyTo) { if (messages.any { it.eventId == markedEvent(replyTo) && !it.canBeAnswered }) replyTo = null }
+    // A message that couldn't be sent, also one from before this chat was closed and opened again.
+    val unsent by container.chat.unsent.collectAsState()
+    LaunchedEffect(unsent[match.id]) {
+        val back = unsent[match.id] ?: return@LaunchedEffect
+        container.chat.unsent.update { it - match.id }
+        // Before anything typed since.
+        draft = if (draft.isBlank()) back.text else back.text + "\n" + draft
+        // And what it answered, unless another was picked since.
+        if (replyTo == null) replyTo = back.answered
+        error = back.why
+    }
     /** My message that was held down, to take it back. */
     var unsending by remember { mutableStateOf<ChatMessage?>(null) }
     var removing by remember { mutableStateOf(setOf<String>()) }
@@ -629,21 +642,18 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
                             following = true
                             scope.launch {
                                 // Finished even if the chat is closed meanwhile, so the text is either sent or given back.
-                                runCatching { withContext(NonCancellable) { container.chat.send(match, text, answered) } }.onFailure {
-                                    if (it is ChatEndedException) {
-                                        ended = true
-                                    } else if (container.demo || container.store.apiToken() != null) { // Not after signing out.
-                                        // Nothing was queued: give the text back so it isn't lost.
-                                        // Before anything typed since, and also when the chat was closed meanwhile.
-                                        val typed = container.chat.drafts[match.id].orEmpty()
-                                        draft = if (typed.isBlank()) text else text + "\n" + typed
-                                        container.chat.drafts[match.id] = draft
-                                        // And what it answered, unless another was picked since.
-                                        if (container.chat.replies[match.id] == null && answered != null) {
-                                            replyTo = answered
-                                            container.chat.replies[match.id] = answered
+                                withContext(NonCancellable) {
+                                    runCatching { container.chat.send(match, text, answered) }.onFailure {
+                                        if (it is ChatEndedException) {
+                                            ended = true
+                                        } else if (container.demo || container.store.apiToken() != null) { // Not after signing out.
+                                            // Nothing was queued: give the text back so it isn't lost, to this chat or the next time it's opened.
+                                            val why = it.userMessage("Message not sent. Check your connection and try again.")
+                                            container.chat.unsent.update { all ->
+                                                val before = all[match.id]
+                                                all + (match.id to Unsent(listOfNotNull(before?.text, text).joinToString("\n"), before?.answered ?: answered, why))
+                                            }
                                         }
-                                        error = it.userMessage("Message not sent. Check your connection and try again.")
                                     }
                                 }
                             }
@@ -869,7 +879,7 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
 
     if (aboutCheck) VerifyInfoDialog { aboutCheck = false }
     // Report, Block and the rest are in the chat's own menu.
-    if (profileOpen && !ended) ProfileDetail(live.profile.asInChat(), onDismiss = { profileOpen = false })
+    if (profileOpen && !ended) ProfileDetail(live.profile.asInChat(), onDismiss = { profileOpen = false }, matched = true)
 }
 
 /** The line under "end-to-end encrypted" about hidden names, or null when nobody hides theirs. */
@@ -909,6 +919,9 @@ private fun IdentityChangedBanner(name: String, onTrust: () -> Unit) {
         }
     }
 }
+
+/** At most [max] characters, without half an emoji at the end. */
+internal fun String.upTo(max: Int): String = take(max).let { if (it.length < length && it.last().isHighSurrogate()) it.dropLast(1) else it }
 
 /** The start of a message too long to show at once, which would make the chat slow; null for one that isn't. */
 internal fun String.start(): String? {

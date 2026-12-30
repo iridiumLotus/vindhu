@@ -310,6 +310,8 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
     val meScroll = rememberScrollState()
     // Asked once each time the app is opened, not in every chat.
     var restoreDismissed by rememberSaveable { mutableStateOf(false) }
+    // One thing at a time: when the app opens with the question about notifications, What's new waits for the next time.
+    val askedFirst = rememberSaveable { vm.container.notifications.asking.value }
 
     // Back goes to Discover before it leaves the app.
     BackHandler(overlay == null && tab != Tab.Discover) { tab = Tab.Discover }
@@ -456,8 +458,6 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
         )
     }
 
-    // One thing at a time: when the app opens with the question about notifications, this waits for the next time.
-    val askedFirst = rememberSaveable { vm.container.notifications.asking.value }
     val checking by chat.verification.collectAsState()
     if (vm.whatsNew && !askedFirst && !me.friendshipUnanswered && !gettingBadge && checking is VerificationState.Idle) {
         LaunchedEffect(Unit) { vm.whatsNewShown() }
