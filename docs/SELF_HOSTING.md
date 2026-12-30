@@ -58,6 +58,17 @@ Whoever a server contacts sees its address. If yours shouldn't be known to Apple
 
 When the relay can't be reached or its settings are wrong, notifications wait or are dropped and report notices go by email. Nothing falls back to a direct connection.
 
+### Status page
+
+`deploy/status/worker.js` is a small Cloudflare Worker (the free plan is enough) that looks every minute whether your app, chats and website answer. It shows that on a page of its own, which keeps working when your server doesn't, and can send you a Discord notice when something stops and when it's back. The page says nothing about your server beyond "Working" and "Not working".
+
+1. Make a D1 database with one table: `CREATE TABLE status (id INTEGER PRIMARY KEY, data TEXT NOT NULL)`.
+2. Create a Worker from `deploy/status/worker.js` with that database bound as `DB`, a cron trigger of `* * * * *`, and a host name of its own (such as `status.example.org`). Turn its `workers.dev` address off.
+3. Set the variables `API_URL` (`https://api.example.org`), `SITE_URL` (`https://example.org`), `PAGE_URL` (the status page's own address) and `CONTACT` (an email address, optional). The front page of the website must answer directly, without a redirect. If you have no website, set `SITE_URL` to a page that you do have.
+4. For the notices, add your Discord webhook link as the secret `DISCORD_WEBHOOK`. Within a minute you get a message that they're on.
+
+The apps link to `https://status.vindhu.date`; change that in `Links.kt` and `ErrorRetryView.swift` if you build your own.
+
 ### ID checks
 
 Optional: people can have their ID card and a selfie checked by [Didit](https://didit.me), and get a "Verified" badge. Off unless you set it up, and always optional for them.

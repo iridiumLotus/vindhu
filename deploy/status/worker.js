@@ -9,11 +9,13 @@ const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
 /** Restarts and nightly backups take a part away for some seconds. That isn't an outage. */
 const FAILS_FOR_DOWN = 3;
-const ANSWERS_FOR_UP = 2;
+const ANSWERS_FOR_UP = 5;
 const WAIT = 10_000;
 /** Without a check for this long, nothing can be said about now. */
 const STALE = 10 * MINUTE;
 const KEEP = 90 * DAY;
+/** At most this many problems, so the page stays quick to make whatever happens. */
+const MOST = 200;
 const BARS = 30;
 
 const PARTS = [
@@ -38,15 +40,26 @@ export default {
 
 /** One round of checks. */
 export async function round(env, now) {
-  const state = (await load(env)) ?? { began: now, checked: now, parts: {}, incidents: [], told: {} };
+  const state = (await load(env)) ?? { began: now, checked: now, parts: {}, incidents: [], gaps: [], told: {} };
+  if (now - state.checked > STALE) {
+    // Nobody knows what happened meanwhile, so what was counted before starts over.
+    state.gaps.push({ from: state.checked, to: now });
+    for (const part of Object.values(state.parts)) part.fails = part.answers = 0;
+  }
   const problems = await Promise.all(PARTS.map((p) => problem(p.id, env)));
+  // 503 is how the app's server says that the database is gone. The chats need it too, but the chat
+  // server answers this simple question without it.
+  if (problems[0] === NO_DATABASE) problems[1] ??= NO_DATABASE;
   PARTS.forEach((p, i) => note(state, p.id, problems[i], now));
   state.checked = now;
-  state.incidents = state.incidents.filter((x) => x.to === null || x.to > now - KEEP);
+  state.incidents = state.incidents.filter((x) => x.to === null || x.to > now - KEEP).slice(-MOST);
+  state.gaps = state.gaps.filter((x) => x.to > now - KEEP).slice(-MOST);
   await save(env, state);
   // Only after saving, and saved again: a notice that fails is tried again the next minute.
   if (await tell(state, env, now)) await save(env, state);
 }
+
+const NO_DATABASE = "error 503";
 
 /** What is wrong with a part, for the notice only, or null when it answers as it should. */
 async function problem(id, env) {
@@ -73,7 +86,8 @@ function note(state, id, wrong, now) {
     return;
   }
   if (part.answers++ === 0) part.back = now;
-  part.fails = 0;
+  // One good answer takes back one bad one, so a part that fails most of the time still counts as down.
+  part.fails = part.up ? Math.max(0, part.fails - 1) : 0;
   if (!part.up && part.answers >= ANSWERS_FOR_UP) {
     part.up = true;
     part.wrong = null;
@@ -84,7 +98,8 @@ function note(state, id, wrong, now) {
 
 /** Tells the owner what changed since the last notice. True when something was sent. */
 async function tell(state, env, now) {
-  if (!/^https:\/\/(discord|discordapp)\.com\/api\/webhooks\/\d+\/[\w-]+$/.test(env.DISCORD_WEBHOOK ?? "")) return false;
+  const webhook = (env.DISCORD_WEBHOOK ?? "").trim();
+  if (!/^https:\/\/(discord|discordapp)\.com\/api\/webhooks\/\d+\/[\w-]+$/.test(webhook)) return false;
   const changed = PARTS.filter((p) => state.parts[p.id].up !== (state.told[p.id] ?? true));
   const lines = changed.map((p) => {
     const part = state.parts[p.id];
@@ -96,7 +111,7 @@ async function tell(state, env, now) {
   if (!state.hello) lines.unshift("Vindhu's status notices are on. You'll get one here when a part stops working and when it's back.");
   if (lines.length === 0) return false;
   try {
-    const r = await fetch(env.DISCORD_WEBHOOK, {
+    const r = await fetch(webhook, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ content: [...lines, env.PAGE_URL].filter(Boolean).join("\n"), allowed_mentions: { parse: [] } }),
@@ -147,7 +162,7 @@ export function page(state, now, timeZone, env) {
   const time = clock(timeZone);
   const line = !state
     ? "Please look again in a few minutes."
-    : `Last checked ${time(state.checked)}.${down.length ? " Please try again later. Nothing you need to do." : ""}`;
+    : `Last checked ${time(state.checked)}.${down.length ? " Please try again later." : ""}`;
 
   const parts = PARTS.map((p) => {
     const [t, word] = !known ? ["unknown", "Not known"] : up(p.id) ? ["ok", "Working"] : ["bad", "Not working"];
@@ -159,7 +174,6 @@ export function page(state, now, timeZone, env) {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta http-equiv="refresh" content="60">
 <title>${headline} · Vindhu status</title>
 <meta name="description" content="Whether Vindhu's app, chats and website are working right now.">
 <meta name="color-scheme" content="light dark">
@@ -174,10 +188,9 @@ export function page(state, now, timeZone, env) {
   <h1 class="${tone}"><i aria-hidden="true"></i>${headline}</h1>
   <p class="line">${line}</p>
   <ul class="parts">${parts}</ul>
-  <h2 class="past">Past problems</h2>
-  ${problems(state, now, time)}
+  ${state ? `<h2 class="past">Problems</h2>${problems(state, now, time)}` : ""}
 </main>
-<footer class="wrap">Checked every minute from outside. Interruptions under about three minutes aren't counted.${env.CONTACT ? ` Something else wrong? Write to <a href="mailto:${env.CONTACT}">${env.CONTACT}</a>.` : ""}</footer>
+<footer class="wrap">Checked every minute from outside. Interruptions under about two minutes aren't counted.${env.CONTACT ? ` Something else wrong? Write to <a href="mailto:${env.CONTACT}">${env.CONTACT}</a>.` : ""}</footer>
 </body>
 </html>
 `;
@@ -186,19 +199,21 @@ export function page(state, now, timeZone, env) {
 /** One bar for each of the last 30 days, and how much of the time it worked. */
 function history(state, id, now) {
   const mine = state.incidents.filter((x) => x.part === id);
-  const downIn = (from, to) => mine.reduce((sum, x) => sum + Math.max(0, Math.min(x.to ?? now, to) - Math.max(x.from, from)), 0);
+  const end = state.checked;
+  const within = (list, from, to) => list.reduce((sum, x) => sum + Math.max(0, Math.min(x.to ?? end, to) - Math.max(x.from, from)), 0);
+  const downIn = (from, to) => within(mine, from, to);
+  /** How much of this time the checks cover. */
+  const seenIn = (from, to) => Math.max(0, Math.min(to, end) - Math.max(from, state.began)) - within(state.gaps, from, to);
   let bars = "";
   for (let i = BARS - 1; i >= 0; i--) {
     const to = now - i * DAY;
     const lost = downIn(to - DAY, to);
-    bars += `<i class="${to <= state.began ? "none" : lost === 0 ? "ok" : lost < 30 * MINUTE ? "some" : "bad"}"></i>`;
+    bars += `<i class="${seenIn(to - DAY, to) <= 0 ? "none" : lost === 0 ? "ok" : lost < 30 * MINUTE ? "some" : "bad"}"></i>`;
   }
-  const from = Math.max(state.began, now - BARS * DAY);
-  const whole = Math.max(now - from, MINUTE);
+  const seen = seenIn(now - BARS * DAY, now);
   // Rounded down: 100% is only for no problem at all.
-  const share = Math.floor((1 - downIn(from, now) / whole) * 10_000) / 100;
-  const days = Math.max(1, Math.round(whole / DAY));
-  return `<div class="bars" aria-hidden="true">${bars}</div><div class="ends"><span aria-hidden="true">30 days ago</span><span>Working ${Math.max(0, share)}% of ${days === 1 ? "the last day" : `the last ${days} days`}</span><span aria-hidden="true">Now</span></div>`;
+  const share = Math.max(0, Math.floor((1 - downIn(now - BARS * DAY, now) / seen) * 10_000) / 100);
+  return `<div class="bars" aria-hidden="true">${bars}</div><div class="ends"><span aria-hidden="true">30 days ago</span><span>${seen < DAY ? "Checks just started" : `Working ${share}% of the time`}</span><span aria-hidden="true">Now</span></div>`;
 }
 
 function problems(state, now, time) {
@@ -213,7 +228,7 @@ function problems(state, now, time) {
       if (x.to !== null) same.to = Math.max(same.to, x.to);
     } else groups.push({ ...x, parts: [x.part] });
   }
-  if (groups.length === 0) return `<p>None since ${time(state.began)}, when these checks started.</p>`;
+  if (groups.length === 0) return `<p>${state.began > now - KEEP ? `None since ${time(state.began)}, when these checks started.` : "None in the last 90 days."}</p>`;
   return `<ul class="list">${groups.slice(0, 10).map((g) => {
     const names = PARTS.filter((p) => g.parts.includes(p.id)).map((p) => p.name).join(", ");
     return `<li><strong>${names}</strong> ${g.to === null ? `Not working since ${time(g.from)}` : `${time(g.from)}, for ${length(g.to - g.from)}`}</li>`;
@@ -244,7 +259,7 @@ function answer(body, status, type, more = {}) {
     status,
     headers: {
       "content-type": `${type}; charset=utf-8`,
-      "cache-control": "no-store",
+      "cache-control": "no-store, no-transform",
       "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; img-src https:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
       "strict-transport-security": "max-age=31536000; includeSubDomains",
       "x-content-type-options": "nosniff",
@@ -269,7 +284,7 @@ header { display: flex; align-items: center; justify-content: space-between; hei
 .dv { font-family: "Noto Sans Thaana", "MV Boli", "Faruma", system-ui, sans-serif; font-weight: 400; color: var(--muted); font-size: 16px; margin-left: 4px; }
 .tag { color: var(--muted); font-size: 15px; }
 main { padding-top: 40px !important; padding-bottom: 64px !important; }
-h1 { display: flex; align-items: baseline; gap: 14px; margin: 0; color: var(--text); font-size: 32px; line-height: 1.2; font-weight: 500; letter-spacing: -.02em; }
+h1 { display: flex; align-items: baseline; gap: 14px; margin: 0; color: var(--text); font-size: 28px; line-height: 1.2; font-weight: 500; letter-spacing: -.02em; }
 h1 i { flex: none; width: 14px; height: 14px; border-radius: 50%; background: currentColor; }
 h1.ok i { color: var(--ok); } h1.bad i { color: var(--bad); } h1.unknown i { color: var(--muted); }
 .line { margin: 8px 0 32px; }
@@ -282,7 +297,7 @@ h2 { margin: 0; color: var(--text); font-size: 17px; font-weight: 500; line-heig
 .is { font-size: 15px; font-weight: 500; line-height: 24px; } .is.ok { color: var(--ok); } .is.bad { color: var(--bad); } .is.unknown { color: var(--muted); }
 .bars { display: flex; gap: 3px; height: 28px; } .bars i { flex: 1; border-radius: 3px; background: var(--none); }
 .bars .ok { background: var(--ok); } .bars .some { background: var(--some); } .bars .bad { background: var(--bad); }
-.ends { display: flex; justify-content: space-between; gap: 8px; margin-top: 6px; font-size: 13px; color: var(--muted); text-align: center; }
+.ends { display: flex; justify-content: space-between; gap: 8px; white-space: nowrap; margin-top: 6px; font-size: 13px; color: var(--muted); }
 .past { margin: 40px 0 8px; } .past + p { margin: 0; }
 .list li { padding: 12px 0; border-top: 1px solid var(--line); } .list strong { display: block; color: var(--text); font-weight: 500; }
 a { color: var(--accent); text-underline-offset: 3px; } a:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 4px; }

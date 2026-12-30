@@ -54,8 +54,8 @@ describe("checks", () => {
     expect(state().incidents).toEqual([{ part: "app", from: START + 5 * MINUTE, to: null }]);
     expect(html()).toContain("Vindhu is down");
     await minutes(7);
-    back(); await minutes(1);
-    // One good answer in between isn't the end yet.
+    back(); await minutes(4);
+    // A few good answers aren't the end yet.
     expect(html()).toContain("Vindhu is down");
     await minutes(1);
     expect(state().incidents).toEqual([{ part: "app", from: START + 5 * MINUTE, to: START + 15 * MINUTE }]);
@@ -65,10 +65,44 @@ describe("checks", () => {
 
   it("forgets problems after 90 days, but not one that still goes on", async () => {
     down(); await minutes(4);
-    back(); await minutes(2);
+    back(); await minutes(5);
     answers[`${SITE}/`] = 502; await minutes(3);
     now += 91 * DAY; await minutes(1);
     expect(state().incidents.map((x: { part: string }) => x.part)).toEqual(["site"]);
+    answers[`${SITE}/`] = 200; await minutes(5);
+    now += 91 * DAY; await minutes(1);
+    expect(html()).toContain("None in the last 90 days.");
+  });
+
+  it("sees a part that fails most of the time as down, once", async () => {
+    env.DISCORD_WEBHOOK = HOOK;
+    for (let i = 0; i < 200; i++) { down(i % 3 === 2 ? 200 : 502); await minutes(1); }
+    expect(state().incidents).toHaveLength(1);
+    expect(html()).toContain("Vindhu is down");
+    expect(notices).toHaveLength(2);
+  });
+
+  it("counts the chats as down too when the database is gone", async () => {
+    down(503); await minutes(3);
+    expect(state().incidents.map((x: { part: string }) => x.part)).toEqual(["app", "chat"]);
+  });
+
+  it("doesn't count time without checks as down or as working", async () => {
+    await minutes(1); down(); await minutes(1);
+    now += 5 * 60 * MINUTE; await minutes(2);
+    expect(state().incidents).toEqual([]);
+    back(); now += 20 * DAY; await minutes(1);
+    const bars = html().match(/<div class="bars".*?<\/div>/)![0];
+    expect(bars.match(/class="ok"/g)!.length).toBeLessThanOrEqual(2);
+    expect(html()).toContain("Checks just started");
+  });
+
+  it("never keeps more than it can show quickly", async () => {
+    await minutes(1);
+    const s = state();
+    s.incidents = Array.from({ length: 5000 }, (_, i) => ({ part: "app", from: START - 9 * DAY + i * MINUTE, to: START - 9 * DAY + (i + 0.5) * MINUTE }));
+    row = JSON.stringify(s); await minutes(1);
+    expect(state().incidents).toHaveLength(200);
   });
 });
 
@@ -82,7 +116,7 @@ describe("notices", () => {
     down(); await minutes(10);
     expect(notices).toHaveLength(2);
     expect(notices[1]).toBe(`🔴 **App** isn't working since <t:${(START + 3 * MINUTE) / 1000}:t> (error 502).\nhttps://status.vindhu.test`);
-    back(); await minutes(5);
+    back(); await minutes(6);
     expect(notices).toHaveLength(3);
     expect(notices[2]).toContain("🟢 **App** is working again after 10 minutes.");
   });
@@ -91,6 +125,7 @@ describe("notices", () => {
     await minutes(1);
     discord = 500; down(); await minutes(6);
     expect(notices).toHaveLength(1);
+    env.DISCORD_WEBHOOK = `${HOOK}\n`; // As pasted.
     discord = 204; await minutes(3);
     expect(notices).toHaveLength(2);
   });
@@ -150,9 +185,10 @@ describe("the page", () => {
   });
 
   it("shows what broke together as one problem, and the days in colour", async () => {
-    await minutes(1); now += 10 * DAY;
+    await minutes(1);
+    const s = state(); s.began -= 10 * DAY; row = JSON.stringify(s);
     down(); answers[`${API}/_matrix/client/versions`] = 502; await minutes(40);
-    back(); answers[`${API}/_matrix/client/versions`] = 200; await minutes(2);
+    back(); answers[`${API}/_matrix/client/versions`] = 200; await minutes(5);
     const text = html();
     expect(text).toContain("<strong>App, Chats</strong>");
     expect(text).toContain("for 40 minutes");
@@ -160,7 +196,7 @@ describe("the page", () => {
     expect(bars[0].match(/class="none"/g)).toHaveLength(19);
     expect(bars[0].match(/class="bad"/g)).toHaveLength(1);
     expect(bars[2]).not.toContain('class="bad"');
-    expect(text).toMatch(/Working 99\.7\d?% of the last 10 days/);
+    expect(text).toMatch(/Working 99\.7\d?% of the time/);
   });
 
   it("uses the visitor's time zone, and copes with one it doesn't know", async () => {
