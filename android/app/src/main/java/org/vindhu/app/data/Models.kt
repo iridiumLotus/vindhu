@@ -193,7 +193,20 @@ data class ChatMessage(
     val removing: Boolean = false,
     /** Its text or photo was replaced after it was sent. Vindhu never does that; a modified app can. */
     val edited: Boolean = false,
+    /** What the chat server calls it, once it's there: a reply names the message it answers with it. */
+    val eventId: String? = null,
+    /** The [eventId] of the message this one answers. What that says is only ever read from the chat itself. */
+    val replyTo: String? = null,
 )
+
+/** The message a reply answers; null when this chat doesn't have it (not loaded yet, or left out). */
+data class Answered(val message: ChatMessage?)
+
+/** Looks up what this answers among [shown], the messages that passed the chat's own checks. */
+fun ChatMessage.answers(shown: List<ChatMessage>) = Answered(shown.firstOrNull { it.eventId == replyTo && !it.undecryptable })
+
+/** Sent, readable and still there. */
+val ChatMessage.canBeAnswered get() = eventId != null && !pending && !failed && !identityChanged && !undecryptable && !removed && !removing
 
 /**
  * A photo in a chat. [source] and [thumbnail] are opaque keys the chat service turns back into

@@ -273,11 +273,21 @@ struct ChatMessage: Identifiable, Equatable {
     var removed = false
     /// Its text or photo was replaced after it was sent. Vindhu never does that; a modified app can.
     var edited = false
+    /// What the chat server calls it, once it's there: a reply names the message it answers with it.
+    var eventId: String? = nil
+    /// The `eventId` of the message this one answers. What that says is only ever read from the chat itself.
+    var replyTo: String? = nil
 
     /// What's left of a message that was taken back.
-    static func removed(id: String, isOwn: Bool, timestamp: Date) -> ChatMessage {
-        ChatMessage(id: id, body: "Message removed", isOwn: isOwn, timestamp: timestamp, removed: true)
+    static func removed(id: String, isOwn: Bool, timestamp: Date, eventId: String?) -> ChatMessage {
+        ChatMessage(id: id, body: "Message removed", isOwn: isOwn, timestamp: timestamp, removed: true, eventId: eventId)
     }
+
+    /// Sent, readable and still there.
+    var canBeAnswered: Bool { eventId != nil && !pending && !failed && !identityChanged && !undecryptable && !removed }
+
+    /// What it says in one line, for the place where it's answered. A photo stays unseen there.
+    var quote: String { photo != nil ? "Photo" : String(body.prefix(200)).replacingOccurrences(of: "\n", with: " ") }
 }
 
 /// A photo in a chat. `source` and `thumbnail` are opaque keys the chat service turns back into

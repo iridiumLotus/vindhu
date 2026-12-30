@@ -52,6 +52,8 @@ struct ChatView: View {
     @State private var pickedPhoto: PhotosPickerItem?
     @State private var preparingPhoto = false
     @State private var viewing: ChatPhoto?
+    /// The `eventId` of the message I'm answering: kept with the draft, and gone if it's taken back.
+    @State private var replyId: String?
     /// My message that was held down, to take it back.
     @State private var unsending: ChatMessage?
     @State private var removing: Set<String> = []
@@ -118,11 +120,16 @@ struct ChatView: View {
         content
             .onAppear {
                 if draft.isEmpty { draft = model.chat.activity.drafts[match.id] ?? "" }
+                if replyId == nil { replyId = model.chat.activity.replies[match.id] }
                 model.chat.backup.chatOpen = true
             }
             .onDisappear { model.chat.backup.chatOpen = false }
             .onChange(of: draft) { _, text in
                 model.chat.activity.drafts[match.id] = text.isBlank ? nil : text
+            }
+            .onChange(of: replyId) { _, id in model.chat.activity.replies[match.id] = id }
+            .onChange(of: messages) { _, now in
+                if let replyId, now.contains(where: { $0.eventId == replyId && !$0.canBeAnswered }) { self.replyId = nil }
             }
             .onChange(of: messages.last(where: { !$0.isOwn })?.timestamp) { _, newest in
                 if let newest { Task { await model.chat.markSeen(match, at: newest) } }
@@ -681,6 +688,7 @@ struct ChatView: View {
                 .surface(12)
                 .frame(maxWidth: .infinity, alignment: .trailing)
         }
+        if let replying { replyBar(replying) }
         GlassEffectContainer(spacing: 10) {
             HStack(alignment: .bottom, spacing: 10) {
                 PhotosPicker(selection: $pickedPhoto, matching: .images) {
@@ -717,6 +725,60 @@ struct ChatView: View {
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
     }
 
+    private var replying: ChatMessage? {
+        guard let replyId else { return nil }
+        return messages.first { $0.eventId == replyId && $0.canBeAnswered }
+    }
+
+    private func replyBar(_ m: ChatMessage) -> some View {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(m.isOwn ? "Replying to yourself" : "Replying to \(current.profile.displayName)")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(Palette.of(scheme).accent)
+                Text(m.quote).font(.footnote).foregroundStyle(Palette.muted)
+            }
+            .lineLimit(1)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+            Button { replyId = nil } label: {
+                Image(systemName: "xmark").font(.footnote.weight(.semibold)).foregroundStyle(Palette.muted)
+                    .frame(width: 44, height: 44)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Don't reply to this message")
+        }
+        .padding(.leading, 16)
+        .padding(.vertical, 4)
+        .surface(16)
+    }
+
+    /// The message `m` answers, among the ones that passed the chat's own checks; nil when it isn't here.
+    private func answered(by m: ChatMessage) -> ChatMessage? {
+        messages.first { $0.eventId == m.replyTo && !$0.undecryptable }
+    }
+
+    /// Above a reply: the message it answers, as this chat shows it now.
+    private func quote(_ answered: ChatMessage?) -> some View {
+        HStack(spacing: 8) {
+            Capsule().fill(Palette.of(scheme).accent.opacity(0.6)).frame(width: 3)
+            VStack(alignment: .leading, spacing: 1) {
+                if let answered {
+                    Text(answered.isOwn ? "You" : current.profile.displayName).font(.caption2.weight(.semibold)).lineLimit(1)
+                }
+                Text(answered?.quote ?? "Earlier message")
+                    .font(.footnote)
+                    .italic(answered?.removed ?? true)
+                    .foregroundStyle(Palette.muted)
+                    .lineLimit(2)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 6)
+        .accessibilityHidden(true)
+    }
+
     private func dayHeading(_ day: Date) -> some View {
         Text(dayLabel(day))
             .font(.caption.weight(.medium))
@@ -730,7 +792,12 @@ struct ChatView: View {
     private func spoken(_ m: ChatMessage) -> String {
         let who = m.isOwn ? "You" : current.profile.displayName
         let text = m.undecryptable ? "waiting for this message's key" : shown(m)
-        return ["\(who): \(text)", m.edited ? "Edited" : nil, sendStatus(m), time(m)].compactMap { $0 }.joined(separator: ". ")
+        var reply: String?
+        if m.replyTo != nil {
+            let to = answered(by: m)
+            reply = to.map { "Reply to \($0.isOwn ? "You" : current.profile.displayName): \($0.quote)" } ?? "Reply to an earlier message"
+        }
+        return [reply, "\(who): \(text)", m.edited ? "Edited" : nil, sendStatus(m), time(m)].compactMap { $0 }.joined(separator: ". ")
     }
 
     /// 12 or 24 hours, as set on the phone.
@@ -741,6 +808,9 @@ struct ChatView: View {
 
     private func bubble(_ m: ChatMessage, backupNote: Bool) -> some View {
         VStack(alignment: m.isOwn ? .trailing : .leading, spacing: 3) {
+            if m.replyTo != nil {
+                quote(answered(by: m)).padding(m.isOwn ? .leading : .trailing, 60)
+            }
             bubbleBody(m)
             if m.body.messageStart != nil {
                 Button(whole.contains(m.id) ? "Show less" : "Show all") { whole.formSymmetricDifference([m.id]) }
@@ -784,11 +854,12 @@ struct ChatView: View {
                     .accessibilityLabel(spoken(m))
             } else if let photo = m.photo, !m.undecryptable, !m.isOwn, !ShownPhotos.shared.contains(photo, m, in: match) {
                 CoveredPhoto(photo: photo, spoken: spoken(m), onShow: { ShownPhotos.shared.show(photo, m, in: match) }, onReport: { reporting = true })
+                    .modifier(options(m))
             } else if let photo = m.photo, !m.undecryptable {
                 PhotoBubble(message: m, photo: photo, status: sendStatus(m), spoken: spoken(m)) {
                     if m.failed { retry(m) } else { viewing = photo }
                 }
-                .modifier(Unsendable(own: m.isOwn, unsent: isUnsent(m)) { unsending = m })
+                .modifier(options(m))
             } else if m.isOwn {
                 VStack(alignment: .trailing, spacing: 2) {
                     Text(text)
@@ -809,7 +880,7 @@ struct ChatView: View {
                     .onTapGesture { if m.failed { retry(m) } }
                     .accessibilityAddTraits(m.failed ? .isButton : [])
                     .accessibilityHint(m.failed ? "Tries sending again" : "")
-                    .modifier(Unsendable(own: true, unsent: isUnsent(m)) { unsending = m })
+                    .modifier(options(m))
             } else {
                 Text(text)
                     .italic(m.undecryptable)
@@ -821,9 +892,18 @@ struct ChatView: View {
                     )
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(spoken(m))
+                    .modifier(options(m))
             }
             if !m.isOwn { Spacer(minLength: 60) }
         }
+    }
+
+    private func options(_ m: ChatMessage) -> MessageOptions {
+        MessageOptions(
+            unsent: isUnsent(m),
+            onReply: m.canBeAnswered && !removing.contains(m.id) && !ended ? { replyId = m.eventId } : nil,
+            onUnsend: m.isOwn ? { unsending = m } : nil
+        )
     }
 
     private func sendStatus(_ m: ChatMessage) -> String? {
@@ -882,10 +962,12 @@ struct ChatView: View {
     private func send() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !tooLong, theyHaveChat == true, !keyHold, !ended else { return }
+        let answered = replying?.eventId
         draft = ""
+        replyId = nil
         Task {
             do {
-                try await model.chat.send(text, to: match)
+                try await model.chat.send(text, to: match, replyTo: answered)
             } catch ChatRoomError.ended {
                 chatEnded()
             } catch {
@@ -895,13 +977,22 @@ struct ChatView: View {
                 let typed = model.chat.activity.drafts[match.id] ?? ""
                 draft = typed.isEmpty ? text : text + "\n" + typed
                 model.chat.activity.drafts[match.id] = draft
+                giveBack(reply: answered)
                 self.error = friendlyMessage(error, fallback: "Message not sent. Check your connection and try again.")
             }
         }
     }
 
+    /// It wasn't sent: what it answered is picked again, unless another was since.
+    private func giveBack(reply: String?) {
+        guard let reply, model.chat.activity.replies[match.id] == nil else { return }
+        replyId = reply
+        model.chat.activity.replies[match.id] = reply
+    }
+
     private func sendPhoto(_ item: PhotosPickerItem) {
         guard theyHaveChat == true, !keyHold, !ended else { return }
+        let answered = replying?.eventId
         preparingPhoto = true
         Task {
             let prepared: PreparedPhoto
@@ -915,32 +1006,42 @@ struct ChatView: View {
                 self.error = friendlyMessage(error, fallback: "Couldn't open that photo. Try another one.")
                 return
             }
+            if replyId == answered { replyId = nil }
             do {
-                try await model.chat.sendPhoto(prepared, to: match)
+                try await model.chat.sendPhoto(prepared, to: match, replyTo: answered)
             } catch ChatRoomError.ended {
                 chatEnded()
             } catch {
+                giveBack(reply: answered)
                 self.error = friendlyMessage(error, fallback: "Photo not sent. Check your connection and try again.")
             }
         }
     }
 }
 
-/// Holding down one of my messages offers to take it back. VoiceOver gets the same as an action.
-private struct Unsendable: ViewModifier {
-    var own: Bool
+/// Holding down a message offers to answer it, and to take back one of mine. VoiceOver gets the same as actions.
+private struct MessageOptions: ViewModifier {
     /// Never went out: then it's only deleted here.
-    var unsent = false
-    var onUnsend: () -> Void
+    var unsent: Bool
+    var onReply: (() -> Void)?
+    var onUnsend: (() -> Void)?
 
     func body(content: Content) -> some View {
-        if own {
+        if onReply != nil || onUnsend != nil {
             content
                 .contentShape(.contextMenuPreview, .rect(cornerRadius: 18))
-                .contextMenu { Button(unsent ? "Delete" : "Unsend", systemImage: unsent ? "trash" : "arrow.uturn.backward", role: .destructive, action: onUnsend) }
-                .accessibilityAction(named: unsent ? "Delete" : "Unsend", onUnsend)
+                .contextMenu { choices }
+                .accessibilityActions { choices }
         } else {
             content
+        }
+    }
+
+    @ViewBuilder
+    private var choices: some View {
+        if let onReply { Button("Reply", systemImage: "arrowshape.turn.up.left", action: onReply) }
+        if let onUnsend {
+            Button(unsent ? "Delete" : "Unsend", systemImage: unsent ? "trash" : "arrow.uturn.backward", role: .destructive, action: onUnsend)
         }
     }
 }

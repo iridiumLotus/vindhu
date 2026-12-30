@@ -126,9 +126,10 @@ interface ChatService {
     val hasEarlier: StateFlow<Set<String>>
     /** Adds earlier messages to an open chat's [messages]. */
     suspend fun loadEarlier(match: Match)
-    suspend fun send(match: Match, text: String)
+    /** [replyTo]: the [ChatMessage.eventId] of the message it answers. */
+    suspend fun send(match: Match, text: String, replyTo: String? = null)
     /** Sends a photo, encrypted like messages (only the two phones can open it). */
-    suspend fun sendPhoto(match: Match, photo: PreparedPhoto)
+    suspend fun sendPhoto(match: Match, photo: PreparedPhoto, replyTo: String? = null)
     /** A chat photo, or its thumbnail, decrypted on this phone. */
     suspend fun photoBytes(photo: ChatPhoto, thumbnail: Boolean): ByteArray
     /** Try a message that failed to send (see [ChatMessage.failed]) again. */
@@ -183,6 +184,8 @@ interface ChatService {
     suspend fun markSeen(match: Match, timestamp: Long)
     /** Text typed but not sent, by match id. Only in memory, until signing out. */
     val drafts: MutableMap<String, String>
+    /** The [ChatMessage.eventId] of the message being answered in each chat, by match id. Kept and forgotten like [drafts]. */
+    val replies: MutableMap<String, String>
 
     // ---- Emoji verification (see Verification.kt) ----
     val verification: StateFlow<VerificationState>
@@ -225,35 +228,35 @@ class DemoChatService : ChatService {
     private val conversations = ConcurrentHashMap<String, MutableStateFlow<List<ChatMessage>>>()
 
     private fun flowFor(id: String) =
-        conversations.getOrPut(id) { MutableStateFlow(DemoData.conversations[id].orEmpty()) }
+        conversations.getOrPut(id) { MutableStateFlow(DemoData.conversations[id].orEmpty().map { it.copy(eventId = it.id) }) }
 
     override fun messages(match: Match): Flow<List<ChatMessage>> = flowFor(match.id)
     override val hasEarlier: StateFlow<Set<String>> = MutableStateFlow(emptySet())
     override suspend fun loadEarlier(match: Match) = Unit
 
-    override suspend fun send(match: Match, text: String) {
+    override suspend fun send(match: Match, text: String, replyTo: String?) {
         val flow = flowFor(match.id)
-        val msg = ChatMessage("local-${System.nanoTime()}", text, true, System.currentTimeMillis(), pending = true)
+        val msg = ChatMessage("local-${System.nanoTime()}", text, true, System.currentTimeMillis(), pending = true, replyTo = replyTo)
         flow.value = flow.value + msg
         delay(400)
-        flow.value = flow.value.map { if (it.id == msg.id) it.copy(pending = false) else it }
+        flow.value = flow.value.map { if (it.id == msg.id) it.copy(pending = false, eventId = it.id) else it }
     }
 
     /** Demo photos stay in memory, keyed like real ones. */
     private val demoPhotos = ConcurrentHashMap<String, ByteArray>()
 
-    override suspend fun sendPhoto(match: Match, photo: PreparedPhoto) {
+    override suspend fun sendPhoto(match: Match, photo: PreparedPhoto, replyTo: String?) {
         val flow = flowFor(match.id)
         val key = "demo-${System.nanoTime()}"
         demoPhotos[key] = photo.jpeg
         demoPhotos["$key-thumb"] = photo.thumb
         val msg = ChatMessage(
             "local-$key", "Photo", true, System.currentTimeMillis(), pending = true,
-            photo = ChatPhoto(key, "$key-thumb", photo.width, photo.height),
+            photo = ChatPhoto(key, "$key-thumb", photo.width, photo.height), replyTo = replyTo,
         )
         flow.value = flow.value + msg
         delay(700)
-        flow.value = flow.value.map { if (it.id == msg.id) it.copy(pending = false) else it }
+        flow.value = flow.value.map { if (it.id == msg.id) it.copy(pending = false, eventId = it.id) else it }
     }
 
     override suspend fun photoBytes(photo: ChatPhoto, thumbnail: Boolean): ByteArray =
@@ -290,6 +293,7 @@ class DemoChatService : ChatService {
     override val unread: StateFlow<Set<String>> = MutableStateFlow(emptySet())
     override suspend fun markSeen(match: Match, timestamp: Long) = Unit
     override val drafts: MutableMap<String, String> = ConcurrentHashMap()
+    override val replies: MutableMap<String, String> = ConcurrentHashMap()
 
     override val backup: StateFlow<BackupStatus> = MutableStateFlow(BackupStatus.On)
     override val recoveryKeyToSave: StateFlow<String?> = MutableStateFlow(null)
@@ -734,6 +738,7 @@ class MatrixChatService(
     private val unreadIds = MutableStateFlow<Set<String>>(emptySet())
     override val unread: StateFlow<Set<String>> = unreadIds
     override val drafts: MutableMap<String, String> = ConcurrentHashMap()
+    override val replies: MutableMap<String, String> = ConcurrentHashMap()
     private val prepareLock = Mutex()
     /** No new setup in the background before this: the user's own tap must still get through the hourly limit. */
     @Volatile private var nextSetupAt = 0L
@@ -1478,11 +1483,13 @@ class MatrixChatService(
         if (match.id in keyChangedIds.value) throw KeyChangedException()
     }
 
-    override suspend fun send(match: Match, text: String) {
-        sendingTimeline(match).send(messageEventContentFromMarkdown(text))
+    override suspend fun send(match: Match, text: String, replyTo: String?) {
+        val timeline = sendingTimeline(match)
+        val message = messageEventContentFromMarkdown(text)
+        if (replyTo == null) timeline.send(message) else timeline.sendReply(message, replyTo)
     }
 
-    override suspend fun sendPhoto(match: Match, photo: PreparedPhoto) {
+    override suspend fun sendPhoto(match: Match, photo: PreparedPhoto, replyTo: String?) {
         // Same checks as a text message. In an encrypted room the SDK encrypts the file and its
         // thumbnail before uploading, so the server only ever stores ciphertext.
         val timeline = sendingTimeline(match)
@@ -1506,7 +1513,7 @@ class MatrixChatService(
             caption = null,
             formattedCaption = null,
             mentions = null,
-            inReplyTo = null,
+            inReplyTo = replyTo,
         )
         timeline.sendImage(params, UploadSource.Data(photo.thumb, "thumbnail.jpg"), info).join()
     }
@@ -1636,6 +1643,7 @@ class MatrixChatService(
             waitingIds.value = emptySet()
             unreadIds.value = emptySet()
             drafts.clear()
+            replies.clear()
             nextSetupAt = 0L
             keyLaterUntil = 0L
             seenLock.withLock {
@@ -1666,6 +1674,7 @@ class MatrixChatService(
      */
     suspend fun pause() {
         drafts.clear()
+        replies.clear()
         lock.withLock {
             if (client != null && !paused) {
                 paused = true
@@ -1789,7 +1798,7 @@ private fun isEncryptedMedia(sourceJson: String): Boolean =
 private fun MessageType.isLeftOut() = this is MessageType.Other || this is MessageType.Image && !isEncryptedMedia(content.source.toJson())
 
 /** What's left of a message that was taken back. */
-internal fun ChatMessage.asRemoved() = ChatMessage(id, "Message removed", isOwn, timestamp, removed = true)
+internal fun ChatMessage.asRemoved() = ChatMessage(id, "Message removed", isOwn, timestamp, removed = true, eventId = eventId)
 
 /** A message the chat shows: not someone joining, or a request to check the chat's security. */
 private fun TimelineItemContent.isShownMessage(): Boolean =
@@ -1805,9 +1814,10 @@ private fun TimelineItemContent.isShownMessage(): Boolean =
 private fun TimelineItem.toMessage(allowedSenders: Set<String>): ChatMessage? {
     val event = asEvent() ?: return null
     if (event.sender !in allowedSenders) return null
+    val eventId = (event.eventOrTransactionId as? EventOrTransactionId.EventId)?.eventId
     // Taken back: there's nothing left that could have been encrypted, so the checks below don't apply.
     if ((event.content as? TimelineItemContent.MsgLike)?.content?.kind is MsgLikeKind.Redacted) {
-        return ChatMessage(uniqueId().id, "", event.isOwn, event.timestamp.toLong()).asRemoved()
+        return ChatMessage(uniqueId().id, "", event.isOwn, event.timestamp.toLong(), eventId = eventId).asRemoved()
     }
     // A message that wasn't encrypted could have been written by the server (or a modified app),
     // and would look like a real one: it isn't shown. Local echoes have no shield.
@@ -1826,11 +1836,14 @@ private fun TimelineItem.toMessage(allowedSenders: Set<String>): ChatMessage? {
     val content = event.content as? TimelineItemContent.MsgLike ?: return null
     val id = uniqueId().id
     val ts = event.timestamp.toLong()
+    // Only which message it answers. The SDK also has what that one says and who wrote it, but without the checks
+    // above: the chat looks it up among its own messages instead.
+    val replyTo = content.content.inReplyTo?.eventId()
     return when (val kind = content.content.kind) {
         // Our own photo, while it uploads, points at a local copy: only what came back from the server is checked.
         is MsgLikeKind.Message -> if (kind.content.msgType.let { it is MessageType.Other || event.localSendState == null && it.isLeftOut() }) {
             // Changed into something the chat leaves out, by a modified app: it was there, so it doesn't just vanish.
-            if (kind.content.isEdited) ChatMessage(id, "", event.isOwn, ts).asRemoved() else null
+            if (kind.content.isEdited) ChatMessage(id, "", event.isOwn, ts, eventId = eventId).asRemoved() else null
         } else ChatMessage(
             id = id,
             body = if (kind.content.msgType is MessageType.Image) "Photo" else kind.content.body,
@@ -1851,8 +1864,10 @@ private fun TimelineItem.toMessage(allowedSenders: Set<String>): ChatMessage? {
             unconfirmedSender = unconfirmed,
             fromBackup = fromBackup,
             edited = kind.content.isEdited,
+            eventId = eventId,
+            replyTo = replyTo,
         )
-        is MsgLikeKind.UnableToDecrypt -> ChatMessage(id, "", event.isOwn, ts, undecryptable = true)
+        is MsgLikeKind.UnableToDecrypt -> ChatMessage(id, "", event.isOwn, ts, undecryptable = true, eventId = eventId)
         else -> null
     }
 }

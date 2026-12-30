@@ -10,9 +10,10 @@ protocol ChatService: AnyObject {
     func messages(for match: Match) -> AsyncThrowingStream<[ChatMessage], Error>
     /// Adds earlier messages to an open chat's `messages`, when there are more (see `ChatActivity.earlier`).
     func loadEarlier(_ match: Match) async throws
-    func send(_ text: String, to match: Match) async throws
+    /// `replyTo`: the `eventId` of the message it answers.
+    func send(_ text: String, to match: Match, replyTo: String?) async throws
     /// Sends a photo, encrypted like a message. Returns once it's uploaded (it shows as "Sending…" until then).
-    func sendPhoto(_ photo: PreparedPhoto, to match: Match) async throws
+    func sendPhoto(_ photo: PreparedPhoto, to match: Match, replyTo: String?) async throws
     /// A chat photo, or its thumbnail, decrypted on this phone.
     func photoData(_ photo: ChatPhoto, thumbnail: Bool) async throws -> Data
     /// Try a message that failed to send (see `ChatMessage.failed`) again.
@@ -86,6 +87,8 @@ final class ChatActivity {
     private(set) var earlier: Set<String> = []
     /// Text typed but not sent. Only in memory, until signing out. Only use it on the main thread.
     @ObservationIgnored var drafts: [String: String] = [:]
+    /// The `eventId` of the message being answered in each chat, by match id. Kept and forgotten like `drafts`.
+    @ObservationIgnored var replies: [String: String] = [:]
 
     /// From any thread, in the order they were called.
     func set(waiting: Set<String>, unread: Set<String>) {
@@ -102,7 +105,7 @@ final class ChatActivity {
         }
     }
 
-    func forgetDrafts() { DispatchQueue.main.async { self.drafts = [:] } }
+    func forgetDrafts() { DispatchQueue.main.async { self.drafts = [:]; self.replies = [:] } }
 }
 
 enum ChatSetupError: FriendlyError {
@@ -163,7 +166,13 @@ enum ChatRoomError: FriendlyError {
 
 final class DemoChatService: ChatService {
     let activity = ChatActivity()
-    private var conversations = DemoData.conversations
+    private var conversations = DemoData.conversations.mapValues { list in
+        list.map { m in
+            var m = m
+            m.eventId = m.id
+            return m
+        }
+    }
     private var continuations: [String: AsyncThrowingStream<[ChatMessage], Error>.Continuation] = [:]
 
     func messages(for match: Match) -> AsyncThrowingStream<[ChatMessage], Error> {
@@ -175,8 +184,9 @@ final class DemoChatService: ChatService {
 
     func loadEarlier(_ match: Match) async throws {}
 
-    func send(_ text: String, to match: Match) async throws {
-        let msg = ChatMessage(id: UUID().uuidString, body: text, isOwn: true, timestamp: .now)
+    func send(_ text: String, to match: Match, replyTo: String?) async throws {
+        let id = UUID().uuidString
+        let msg = ChatMessage(id: id, body: text, isOwn: true, timestamp: .now, eventId: id, replyTo: replyTo)
         conversations[match.id, default: []].append(msg)
         continuations[match.id]?.yield(conversations[match.id] ?? [])
     }
@@ -198,19 +208,21 @@ final class DemoChatService: ChatService {
         return image.jpegData(compressionQuality: 0.85)
     }
 
-    func sendPhoto(_ photo: PreparedPhoto, to match: Match) async throws {
+    func sendPhoto(_ photo: PreparedPhoto, to match: Match, replyTo: String?) async throws {
         let key = "demo-\(UUID().uuidString)"
         demoPhotos[key] = photo.jpeg
         demoPhotos["\(key)-thumb"] = photo.thumb
         let msg = ChatMessage(
             id: key, body: "Photo", isOwn: true, timestamp: .now, pending: true,
-            photo: ChatPhoto(source: key, thumbnail: "\(key)-thumb", width: photo.width, height: photo.height)
+            photo: ChatPhoto(source: key, thumbnail: "\(key)-thumb", width: photo.width, height: photo.height),
+            replyTo: replyTo
         )
         conversations[match.id, default: []].append(msg)
         continuations[match.id]?.yield(conversations[match.id] ?? [])
         try? await Task.sleep(for: .milliseconds(700))
         if let i = conversations[match.id]?.firstIndex(where: { $0.id == key }) {
             conversations[match.id]?[i].pending = false
+            conversations[match.id]?[i].eventId = key
             continuations[match.id]?.yield(conversations[match.id] ?? [])
         }
     }
@@ -229,7 +241,7 @@ final class DemoChatService: ChatService {
 
     func unsend(_ messageId: String, in match: Match) async throws {
         guard let i = conversations[match.id]?.firstIndex(where: { $0.id == messageId }), let m = conversations[match.id]?[i] else { return }
-        conversations[match.id]?[i] = .removed(id: m.id, isOwn: m.isOwn, timestamp: m.timestamp)
+        conversations[match.id]?[i] = .removed(id: m.id, isOwn: m.isOwn, timestamp: m.timestamp, eventId: m.eventId)
         continuations[match.id]?.yield(conversations[match.id] ?? [])
     }
 
@@ -1711,7 +1723,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         if clientLock.withLockUnchecked({ keyChangedIds.contains(match.id) }) { throw ChatRoomError.keyChanged }
     }
 
-    func send(_ text: String, to match: Match) async throws {
+    func send(_ text: String, to match: Match, replyTo: String?) async throws {
         try await checkKey(match)
         // Checked again on every send: the room may have changed since the chat was opened.
         // The member list kept by sync is used, so a message written offline is queued, not lost.
@@ -1719,10 +1731,15 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         let chatRoom = try await self.room(for: match, membersFromServer: false)
         allowSending(in: chatRoom, match: match, since: since)
         let timeline = try await self.timeline(for: match, in: chatRoom)
-        _ = try await timeline.send(msg: messageEventContentFromMarkdown(md: text))
+        let message = messageEventContentFromMarkdown(md: text)
+        if let replyTo {
+            _ = try await timeline.sendReply(msg: message, eventId: replyTo)
+        } else {
+            _ = try await timeline.send(msg: message)
+        }
     }
 
-    func sendPhoto(_ photo: PreparedPhoto, to match: Match) async throws {
+    func sendPhoto(_ photo: PreparedPhoto, to match: Match, replyTo: String?) async throws {
         // Same checks as a text message. In an encrypted room the SDK encrypts the file and its
         // thumbnail before uploading, so the server only ever stores ciphertext.
         try await checkKey(match)
@@ -1741,7 +1758,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         )
         let params = UploadParameters(
             source: .data(bytes: photo.jpeg, filename: "photo.jpg"),
-            caption: nil, formattedCaption: nil, mentions: nil, inReplyTo: nil
+            caption: nil, formattedCaption: nil, mentions: nil, inReplyTo: replyTo
         )
         let handle = try timeline.sendImage(
             params: params, thumbnailSource: .data(bytes: photo.thumb, filename: "thumbnail.jpg"), imageInfo: info
@@ -2215,9 +2232,11 @@ private final class TimelineCollector: TimelineListener, @unchecked Sendable {
     private static func message(from item: TimelineItem, allowedSenders: Set<String>) -> ChatMessage? {
         guard let event = item.asEvent(), case .msgLike(let content) = event.content else { return nil }
         guard allowedSenders.contains(event.sender) else { return nil }
+        var eventId: String?
+        if case .eventId(let sent) = event.eventOrTransactionId { eventId = sent }
         // Taken back: there's nothing left that could have been encrypted, so the checks below don't apply.
         if case .redacted = content.kind {
-            return .removed(id: item.uniqueId().id, isOwn: event.isOwn, timestamp: Date(timeIntervalSince1970: TimeInterval(event.timestamp) / 1000))
+            return .removed(id: item.uniqueId().id, isOwn: event.isOwn, timestamp: Date(timeIntervalSince1970: TimeInterval(event.timestamp) / 1000), eventId: eventId)
         }
         // A message that wasn't encrypted could have been written by the server (or a modified app),
         // and would look like a real one: it isn't shown. Local echoes have no shield.
@@ -2248,7 +2267,7 @@ private final class TimelineCollector: TimelineListener, @unchecked Sendable {
             if case .image = message.msgType, event.localSendState != nil { leftOut = false }
             if leftOut {
                 // Changed into something the chat leaves out, by a modified app: it was there, so it doesn't just vanish.
-                if message.isEdited { return .removed(id: id, isOwn: event.isOwn, timestamp: date) }
+                if message.isEdited { return .removed(id: id, isOwn: event.isOwn, timestamp: date, eventId: eventId) }
                 return nil
             }
             var pending = false
@@ -2273,11 +2292,15 @@ private final class TimelineCollector: TimelineListener, @unchecked Sendable {
                     height: Int(image.info?.height ?? 0)
                 )
             }
+            // Only which message it answers. The SDK also has what that one says and who wrote it, but without the
+            // checks above: the chat looks it up among its own messages instead.
+            let replyTo = content.inReplyTo?.eventId()
             return ChatMessage(id: id, body: photo == nil ? message.body : "Photo", isOwn: event.isOwn, timestamp: date,
                                pending: pending, failed: failed, identityChanged: identityChanged, photo: photo,
-                               unconfirmedSender: unconfirmedSender, fromBackup: fromBackup, edited: message.isEdited)
+                               unconfirmedSender: unconfirmedSender, fromBackup: fromBackup, edited: message.isEdited,
+                               eventId: eventId, replyTo: replyTo)
         case .unableToDecrypt:
-            return ChatMessage(id: id, body: "", isOwn: event.isOwn, timestamp: date, undecryptable: true)
+            return ChatMessage(id: id, body: "", isOwn: event.isOwn, timestamp: date, undecryptable: true, eventId: eventId)
         default:
             return nil
         }
