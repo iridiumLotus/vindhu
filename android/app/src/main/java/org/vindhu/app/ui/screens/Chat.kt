@@ -546,7 +546,7 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
             if (ended) {
                 Panel(Modifier.fillMaxWidth()) {
                     Text(
-                        "This chat has ended. ${words.over(match.profile.displayName)}.",
+                        "This chat has ended. ${words.over(live.profile.displayName)}.",
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.textMuted,
                         modifier = Modifier.padding(16.dp),
@@ -555,13 +555,13 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
             } else {
             if (identityChanged) {
                 IdentityChangedBanner(
-                    name = match.profile.displayName,
+                    name = live.profile.displayName,
                     onTrust = {
                         scope.launch {
                             runCatching { container.chat.trustNewIdentity(match) }
                                 .onFailure {
                                     if (it is ChatEndedException) ended = true
-                                    else error = it.userMessage("Couldn't update ${match.profile.displayName}'s security key.")
+                                    else error = it.userMessage("Couldn't update ${live.profile.displayName}'s security key.")
                                 }
                         }
                     },
@@ -571,7 +571,7 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
             if (theyHaveChat == false) {
                 Panel(Modifier.fillMaxWidth()) {
                     Text(
-                        "${match.profile.displayName} hasn't opened their chats yet. You can send your first message once they do, " +
+                        "${live.profile.displayName} hasn't opened their chats yet. You can send your first message once they do, " +
                             "so it's encrypted for their phone.",
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.textMuted,
@@ -724,7 +724,7 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
             AlertDialog(
                 onDismissRequest = { dismissed = true },
                 title = { Text("This chat has ended") },
-                text = { Text("${words.over(match.profile.displayName)}, so the chat is closed.") },
+                text = { Text("${words.over(live.profile.displayName)}, so the chat is closed.") },
                 confirmButton = { TextButton({ dismissed = true; onBack() }) { Text("OK") } },
                 // The messages are still here, but can't be reached once this closes.
                 dismissButton = { TextButton({ reporting = true }) { Text("Report") } },
@@ -786,7 +786,7 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
     if (confirmUnmatch) {
         AlertDialog(
             onDismissRequest = { confirmUnmatch = false },
-            title = { Text(words.leaveTitle(match.profile.displayName)) },
+            title = { Text(words.leaveTitle(live.profile.displayName)) },
             text = { Text("This chat closes for both of you and can't be reopened. To never see each other in Discover again, block them instead.") },
             confirmButton = {
                 TextButton({
@@ -804,10 +804,10 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
 
     if (confirmBlock) {
         BlockConfirm(
-            match.profile.displayName,
+            live.profile.displayName,
             onConfirm = {
                 scope.launch {
-                    runCatching { container.repository.block(match.profile.id) }
+                    runCatching { container.repository.block(live.profile.id) }
                         .onSuccess { onLeftMatch(); onBack() }
                         .onFailure { error = it.userMessage("Couldn't block. Try again.") }
                 }
@@ -853,7 +853,7 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
             if (shareable.isNotEmpty()) PhotoMemory.reportable = match.id to shareable
         }
         ReportDialog(
-            match.profile,
+            live.profile,
             messages = shareable,
             onEarlier = ::loadEarlier.takeIf { match.id in hasEarlier },
             loadingEarlier = loadingEarlier,

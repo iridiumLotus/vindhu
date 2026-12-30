@@ -89,6 +89,8 @@ final class ChatActivity {
     @ObservationIgnored var drafts: [String: String] = [:]
     /// The `mark` of the message being answered in each chat, by match id. Kept and forgotten like `drafts`.
     @ObservationIgnored var replies: [String: String] = [:]
+    /// Messages that couldn't be sent, by match id, until their chat takes them back into its text box. Forgotten like `drafts`.
+    var unsent: [String: UnsentMessage] = [:]
 
     /// From any thread, in the order they were called.
     func set(waiting: Set<String>, unread: Set<String>) {
@@ -105,7 +107,14 @@ final class ChatActivity {
         }
     }
 
-    func forgetDrafts() { DispatchQueue.main.async { self.drafts = [:]; self.replies = [:] } }
+    func forgetDrafts() { DispatchQueue.main.async { self.drafts = [:]; self.replies = [:]; self.unsent = [:] } }
+}
+
+/// A message that couldn't be sent: its text, the mark of what it answered, and what to tell the person.
+struct UnsentMessage: Equatable {
+    var text: String
+    var answered: String?
+    var why: String
 }
 
 enum ChatSetupError: FriendlyError {

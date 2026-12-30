@@ -125,6 +125,7 @@ struct ChatView: View {
                 model.chat.backup.chatOpen = true
             }
             .onDisappear { model.chat.backup.chatOpen = false }
+            .onChange(of: model.chat.activity.unsent[match.id], initial: true) { _, back in takeBack(back) }
             .onChange(of: draft) { _, text in
                 model.chat.activity.drafts[match.id] = text.isBlank ? nil : text
             }
@@ -982,22 +983,29 @@ struct ChatView: View {
                 chatEnded()
             } catch {
                 guard model.isDemo || Keychain.get("api_token") != nil else { return } // Not after signing out.
-                // Nothing was queued: give the text back so it isn't lost.
-                // Before anything typed since, and also when the chat was closed meanwhile.
-                let typed = model.chat.activity.drafts[match.id] ?? ""
-                draft = typed.isEmpty ? text : text + "\n" + typed
-                model.chat.activity.drafts[match.id] = draft
-                giveBack(reply: answered)
-                self.error = friendlyMessage(error, fallback: "Message not sent. Check your connection and try again.")
+                // Nothing was queued: give the text back so it isn't lost, to this chat or the next time it's opened.
+                let why = friendlyMessage(error, fallback: "Message not sent. Check your connection and try again.")
+                let before = model.chat.activity.unsent[match.id]
+                model.chat.activity.unsent[match.id] = UnsentMessage(text: before.map { $0.text + "\n" + text } ?? text, answered: before?.answered ?? answered, why: why)
             }
         }
     }
 
-    /// It wasn't sent: what it answered is picked again, unless another was since.
-    private func giveBack(reply: String?) {
-        guard let reply, model.chat.activity.replies[match.id] == nil else { return }
-        replyTo = reply
-        model.chat.activity.replies[match.id] = reply
+    /// A message that couldn't be sent, also one from before this chat was closed and opened again.
+    private func takeBack(_ back: UnsentMessage?) {
+        guard let back else { return }
+        let activity = model.chat.activity
+        activity.unsent[match.id] = nil
+        // Before anything typed since.
+        let typed = draft.isEmpty ? activity.drafts[match.id] ?? "" : draft
+        draft = typed.isEmpty ? back.text : back.text + "\n" + typed
+        activity.drafts[match.id] = draft
+        // And what it answered, unless another was picked since.
+        if replyTo == nil, activity.replies[match.id] == nil, let answered = back.answered {
+            replyTo = answered
+            activity.replies[match.id] = answered
+        }
+        error = back.why
     }
 
     private func sendPhoto(_ item: PhotosPickerItem) {

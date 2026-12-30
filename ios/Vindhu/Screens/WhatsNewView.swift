@@ -89,12 +89,17 @@ struct WhatsNewNotice: ViewModifier {
             && !model.chat.backup.chatOpen && !model.chat.backup.askRestore
     }
 
+    /// A sheet or question: iOS would close it for this one.
+    private var somethingOpen: Bool {
+        UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow?.rootViewController }.contains { $0.presentedViewController != nil }
+    }
+
     func body(content: Content) -> some View {
         content
             .task(id: ready) {
                 guard ready else { return }
                 try? await Task.sleep(for: .milliseconds(900))
-                guard !Task.isCancelled, ready else { return }
+                guard !Task.isCancelled, ready, !somethingOpen else { return }
                 showing = true
             }
             // Something else was open, so it never came up: not later over a chat, but tried again the next time.
