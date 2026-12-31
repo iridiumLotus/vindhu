@@ -686,6 +686,33 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         return true
     }
 
+    /// Their key changed and isn't accepted yet. With none remembered, it would pass as the first one after a move.
+    private func noteKeyChange(_ match: Match) {
+        guard let me = try? clientLock.withLockUnchecked({ client })?.userId(), chatPins(of: me).chats[match.id]?.key == nil else { return }
+        rememberKey(match, key: ChatPins.unacceptedKey, me: me)
+    }
+
+    /// For a chat from before keys were remembered that hasn't been opened since: remembers its key now, not only
+    /// when it's opened.
+    private func learnKey(_ c: Client, match: Match) async throws {
+        guard clientLock.withLockUnchecked({ haveChat.contains(match.id) && watched[match.id] == nil }) else { return }
+        let all = chatPins(of: try c.userId())
+        guard let pin = all.chats[match.id], pin.key == nil, all.allow(match, roomId: pin.roomId),
+              let room = try c.getRoom(roomId: pin.roomId) else { return }
+        let userId = match.matrixUserId
+        let changed = OSAllocatedUnfairLock(initialState: false)
+        // As in `watchKey`: a key that isn't accepted is reported right after subscribing.
+        let handle = try await room.subscribeToIdentityStatusChanges(listener: IdentityWatcher { changes in
+            guard let change = changes.last(where: { $0.userId == userId }) else { return }
+            let bad = change.changedTo == .pinViolation || change.changedTo == .verificationViolation
+            changed.withLock { $0 = bad }
+        })
+        defer { handle.cancel() }
+        try await Task.sleep(for: .milliseconds(500))
+        guard clientLock.withLockUnchecked({ client === c }) else { return }
+        if changed.withLock({ $0 }) { noteKeyChange(match) } else { _ = await compareKey(match) }
+    }
+
     /// Starts watching an open chat's members and security key, once (see `watched`).
     private func watch(_ room: Room, match: Match) {
         let isNew = clientLock.withLockUnchecked { () -> Bool in
@@ -726,12 +753,14 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
             guard let self, let change = changes.last(where: { $0.userId == userId }) else { return }
             let changed = change.changedTo == .pinViolation || change.changedTo == .verificationViolation
             // Checked with the emoji just now: this key is the one to remember.
-            if change.changedTo == .verified, self.clientLock.withLockUnchecked({ self.otherKeys.remove(match.id) }) != nil {
+            if change.changedTo == .verified {
+                self.clientLock.withLockUnchecked { _ = self.otherKeys.remove(match.id) }
                 Task { _ = await self.compareKey(match) }
             }
             // Noted first, so sending can't be switched back on in between.
             let other = self.clientLock.withLockUnchecked { self.otherKeys.contains(match.id) }
             self.markKeyChanged(match.id, changed || other)
+            if changed { self.noteKeyChange(match) }
             if changed { self.stopSending(in: room) }
         }
         do {
@@ -849,6 +878,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
             if !clientLock.withLockUnchecked({ haveChat.contains(match.id) }) { _ = await matchHasChat(match) }
             // A failure is tried again in a minute; opening the chat shows what's wrong.
             try? await watchForMessages(c, match: match)
+            try? await learnKey(c, match: match)
         }
     }
 
@@ -1550,7 +1580,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
     /// `owner` is the chat account being backed up: its key must never end up with another one.
     private func createBackup(_ enc: Encryption, owner: String) async {
         let wasUseless = Self.keyIsUseless(for: owner)
-        let hadKey = Keychain.get(Self.recoveryKeyName) != nil && !wasUseless
+        let hadKey = Keychain.get(Self.recoveryKeyName) != nil
         guard showBackup(.settingUp, owner: owner), expectNewKey(owner: owner) else { return }
         do {
             let key: String
@@ -1567,8 +1597,13 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
                     showBackup(.needsNewStart, owner: owner)
                     return
                 }
-                // With the security keys here, starting over would only alarm the matches: just the backup is
-                // replaced, and never one this phone has a good key for.
+                // Starting over throws the old key away before a new backup is made. With one still here, the
+                // backup may be a good one, made on another phone: its key has to be typed.
+                if hadKey, wasUseless {
+                    showBackup(.needsKey, owner: owner)
+                    return
+                }
+                // With the security keys here, starting over would only alarm the matches: just the backup is replaced.
                 guard !hadKey, enc.verificationState() == .verified, expectNewKey(owner: owner) else {
                     showBackup(.failed(Self.backupFailed), owner: owner)
                     return

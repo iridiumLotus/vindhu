@@ -30,10 +30,13 @@ data class ChatPins(val owner: String, val chats: Map<String, ChatPin> = emptyMa
     fun remember(match: Match, roomId: String): ChatPins =
         if (match.id in chats) this else copy(chats = chats + (match.id to ChatPin(match.matrixUserId, roomId)))
 
-    /** Only for a chat that's remembered already. */
+    /** Only for a chat that's remembered already. [key] is [UNACCEPTED_KEY] while none is accepted. */
     fun rememberKey(match: Match, key: String): ChatPins =
         chats[match.id]?.let { copy(chats = chats + (match.id to it.copy(key = key))) } ?: this
 }
+
+/** Remembered for a match whose key had changed before one was: no real key is the same, so the warning outlasts a move. */
+const val UNACCEPTED_KEY = "changed"
 
 /** Chat accounts are named after the profile they belong to, on the same server as [me]. Never my own: that would look checked. */
 fun isTheirAccount(match: Match, me: String): Boolean =

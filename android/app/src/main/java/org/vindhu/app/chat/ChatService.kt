@@ -630,6 +630,36 @@ class MatrixChatService(
         return true
     }
 
+    /** Their key changed and isn't accepted yet. With none remembered, it would pass as the first one after a move. */
+    private suspend fun noteKeyChange(match: Match) {
+        val me = client?.userId() ?: return
+        if (chatPins(me).chats[match.id]?.key == null) rememberKey(match, UNACCEPTED_KEY, me)
+    }
+
+    /** For a chat from before keys were remembered that hasn't been opened since: remembers its key now, not only when it's opened. */
+    private suspend fun learnKey(c: Client, match: Match) {
+        if (match.id !in haveChat || match.id in watched) return
+        val all = chatPins(c.userId())
+        val pin = all.chats[match.id] ?: return
+        if (pin.key != null || !all.allow(match, pin.roomId)) return
+        val room = c.getRoom(pin.roomId) ?: return
+        val changed = MutableStateFlow(false)
+        // As in watchKey: a key that isn't accepted is reported right after subscribing.
+        val handle = room.subscribeToIdentityStatusChanges(object : IdentityStatusChangeListener {
+            override fun call(identityStatusChange: List<IdentityStatusChange>) {
+                val change = identityStatusChange.lastOrNull { it.userId == match.matrixUserId } ?: return
+                changed.value = change.changedTo == IdentityState.PIN_VIOLATION || change.changedTo == IdentityState.VERIFICATION_VIOLATION
+            }
+        })
+        try {
+            delay(500)
+            if (client !== c) return
+            if (changed.value) noteKeyChange(match) else compareKey(match)
+        } finally {
+            handle.cancel()
+        }
+    }
+
     /** Starts watching an open chat's members and security key, once (see [WatchedChat]). */
     private fun watch(room: Room, match: Match) {
         watched.computeIfAbsent(match.id) {
@@ -658,7 +688,11 @@ class MatrixChatService(
                 val changed = change.changedTo == IdentityState.PIN_VIOLATION ||
                     change.changedTo == IdentityState.VERIFICATION_VIOLATION
                 // Checked with the emoji just now: this key is the one to remember.
-                if (change.changedTo == IdentityState.VERIFIED && otherKeys.remove(match.id)) scope.launch { compareKey(match) }
+                if (change.changedTo == IdentityState.VERIFIED) {
+                    otherKeys -= match.id
+                    scope.launch { compareKey(match) }
+                }
+                if (changed) scope.launch { noteKeyChange(match) }
                 // Noted first, so sending can't be switched back on in between.
                 keyChangedIds.update { if (changed || match.id in otherKeys) it + match.id else it - match.id }
                 if (changed) stopSending(room)
@@ -852,6 +886,7 @@ class MatrixChatService(
                 try {
                     if (match.id !in haveChat) matchHasChat(match)
                     watchForMessages(c, match)
+                    learnKey(c, match)
                 } catch (e: Exception) {
                     // Tried again in a minute; opening the chat shows what's wrong.
                     if (e is kotlinx.coroutines.CancellationException) throw e
@@ -1174,6 +1209,8 @@ class MatrixChatService(
                     store.setMatrixDevicePassword(devicePassword)
                     // Kept before telling the API: if its answer gets lost, chat still works here and the API is told again.
                     store.setClaimPending(true)
+                    // Without a key there's nothing left that this could be about.
+                    if (store.recoveryKey() == null) store.setRecoveryKeyUseless(false)
                     store.setMatrixSession(StoredMatrixSession(s.accessToken, s.refreshToken, s.userId, s.deviceId, s.homeserverUrl))
                     try {
                         api.matrixClaimed(token)
@@ -1375,7 +1412,7 @@ class MatrixChatService(
         if (!showBackup(BackupStatus.SettingUp, owner)) return
         try {
             val wasUseless = store.recoveryKeyUseless()
-            val hadKey = store.recoveryKey() != null && !wasUseless
+            val hadKey = store.recoveryKey() != null
             // Until the new key is saved here: if the app is closed first, the next start makes another one (see ensureBackup).
             store.setRecoveryKeyUseless()
             val key = try {
@@ -1388,9 +1425,15 @@ class MatrixChatService(
                     showBackup(BackupStatus.NeedsNewStart, owner)
                     return
                 }
-                // With the security keys here, starting over would only alarm the matches: just the backup is replaced,
-                // and never one this phone has a good key for.
+                // Starting over throws the old key away before a new backup is made. With one still here, the backup may
+                // be a good one, made on another phone: its key has to be typed.
+                if (hadKey && wasUseless) {
+                    showBackup(BackupStatus.NeedsKey, owner)
+                    keepSigned(enc, owner)
+                    return
+                }
                 if (hadKey || enc.verificationState() != DeviceVerificationState.VERIFIED) throw e
+                // With the security keys here, starting over would only alarm the matches: just the backup is replaced.
                 store.setRecoveryKeyUseless()
                 deleteServerBackup(owner)
                 newBackup(enc)

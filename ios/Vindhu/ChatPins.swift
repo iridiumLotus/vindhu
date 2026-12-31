@@ -29,7 +29,10 @@ struct ChatPins: Codable {
         if chats[match.id] == nil { chats[match.id] = ChatPin(userId: match.matrixUserId, roomId: roomId) }
     }
 
-    /// Only for a chat that's remembered already.
+    /// Remembered for a match whose key had changed before one was: no real key is the same, so the warning outlasts a move.
+    static let unacceptedKey = "changed"
+
+    /// Only for a chat that's remembered already. `key` is `unacceptedKey` while none is accepted.
     mutating func rememberKey(_ match: Match, key: String) { chats[match.id]?.key = key }
 
     /// Chat accounts are named after the profile they belong to, on the same server as `me`. Never my own: that would look checked.
