@@ -112,7 +112,9 @@ import org.matrix.rustcomponents.sdk.CrossSigningResetAuthType
 import org.matrix.rustcomponents.sdk.EnableRecoveryProgress
 import org.matrix.rustcomponents.sdk.EnableRecoveryProgressListener
 import org.matrix.rustcomponents.sdk.Encryption
+import org.matrix.rustcomponents.sdk.ClientDelegate
 import org.matrix.rustcomponents.sdk.RecoveryException
+import uniffi.matrix_sdk_common.BackgroundTaskFailureReason
 import org.matrix.rustcomponents.sdk.RecoveryState
 import org.matrix.rustcomponents.sdk.VerificationState as DeviceVerificationState
 import java.io.File
@@ -158,6 +160,8 @@ interface ChatService {
 
     // ---- Chat backup (see Backup.kt) ----
     val backup: StateFlow<BackupStatus>
+    /** Signed by its own account, so matches' phones let it read their messages. */
+    suspend fun phoneIsSigned(): Boolean = true
     /** A new recovery key the user should be offered to save; cleared with [recoveryKeySaveHandled]. */
     val recoveryKeyToSave: StateFlow<String?>
     fun recoveryKeySaveHandled()
@@ -407,6 +411,10 @@ class MatrixChatService(
     // Every request counts against a small hourly limit, so a phone whose chats live on another
     // phone remembers that and asks nothing more until the user taps "Move here".
     @Volatile private var chatsElsewhere = false
+
+    /** This phone's chat device once the server ended its session: the chats were moved to another phone. */
+    private val endedDevice = MutableStateFlow<String?>(null)
+    private var delegateHandle: TaskHandle? = null
     @Volatile private var rateLimitedUntil = 0L
     @Volatile private var signedInMatrixUser: String? = null
 
@@ -650,6 +658,9 @@ class MatrixChatService(
         keyLaterUntil = System.currentTimeMillis() + KEY_LATER_MS
         keyToSave.value = null
     }
+    override suspend fun phoneIsSigned(): Boolean =
+        client?.encryption()?.verificationState() == DeviceVerificationState.VERIFIED
+
     // Without a running backup, only a key known to be this account's (see forgetOtherAccount).
     override suspend fun recoveryKey(): String? =
         store.recoveryKey()?.takeIf { !store.recoveryKeyUseless() }?.takeIf { backupState.value == BackupStatus.On || store.recoveryKeyOwner() != null }
@@ -1020,6 +1031,8 @@ class MatrixChatService(
     private suspend fun openClient(provision: Boolean, reset: Boolean): Client {
         // One sign-in from start to end: signing out meanwhile must not leave the setup half done.
         val token = store.apiToken() ?: throw SignedOutException()
+        // Nothing is removed from this phone until the user taps "Move here".
+        if (endedDevice.value != null && endedDevice.value == store.matrixSession()?.deviceId) throw ChatsOnAnotherPhoneException()
         client?.let {
             if (paused) {
                 paused = false
@@ -1116,6 +1129,15 @@ class MatrixChatService(
                 seenLock.withLock { startSeenTimes(existingChats = false) }
             }
         }
+        val device = c.deviceId()
+        delegateHandle?.cancel()
+        delegateHandle = c.setDelegate(object : ClientDelegate {
+            override fun didReceiveAuthError(isSoftLogout: Boolean) {
+                scope.launch { if (store.matrixSession()?.deviceId == device) endedDevice.value = device }
+            }
+
+            override fun onBackgroundTaskErrorReport(taskName: String, error: BackgroundTaskFailureReason) = Unit
+        })
         // Offline mode: when requests fail for lack of a connection, sync waits for the server to come
         // back instead of stopping. watchSync restarts it as well if it still ends up stuck.
         val service = c.syncService().withOfflineMode().finish()
@@ -1311,7 +1333,11 @@ class MatrixChatService(
             if (e is kotlinx.coroutines.CancellationException) throw e
             // A backup from an earlier phone that never got its recovery key: nobody can open it.
             if (e is RecoveryException.BackupExistsOnServer) showBackup(BackupStatus.NeedsNewStart, owner)
-            else showBackup(BACKUP_FAILED, owner)
+            else {
+                showBackup(BACKUP_FAILED, owner)
+                // Starting over may have signed this phone all the same: what waited for that can go out.
+                keepSigned(enc, owner)
+            }
         }
     }
 
@@ -1519,6 +1545,11 @@ class MatrixChatService(
 
     override fun messages(match: Match): Flow<List<ChatMessage>> = callbackFlow {
         val room = roomFor(match)
+        // The chats were moved away while this one is open: the screen asks whether to move them here.
+        launch {
+            endedDevice.first { it != null }
+            close(ChatsOnAnotherPhoneException())
+        }
         watch(room, match)
         // Anything sent by someone other than the two of us is dropped, even if they got in.
         val allowed = setOf(room.ownUserId(), match.matrixUserId)
@@ -1756,6 +1787,9 @@ class MatrixChatService(
             backupJob = null
             signJob?.cancel()
             signJob = null
+            delegateHandle?.cancel()
+            delegateHandle = null
+            endedDevice.value = null
             watched.values.forEach { it.info.cancel(); it.key.cancel() }
             watched.clear()
             syncStateHandle?.cancel()

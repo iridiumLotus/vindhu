@@ -136,7 +136,9 @@ fun LockedNotice(chat: ChatService) {
     var fixing by remember { mutableStateOf(false) }
     // What it opened belongs to the status it was opened for.
     LaunchedEffect(status) { fixing = false }
-    if (status != BackupStatus.NeedsKey && status != BackupStatus.NeedsNewStart) return
+    // Rarely only the backup is unusable, and new messages can be read all the same.
+    val signed by produceState(initialValue = true, status) { value = chat.phoneIsSigned() }
+    if (signed || (status != BackupStatus.NeedsKey && status != BackupStatus.NeedsNewStart)) return
     Panel(Modifier.fillMaxWidth(), tint = palette.danger.copy(alpha = 0.1f)) {
         Column(Modifier.padding(16.dp)) {
             Text("New messages stay locked", style = MaterialTheme.typography.titleSmall, color = palette.text)
