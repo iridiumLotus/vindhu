@@ -1098,10 +1098,15 @@ class MatrixChatService(
         }
     }
 
-    /** Call with [lock] held. [moved]: credentials that move the chat account here. */
-    private suspend fun openClient(provision: Boolean, moved: MatrixCredentials? = null): Client {
+    /** Credentials that move the chat account here, and the sign-in ([token]) they were given to. */
+    private class MovedChats(val credentials: MatrixCredentials, val token: String)
+
+    /** Call with [lock] held. */
+    private suspend fun openClient(provision: Boolean, moved: MovedChats? = null): Client {
         // One sign-in from start to end: signing out meanwhile must not leave the setup half done.
         val token = store.apiToken() ?: throw SignedOutException()
+        // Someone else signed in since: these aren't their chats.
+        if (moved != null && moved.token != token) throw SignedOutException()
         // Nothing is removed from this phone until the user taps "Move here".
         if (endedDevice.value != null && endedDevice.value == store.matrixSession()?.deviceId) throw ChatsOnAnotherPhoneException()
         client?.let {
@@ -1151,7 +1156,7 @@ class MatrixChatService(
             // Known already: don't spend another request on the same answer.
             if (chatsElsewhere && moved == null) throw ChatsOnAnotherPhoneException()
             if (moved == null && System.currentTimeMillis() < rateLimitedUntil) throw ChatRateLimitedException()
-            val creds = moved ?: credentials(reset = false, token)
+            val creds = moved?.credentials ?: credentials(reset = false, token)
             checkHomeserver(creds.homeserverUrl)
             // Files left by a setup that failed half way would make this new device's login fail.
             deleteChatStore()
@@ -1857,11 +1862,13 @@ class MatrixChatService(
         withContext(NonCancellable) {
             val token = store.apiToken() ?: throw SignedOutException()
             // Asked first: if the server says no, or can't be reached, everything on this phone stays.
-            val creds = credentials(reset = true, token)
+            val moved = MovedChats(credentials(reset = true, token), token)
+            // Signed out while asking: chats stay here for whoever they belong to.
+            if (store.apiToken() != token) throw SignedOutException()
             tearDown()
             // The chats come along with their old messages: those aren't new.
             seenLock.withLock { startSeenTimes(existingChats = true) }
-            openClient(provision = true, moved = creds)
+            openClient(provision = true, moved)
         }
     }
 

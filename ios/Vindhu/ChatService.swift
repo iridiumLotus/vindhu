@@ -1181,8 +1181,13 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         case fail(ChatSetupError)
     }
 
-    /// `moved`: credentials that move the chat account here (see `moveChatsToThisPhone`).
-    private func getClient(provision: Bool = true, moved: MatrixCredentials? = nil) async throws -> Client {
+    /// Credentials that move the chat account here (see `moveChatsToThisPhone`), and the sign-in they were given to.
+    private struct MovedChats {
+        let credentials: MatrixCredentials
+        let token: String
+    }
+
+    private func getClient(provision: Bool = true, moved: MovedChats? = nil) async throws -> Client {
         let step: ClientStep = clientLock.withLockUnchecked {
             if sessionEnded { return .fail(.onAnotherPhone) }
             if let client { return .reuse(client) }
@@ -1251,9 +1256,11 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         }
     }
 
-    private func makeClient(moved: MatrixCredentials?) async throws -> Client {
+    private func makeClient(moved: MovedChats?) async throws -> Client {
         // One sign-in from start to end: if someone else signs in meanwhile, this setup must not speak for them.
         let token = Keychain.get("api_token")
+        // They did already: these aren't their chats. From here on, `forgetOtherAccount` waits for this setup.
+        if let moved, moved.token != token { throw ChatSetupError.notSetUp }
         let c: Client
         if let saved = Self.savedSession() {
             try checkHomeserver(saved.homeserverUrl)
@@ -1271,7 +1278,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
             clientLock.withLockUnchecked { startSeenTimes(existingChats: true) }
         } else {
             let creds: MatrixCredentials
-            if let moved { creds = moved } else { creds = try await credentials(reset: false, token: token) }
+            if let moved { creds = moved.credentials } else { creds = try await credentials(reset: false, token: token) }
             try checkHomeserver(creds.homeserverUrl)
             // Start from an empty store. Files left by a setup that failed half way, or a store
             // restored from a backup without its this-device-only Keychain passphrase, can't be
@@ -2095,11 +2102,13 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
     func moveChatsToThisPhone() async throws {
         guard let token = Keychain.get("api_token") else { throw ChatSetupError.freshSignInRequired }
         // Asked first: if the server says no, or can't be reached, everything on this phone stays.
-        let creds = try await credentials(reset: true, token: token)
+        let moved = MovedChats(credentials: try await credentials(reset: true, token: token), token: token)
+        // Signed out while asking: chats stay here for whoever they belong to.
+        guard Keychain.get("api_token") == token else { throw ChatSetupError.notSetUp }
         await tearDown()
         // The chats come along with their old messages: those aren't new.
         clientLock.withLockUnchecked { startSeenTimes(existingChats: true) }
-        _ = try await getClient(moved: creds)
+        _ = try await getClient(moved: moved)
     }
 
     func signOut() async {
