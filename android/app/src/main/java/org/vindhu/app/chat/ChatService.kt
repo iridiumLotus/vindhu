@@ -638,7 +638,7 @@ class MatrixChatService(
 
     /** For a chat from before keys were remembered that hasn't been opened since: remembers its key now, not only when it's opened. */
     private suspend fun learnKey(c: Client, match: Match) {
-        if (match.id !in haveChat || match.id in watched) return
+        if (match.id !in haveChat || watched.containsKey(match.id)) return
         val all = chatPins(c.userId())
         val pin = all.chats[match.id] ?: return
         if (pin.key != null || !all.allow(match, pin.roomId)) return
