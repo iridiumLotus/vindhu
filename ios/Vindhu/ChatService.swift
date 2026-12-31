@@ -334,6 +334,13 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
     // Every request counts against a small hourly limit, so a phone whose chats live on another
     // phone remembers that and asks nothing more until the user taps "Move here".
     private var chatsElsewhere = false
+    /// The server ended the chat session saved here: the chats were moved to another phone. Nothing comes in or
+    /// goes out with it, so opening a chat asks to move them back. Only touch it inside `clientLock`.
+    private var sessionEnded = false
+    /// Open chats, to ask that there too. Only touch it inside `clientLock`.
+    private var openChats: [UUID: AsyncThrowingStream<[ChatMessage], Error>.Continuation] = [:]
+    /// Keeps `SessionEndWatcher` listening.
+    private var sessionEndHandle: TaskHandle?
     private var rateLimitedUntil = Date.distantPast
     /// The signed-in account's chat ID, known even if chat was never opened on this phone.
     private(set) var signedInMatrixUser: String?
@@ -409,8 +416,20 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
 
     /// Set while the user still has to be asked to save the key, also after the app was closed in between.
     private static let recoveryKeyUnsavedName = "matrix_recovery_key_unsaved"
+    /// The chat account whose recovery key opens nothing of use: the security keys aren't in its backup, or
+    /// it's about to be replaced. Stays until a good key is saved, also when the app is closed half way.
+    private static let recoveryKeyUselessName = "matrix_recovery_key_useless"
 
-    private static func saveRecoveryKey(_ key: String?, owner: String?, unsaved: Bool = false) {
+    private static func keyIsUseless(for owner: String?) -> Bool {
+        guard let useless = Keychain.get(recoveryKeyUselessName) else { return false }
+        return useless == owner
+    }
+
+    /// `useless`: see `recoveryKeyUselessName`. Written first and removed last, so a key that's no good is
+    /// never here without it.
+    private static func saveRecoveryKey(_ key: String?, owner: String?, unsaved: Bool = false, useless: Bool = false) {
+        if key != nil, useless { Keychain.set(recoveryKeyUselessName, owner) }
+        defer { if key != nil, !useless { Keychain.set(recoveryKeyUselessName, nil) } }
         Keychain.set(recoveryKeyName, key)
         Keychain.set(recoveryKeyOwnerName, key == nil ? nil : owner)
         Keychain.set(recoveryKeyUnsavedName, key != nil && unsaved ? "yes" : nil)
@@ -432,6 +451,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
     func recoveryKey() async -> String? {
         // Without a running backup, only a key known to be this account's (see `forgetOtherAccount`).
         guard backup.status == .on || Keychain.get(Self.recoveryKeyOwnerName) != nil else { return nil }
+        guard !Self.keyIsUseless(for: Self.savedSession()?.userId ?? Keychain.get(Self.recoveryKeyOwnerName)) else { return nil }
         return Keychain.get(Self.recoveryKeyName)
     }
 
@@ -446,7 +466,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         guard !FileManager.default.fileExists(atPath: dataDir.path),
               !settings.contains(where: { UserDefaults.standard.object(forKey: $0) != nil }) else { return }
         if let key = Keychain.get(recoveryKeyName), Keychain.get(recoveryKeyOwnerName) == nil, let user = savedSession()?.userId {
-            saveRecoveryKey(key, owner: user)
+            saveRecoveryKey(key, owner: user, useless: keyIsUseless(for: user))
         }
         for item in ["api_token", "matrix_session", "matrix_device_password", "matrix_store_passphrase",
                      claimPendingName, seenName] { Keychain.set(item, nil) }
@@ -1113,6 +1133,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
 
     private func getClient(provision: Bool = true, reset: Bool = false) async throws -> Client {
         let step: ClientStep = clientLock.withLockUnchecked {
+            if sessionEnded { return .fail(.onAnotherPhone) }
             if let client { return .reuse(client) }
             if let clientTask { return .wait(clientTask) }
             if Self.savedSession() == nil {
@@ -1217,6 +1238,8 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
                                                  deviceId: s.deviceId, homeserverUrl: s.homeserverUrl)
                 let session = String(data: try JSONEncoder().encode(stored), encoding: .utf8)
                 Keychain.set(Self.claimPendingName, "1")
+                // Without a key there's nothing left that this could be about.
+                if Keychain.get(Self.recoveryKeyName) == nil { Keychain.set(Self.recoveryKeyUselessName, nil) }
                 Keychain.set("matrix_session", session)
                 do {
                     try await api.matrixClaimed(token: token)
@@ -1232,6 +1255,9 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
             }
             chatsElsewhere = false
             clientLock.withLockUnchecked { startSeenTimes(existingChats: false) }
+        }
+        if let device = Self.savedSession()?.deviceId {
+            sessionEndHandle = try? c.setDelegate(delegate: SessionEndWatcher { [weak self] in self?.sessionDidEnd(device) })
         }
         // Offline mode: when requests fail for lack of a connection, sync waits for the server to come
         // back instead of stopping. watchSync restarts it as well if it still ends up stuck.
@@ -1253,6 +1279,19 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
             startHelpers(c)
         }
         return c
+    }
+
+    /// The server doesn't know this phone's chat session anymore (see `sessionEnded`). Nothing is removed here:
+    /// that's only done when the user moves the chats back.
+    private func sessionDidEnd(_ device: String) {
+        let open = clientLock.withLockUnchecked { () -> [AsyncThrowingStream<[ChatMessage], Error>.Continuation] in
+            // An answer to the session before this one says nothing about the one saved now.
+            guard !sessionEnded, Self.savedSession()?.deviceId == device else { return [] }
+            sessionEnded = true
+            defer { openChats = [:] }
+            return Array(openChats.values)
+        }
+        open.forEach { $0.finish(throwing: ChatSetupError.onAnotherPhone) }
     }
 
     /// Tells the API again that chat is set up here, if its answer was lost the first time.
@@ -1281,31 +1320,49 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
     private func ensureBackup(_ enc: Encryption, owner: String, attempt: Int = 0) async {
         try? await enc.waitForE2eeInitializationTasks()
         switch enc.recoveryState() {
+        case .enabled where Self.keyIsUseless(for: owner):
+            // Starting over was cut off: the security keys are here, but no key opens their backup.
+            await makeNewKey(enc, owner: owner)
         case .enabled:
             // The app was closed before the user saved the key: ask again.
             if showBackup(.on, owner: owner), clientLock.withLockUnchecked({ keyLaterUntil == nil }),
                Keychain.get(Self.recoveryKeyUnsavedName) != nil {
                 backup.offerToSave(Keychain.get(Self.recoveryKeyName))
             }
-            await signThisPhone(enc)
+            await signThisPhone(enc, owner: owner)
         case .disabled:
             await createBackup(enc, owner: owner)
+            // Also when that failed: messages don't need the backup.
+            await signThisPhone(enc, owner: owner)
         case .incomplete:
             // After moving chats, this phone still has the key it saved before.
-            var restored = false
-            if let saved = Keychain.get(Self.recoveryKeyName) {
-                do {
-                    try await enc.recover(recoveryKey: saved)
-                    restored = true
-                } catch {}
+            let key = Keychain.get(Self.recoveryKeyName)
+            guard let saved = key, await unlock(enc, with: saved) else {
+                let signed = enc.verificationState() == .verified
+                if signed, Self.keyIsUseless(for: owner) {
+                    showBackup(.needsNewStart, owner: owner)
+                } else if signed, key != nil {
+                    // The key was right: only the last step didn't get through.
+                    showBackup(.failed(Self.backupFailed), owner: owner)
+                } else {
+                    showBackup(.needsKey, owner: owner)
+                }
+                // Messages can be read and sent, also without the backup.
+                if signed { await signThisPhone(enc, owner: owner) }
+                return
             }
-            if !restored {
-                showBackup(.needsKey, owner: owner)
-            } else if await keysAreLost(enc) {
-                showBackup(.needsNewStart, owner: owner)
-            } else if showBackup(.on, owner: owner) {
-                await signThisPhone(enc)
+            let lost = await keysAreLost(enc)
+            let mine = clientLock.withLockUnchecked { () -> Bool in
+                guard !Task.isCancelled, Self.savedSession()?.userId == owner else { return false }
+                // A key that opened everything is a good one, whatever was noted before.
+                if lost || (enc.recoveryState() == .enabled && Self.keyIsUseless(for: owner)) {
+                    Self.saveRecoveryKey(saved, owner: owner, unsaved: !lost && Keychain.get(Self.recoveryKeyUnsavedName) != nil,
+                                         useless: lost)
+                }
+                backup.set(lost ? .needsNewStart : .on)
+                return true
             }
+            if mine, !lost { await signThisPhone(enc, owner: owner) }
         case .unknown:
             guard attempt < 10 else { return }
             do { try await Task.sleep(for: .seconds(2)) } catch { return }
@@ -1330,21 +1387,74 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         return await unsigned(enc)
     }
 
-    /// With the security keys here: makes the signature again if it never reached the server.
-    private func signThisPhone(_ enc: Encryption) async {
-        if await unsigned(enc) {
-            guard let saved = Keychain.get(Self.recoveryKeyName) else { return }
-            // Restoring signs this phone too.
-            try? await enc.recover(recoveryKey: saved)
-            if await unsigned(enc) { return }
+    /// Opens the backup with the key saved on this phone. Tried again: a bad connection can look like a wrong key.
+    private func unlock(_ enc: Encryption, with key: String) async -> Bool {
+        for wait in [0, 2, 5] {
+            do { try await Task.sleep(for: .seconds(wait)) } catch { return false }
+            if (try? await enc.recover(recoveryKey: key)) != nil { return true }
         }
-        guard !Task.isCancelled else { return }
-        let signed = enc.verificationState() == .verified
-        let chats = clientLock.withLockUnchecked { () -> [String] in
-            phoneSigned = signed
-            return Array(collectors.keys)
+        return false
+    }
+
+    /// Before the account's keys or its backup change: closed half way, the next start makes a new recovery
+    /// key (see `ensureBackup`). False once `owner` has signed out.
+    private func expectNewKey(owner: String) -> Bool {
+        clientLock.withLockUnchecked {
+            guard !Task.isCancelled, Self.savedSession()?.userId == owner else { return false }
+            Keychain.set(Self.recoveryKeyUselessName, owner)
+            return true
         }
-        chats.forEach(sendParked)
+    }
+
+    /// The security keys are on this phone, but the key saved for them is useless: makes a new one.
+    private func makeNewKey(_ enc: Encryption, owner: String) async {
+        guard showBackup(.settingUp, owner: owner) else { return }
+        do {
+            let key = try await enc.resetRecoveryKey()
+            let mine = clientLock.withLockUnchecked { () -> Bool in
+                guard !Task.isCancelled, Self.savedSession()?.userId == owner else { return false }
+                Self.saveRecoveryKey(key, owner: owner, unsaved: true)
+                backup.offerToSave(key)
+                backup.set(.on)
+                return true
+            }
+            if mine { await signThisPhone(enc, owner: owner) }
+        } catch {
+            if showBackup(.failed(Self.backupFailed), owner: owner) { await signThisPhone(enc, owner: owner) }
+        }
+    }
+
+    private static let backupFailed = "Couldn't turn on chat backup. It'll try again next time."
+
+    /// With the security keys here: waits until this phone is signed, and makes the signature again if it
+    /// never reached the server. Then what was written before goes out.
+    private func signThisPhone(_ enc: Encryption, owner: String) async {
+        for wait in [0, 10, 30, 60] {
+            do { try await Task.sleep(for: .seconds(wait)) } catch { return }
+            if await unsigned(enc), !Self.keyIsUseless(for: owner), let saved = Keychain.get(Self.recoveryKeyName),
+               (Keychain.get(Self.recoveryKeyOwnerName) ?? owner) == owner, Self.savedSession()?.userId == owner {
+                // Restoring signs this phone too.
+                try? await enc.recover(recoveryKey: saved)
+            }
+            guard enc.verificationState() == .verified else { continue }
+            let chats = clientLock.withLockUnchecked { () -> [String] in
+                guard !Task.isCancelled, Self.savedSession()?.userId == owner else { return [] }
+                phoneSigned = true
+                backup.setPhoneSigned()
+                return Array(collectors.keys)
+            }
+            chats.forEach(sendParked)
+            return
+        }
+    }
+
+    /// The same after restoring or starting over, without anyone waiting for it. Signing out ends it.
+    private func signInBackground(_ enc: Encryption, owner: String) {
+        clientLock.withLockUnchecked {
+            guard Self.savedSession()?.userId == owner, !paused else { return }
+            backupTask?.cancel()
+            backupTask = Task { [weak self] in await self?.signThisPhone(enc, owner: owner) }
+        }
     }
 
     /// Sends what was written in this chat before the phone was signed. Like every message, not before the usual checks.
@@ -1368,7 +1478,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
 
     /// `owner` is the chat account being backed up: its key must never end up with another one.
     private func createBackup(_ enc: Encryption, owner: String) async {
-        guard showBackup(.settingUp, owner: owner) else { return }
+        guard showBackup(.settingUp, owner: owner), expectNewKey(owner: owner) else { return }
         do {
             let key = try await enc.enableRecovery(waitForBackupsToUpload: false, key: nil,
                                                    progressListener: IgnoreRecoveryProgress())
@@ -1377,18 +1487,17 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
             clientLock.withLockUnchecked {
                 guard !Task.isCancelled, Self.savedSession()?.userId == owner else { return }
                 // Without the security keys in it this backup is of no use: its key isn't offered for saving.
-                Self.saveRecoveryKey(key, owner: owner, unsaved: !lost)
+                Self.saveRecoveryKey(key, owner: owner, unsaved: !lost, useless: lost)
                 if !lost { backup.offerToSave(key) }
                 backup.set(lost ? .needsNewStart : .on)
             }
-            if !lost { await signThisPhone(enc) }
         } catch {
             // A backup from an earlier phone that never got its recovery key: nobody can open it.
-            if (try? await enc.backupExistsOnServer()) == true, await unsigned(enc) {
+            if case RecoveryError.BackupExistsOnServer = error {
                 showBackup(.needsNewStart, owner: owner)
-                return
+            } else {
+                showBackup(.failed(Self.backupFailed), owner: owner)
             }
-            showBackup(.failed("Couldn't turn on chat backup. It'll try again next time."), owner: owner)
         }
     }
 
@@ -1407,32 +1516,35 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         clientLock.withLockUnchecked {
             // Someone else may have signed in while the server checked the key.
             guard Self.savedSession()?.userId == owner else { return }
-            Self.saveRecoveryKey(key, owner: owner)
+            Self.saveRecoveryKey(key, owner: owner, useless: lost)
             backup.set(lost ? .needsNewStart : .on)
         }
-        if !lost { Task { await signThisPhone(c.encryption()) } }
+        if !lost { signInBackground(c.encryption(), owner: owner) }
     }
 
     func startFresh() async throws {
         let c = try await getClient()
         let enc = c.encryption()
         guard let password = Keychain.get("matrix_device_password") else { throw ChatSetupError.freshSignInRequired }
+        let owner = try c.userId()
+        guard expectNewKey(owner: owner) else { throw CancellationError() }
         if let handle = try await enc.resetIdentity() {
             // The server asks for the account password before it lets the identity be replaced.
             var session = ""
             if case .uiaa(let info) = handle.authType() { session = info.session ?? "" }
-            let userId = try c.userId()
             try await handle.reset(auth: .password(passwordDetails: AuthDataPasswordDetails(
-                identifier: userId, password: password, session: session)))
+                identifier: owner, password: password, session: session)))
         }
-        let owner = try c.userId()
         // As above: the key of whoever signed in since then stays.
         let mine = clientLock.withLockUnchecked { () -> Bool in
             guard Self.savedSession()?.userId == owner else { return false }
             Self.saveRecoveryKey(nil, owner: nil)
             return true
         }
-        if mine { await createBackup(enc, owner: owner) }
+        guard mine else { return }
+        await createBackup(enc, owner: owner)
+        // Also when that failed: messages don't need the backup.
+        signInBackground(enc, owner: owner)
     }
 
     /// Finds the match's room, creating it (and recording it with the API) the first time, and
@@ -1620,7 +1732,9 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
 
     func messages(for match: Match) -> AsyncThrowingStream<[ChatMessage], Error> {
         AsyncThrowingStream { continuation in
-            let task = Task {
+            let id = UUID()
+            clientLock.withLockUnchecked { openChats[id] = continuation }
+            let task = Task { [self] in
                 do {
                     let chatRoom = try await self.room(for: match)
                     self.watch(chatRoom, match: match)
@@ -1699,6 +1813,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
                 task.cancel()
                 guard let self else { return }
                 let handles = self.clientLock.withLockUnchecked { () -> [TaskHandle?] in
+                    self.openChats.removeValue(forKey: id)
                     self.timelines.removeValue(forKey: match.id)
                     self.collectors.removeValue(forKey: match.id)
                     return [self.listenerHandles.removeValue(forKey: match.id),
@@ -1935,7 +2050,6 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
             clientTask = nil
             syncService = nil
             collectors.removeAll()
-            phoneSigned = false
             timelines.removeAll()
             roomIds.removeAll()
             keyChangedIds.removeAll()
@@ -1951,7 +2065,15 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         verifier = nil
         verification.set(.idle)
         // The session goes first, so a backup still being set up finds it gone (see `createBackup`).
-        clientLock.withLockUnchecked { Keychain.set("matrix_session", nil) }
+        clientLock.withLockUnchecked {
+            Keychain.set("matrix_session", nil)
+            sessionEnded = false
+            sessionEndHandle = nil
+            // Started while this was signing out: nothing of it may reach the next account.
+            backupTask?.cancel()
+            backupTask = nil
+            phoneSigned = false
+        }
         Keychain.set(Self.claimPendingName, nil)
         backup.reset()
         Keychain.set("matrix_device_password", nil)
@@ -2006,7 +2128,8 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         let owner = Keychain.get(Self.recoveryKeyOwnerName)
         if let key = Keychain.get(Self.recoveryKeyName) {
             if owner == nil, savedUser == matrixUserId {
-                Self.saveRecoveryKey(key, owner: matrixUserId, unsaved: Keychain.get(Self.recoveryKeyUnsavedName) != nil)
+                Self.saveRecoveryKey(key, owner: matrixUserId, unsaved: Keychain.get(Self.recoveryKeyUnsavedName) != nil,
+                                     useless: Self.keyIsUseless(for: matrixUserId))
             } else if let owner, owner != matrixUserId {
                 Self.saveRecoveryKey(nil, owner: nil)
             } else if owner == nil, let savedUser, savedUser != matrixUserId {
@@ -2136,6 +2259,17 @@ private final class RoomInfoWatcher: RoomInfoListener, @unchecked Sendable {
     init(onChange: @escaping (RoomInfo) -> Void) { self.onChange = onChange }
 
     func call(roomInfo: RoomInfo) { onChange(roomInfo) }
+}
+
+/// Told when the server no longer accepts this phone's chat session.
+private final class SessionEndWatcher: ClientDelegate, @unchecked Sendable {
+    private let onEnd: () -> Void
+
+    init(onEnd: @escaping () -> Void) { self.onEnd = onEnd }
+
+    func didReceiveAuthError(isSoftLogout: Bool) { onEnd() }
+
+    func onBackgroundTaskErrorReport(taskName: String, error: BackgroundTaskFailureReason) {}
 }
 
 /// Passes sync service state changes (running, offline, error…) to a closure.

@@ -133,6 +133,9 @@ private struct PromptCard<Content: View>: View {
             .scrollBounceBehavior(.basedOnSize)
                 .transition(.scale(scale: 0.92).combined(with: .opacity))
         }
+        // VoiceOver stays in the card too: the chat behind it can't be used.
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isModal)
     }
 }
 
@@ -174,6 +177,7 @@ private struct SaveKeyCard: View {
             Image(systemName: "icloud.and.arrow.up")
                 .font(.system(size: 42, weight: .semibold))
                 .foregroundStyle(Palette.of(scheme).accent)
+                .accessibilityHidden(true)
             Text("Save your recovery key").font(.title2.weight(.semibold))
             Text("Without this key you can't read your old chats on a new phone. We can't recover it for you.")
                 .font(.subheadline).foregroundStyle(Palette.muted)
@@ -209,7 +213,7 @@ struct LockedNotice: View {
 
     var body: some View {
         let backup = model.chat.backup
-        if backup.status == .needsKey || backup.status == .needsNewStart {
+        if !backup.phoneSigned, backup.status == .needsKey || backup.status == .needsNewStart {
             VStack(alignment: .leading, spacing: 6) {
                 Label("New messages stay locked", systemImage: "lock.fill")
                     .labelStyle(.titleAndIcon)
@@ -244,6 +248,7 @@ private struct NewStartCard: View {
             Image(systemName: "lock.trianglebadge.exclamationmark")
                 .font(.system(size: 42, weight: .semibold))
                 .foregroundStyle(Palette.of(scheme).accent)
+                .accessibilityHidden(true)
             Text("Set up chat again").font(.title2.weight(.semibold))
             Text("Chat wasn't fully set up before, so this phone can't open messages sent to you. Starting over fixes that.")
                 .font(.subheadline).foregroundStyle(Palette.muted)
@@ -289,6 +294,7 @@ struct RestoreCard: View {
             Image(systemName: "key.icloud")
                 .font(.system(size: 42, weight: .semibold))
                 .foregroundStyle(Palette.of(scheme).accent)
+                .accessibilityHidden(true)
             Text("Restore your chats").font(.title2.weight(.semibold))
             Text("This phone needs your recovery key to read your chats and to show your matches it's still you. Until then, new messages stay locked too.")
                 .font(.subheadline).foregroundStyle(Palette.muted)

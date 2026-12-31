@@ -39,11 +39,21 @@ final class BackupCenter {
     var chatOpen = false
     /// "Restore chats" or "Start over" was tapped on Privacy & security, or "Fix it" in a chat.
     var askRestore = false
+    /// This phone is signed by its own account, so it can read what's sent to it, whatever the backup's state.
+    private(set) var phoneSigned = false
 
     init(status: BackupStatus = .off) { self.status = status }
 
     /// Updates from any thread (SDK work runs off the main thread).
-    func set(_ new: BackupStatus) { onMain { self.status = new } }
+    func set(_ new: BackupStatus) {
+        onMain {
+            // Asked for in the last state: it mustn't open the card of the next one by itself.
+            if self.status != new { self.askRestore = false }
+            self.status = new
+        }
+    }
+
+    func setPhoneSigned() { onMain { self.phoneSigned = true } }
 
     func offerToSave(_ key: String?) { onMain { self.keyToSave = key } }
 
@@ -54,6 +64,7 @@ final class BackupCenter {
             self.restoreDismissed = false
             self.newStartDismissed = false
             self.askRestore = false
+            self.phoneSigned = false
         }
     }
 
