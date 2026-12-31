@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -109,7 +110,13 @@ internal val SecureDialog = DialogProperties(securePolicy = SecureFlagPolicy.Sec
  * of the app, where chat may have been set up in the background and the question would come from nowhere.
  */
 @Composable
-fun BackupPrompts(chat: ChatService, restoreDismissed: Boolean, onRestoreDismissed: () -> Unit) {
+fun BackupPrompts(
+    chat: ChatService,
+    restoreDismissed: Boolean,
+    onRestoreDismissed: () -> Unit,
+    newStartDismissed: Boolean,
+    onNewStartDismissed: () -> Unit,
+) {
     val keyToSave by chat.recoveryKeyToSave.collectAsState()
     val status by chat.backup.collectAsState()
 
@@ -117,6 +124,71 @@ fun BackupPrompts(chat: ChatService, restoreDismissed: Boolean, onRestoreDismiss
     if (status == BackupStatus.NeedsKey && !restoreDismissed) {
         RestoreDialog(chat, onDismiss = onRestoreDismissed)
     }
+    if (status == BackupStatus.NeedsNewStart && !newStartDismissed) NewStartDialog(chat, onDismiss = onNewStartDismissed)
+}
+
+/** Above the message box while this phone can't read what's sent to it (see [BackupStatus]). */
+@Composable
+fun LockedNotice(chat: ChatService) {
+    val palette = LocalPalette.current
+    val status by chat.backup.collectAsState()
+    var fixing by remember { mutableStateOf(false) }
+    if (status != BackupStatus.NeedsKey && status != BackupStatus.NeedsNewStart) return
+    Panel(Modifier.fillMaxWidth(), tint = palette.danger.copy(alpha = 0.1f)) {
+        Column(Modifier.padding(16.dp)) {
+            Text("New messages stay locked", style = MaterialTheme.typography.titleSmall, color = palette.text)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "This phone can't open messages sent to you until chat is fully set up.",
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.textMuted,
+            )
+            Spacer(Modifier.height(10.dp))
+            ActionButton("Fix it", { fixing = true }, Modifier.fillMaxWidth())
+        }
+    }
+    Spacer(Modifier.height(8.dp))
+    if (fixing) {
+        if (status == BackupStatus.NeedsKey) RestoreDialog(chat, onDismiss = { fixing = false })
+        else NewStartDialog(chat, onDismiss = { fixing = false })
+    }
+}
+
+/** For [BackupStatus.NeedsNewStart]: no recovery key can help, so it isn't asked for. */
+@Composable
+private fun NewStartDialog(chat: ChatService, onDismiss: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        properties = SecureDialog,
+        title = { Text("Set up chat again") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Chat wasn't fully set up before, so this phone can't open messages sent to you. Starting over fixes that.")
+                Text(
+                    "Messages that are locked now stay locked, so ask for them again. Your matches will see that your " +
+                        "security key changed. Tell them it's you, by call or in person.",
+                )
+                error?.let { Text(it, color = LocalPalette.current.danger, style = MaterialTheme.typography.bodySmall) }
+                if (busy) Text("Setting up…", style = MaterialTheme.typography.labelMedium)
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = !busy, onClick = {
+                busy = true
+                error = null
+                scope.launch {
+                    runCatching { chat.startFresh() }
+                        .onSuccess { onDismiss() }
+                        .onFailure { error = it.userMessage("Couldn't start over.") }
+                    busy = false
+                }
+            }) { Text("Start over") }
+        },
+        dismissButton = { TextButton(enabled = !busy, onClick = onDismiss) { Text("Not now") } },
+    )
 }
 
 @Composable
@@ -218,7 +290,10 @@ fun RestoreDialog(chat: ChatService, onDismiss: () -> Unit) {
         title = { Text("Restore your chats") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("This phone needs your recovery key to read your earlier chats and to show your matches it's still you.")
+                Text(
+                    "This phone needs your recovery key to read your chats and to show your matches it's still you. " +
+                        "Until then, new messages stay locked too.",
+                )
                 if (typing) {
                     TextInput(typed, { typed = it }, "Recovery key", singleLine = false, minLines = 2, label = "Recovery key",
                         // Keyboards don't learn or suggest what's typed in a password field.
@@ -259,6 +334,7 @@ fun BackupSection(chat: ChatService) {
     val status by chat.backup.collectAsState()
     var shown by remember { mutableStateOf<String?>(null) }
     var restoring by remember { mutableStateOf(false) }
+    var startingOver by remember { mutableStateOf(false) }
     var note by remember { mutableStateOf<String?>(null) }
     // The recovery key can be shown here: keep it out of screenshots and the recent-apps preview.
     SecureWindow()
@@ -276,7 +352,8 @@ fun BackupSection(chat: ChatService) {
                 when (val s = status) {
                     BackupStatus.On -> "On. Your chats are backed up, encrypted with a recovery key only you have, so a new phone can read them."
                     BackupStatus.SettingUp -> "Setting up…"
-                    BackupStatus.NeedsKey -> "This phone needs your recovery key to read your earlier chats."
+                    BackupStatus.NeedsKey -> "This phone needs your recovery key to read your chats. Until then, new messages stay locked too."
+                    BackupStatus.NeedsNewStart -> "Chat isn't fully set up on this phone, so new messages stay locked. Start over to fix it."
                     BackupStatus.Off -> if (hasKey) "Your recovery key is saved on this phone." else "Turns on once you have a match."
                     is BackupStatus.Failed -> s.message
                 },
@@ -286,6 +363,7 @@ fun BackupSection(chat: ChatService) {
             shown?.let { Text(it, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall, color = palette.text) }
             note?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = palette.textMuted) }
             when {
+                status == BackupStatus.NeedsNewStart -> ActionButton("Start over", { startingOver = true }, Modifier.fillMaxWidth(), prominent = true)
                 status == BackupStatus.On || hasKey && status != BackupStatus.NeedsKey -> {
                     ActionButton(if (shown == null) "Show recovery key" else "Copy recovery key", {
                         scope.launch {
@@ -311,4 +389,5 @@ fun BackupSection(chat: ChatService) {
         }
     }
     if (restoring) RestoreDialog(chat, onDismiss = { restoring = false })
+    if (startingOver) NewStartDialog(chat, onDismiss = { startingOver = false })
 }

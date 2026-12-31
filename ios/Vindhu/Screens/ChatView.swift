@@ -686,7 +686,8 @@ struct ChatView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .surface(16)
         } else {
-        if keyHold || messages.contains(where: \.identityChanged) { identityBanner }
+        // One at a time: together they'd fill a small screen.
+        if keyHold || messages.contains(where: \.identityChanged) { identityBanner } else { LockedNotice() }
         if theyHaveChat == false {
             Text("\(current.profile.displayName) hasn't opened their chats yet. You can send your first message once they do, so it's encrypted for their phone.")
                 .font(.footnote)

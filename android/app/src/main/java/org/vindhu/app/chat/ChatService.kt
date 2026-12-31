@@ -83,6 +83,7 @@ import org.matrix.rustcomponents.sdk.Client
 import org.matrix.rustcomponents.sdk.ClientBuilder
 import org.matrix.rustcomponents.sdk.CreateRoomParameters
 import org.matrix.rustcomponents.sdk.EventSendState
+import org.matrix.rustcomponents.sdk.EventTimelineItem
 import org.matrix.rustcomponents.sdk.Membership
 import org.matrix.rustcomponents.sdk.MembershipState
 import org.matrix.rustcomponents.sdk.RoomInfo
@@ -112,6 +113,7 @@ import org.matrix.rustcomponents.sdk.EnableRecoveryProgress
 import org.matrix.rustcomponents.sdk.EnableRecoveryProgressListener
 import org.matrix.rustcomponents.sdk.Encryption
 import org.matrix.rustcomponents.sdk.RecoveryState
+import org.matrix.rustcomponents.sdk.VerificationState as DeviceVerificationState
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
@@ -371,6 +373,11 @@ class MatrixChatService(
     private val roomIds = ConcurrentHashMap<String, String>()
     /** Messages held because the match's security key changed, by match id, resent by [trustNewIdentity]. */
     private val heldSends = ConcurrentHashMap<String, List<EventOrTransactionId>>()
+    /** Written while this phone wasn't signed by its account. The first of them holds back everything after it. */
+    private val parkedSends = ConcurrentHashMap<String, List<EventOrTransactionId>>()
+    /** Each is tried again once, so one that keeps failing doesn't go round in circles. */
+    private val parkedTried: MutableSet<EventOrTransactionId> = ConcurrentHashMap.newKeySet()
+    @Volatile private var phoneSigned = false
     private val keyChangedIds = MutableStateFlow<Set<String>>(emptySet())
     override val keyChanged: StateFlow<Set<String>> = keyChangedIds
     /** Open chats whose match's security key has been checked. Nothing is sent before that. */
@@ -1145,19 +1152,62 @@ class MatrixChatService(
                 if (showBackup(BackupStatus.On, owner) && System.currentTimeMillis() >= keyLaterUntil && store.recoveryKeyUnsaved()) {
                     keyToSave.value = store.recoveryKey()
                 }
+                signThisPhone(enc)
             }
             RecoveryState.DISABLED -> createBackup(enc, owner)
             RecoveryState.INCOMPLETE -> {
                 // After moving chats, this phone still has the key it saved before.
                 val saved = store.recoveryKey()
                 val restored = saved != null && runCatching { enc.recover(saved) }.isSuccess
-                showBackup(if (restored) BackupStatus.On else BackupStatus.NeedsKey, owner)
+                val status = when {
+                    !restored -> BackupStatus.NeedsKey
+                    keysAreLost(enc) -> BackupStatus.NeedsNewStart
+                    else -> BackupStatus.On
+                }
+                if (showBackup(status, owner) && status == BackupStatus.On) signThisPhone(enc)
             }
             RecoveryState.UNKNOWN -> if (attempt < 10) {
                 delay(2000)
                 ensureBackup(enc, owner, attempt + 1)
             }
         }
+    }
+
+    /** This phone isn't signed by its own account. Right after setting up, that can take a moment to be known. */
+    private suspend fun unsigned(enc: Encryption): Boolean {
+        repeat(10) {
+            if (enc.verificationState() == DeviceVerificationState.VERIFIED) return false
+            delay(500)
+        }
+        // UNKNOWN isn't an answer: looked at again the next time chat starts.
+        return enc.verificationState() == DeviceVerificationState.UNVERIFIED
+    }
+
+    /**
+     * To ask once the backup is made or restored: the account's security keys weren't in it, and this phone
+     * doesn't have them either (see [BackupStatus.NeedsNewStart]).
+     */
+    private suspend fun keysAreLost(enc: Encryption) = enc.recoveryState() != RecoveryState.ENABLED && unsigned(enc)
+
+    /** With the security keys here: makes the signature again if it never reached the server. */
+    private suspend fun signThisPhone(enc: Encryption) {
+        if (unsigned(enc)) {
+            val saved = store.recoveryKey() ?: return
+            // Restoring signs this phone too.
+            runCatching { enc.recover(saved) }
+            if (unsigned(enc)) return
+        }
+        phoneSigned = enc.verificationState() == DeviceVerificationState.VERIFIED
+        parkedSends.keys.forEach(::sendParked)
+    }
+
+    /** Sends what was written in this chat before the phone was signed. Like every message, not before the usual checks. */
+    private fun sendParked(matchId: String) {
+        if (!phoneSigned) return
+        val timeline = timelines[matchId] ?: return
+        val again = parkedSends[matchId].orEmpty().filter { parkedTried.add(it) }
+        if (again.isEmpty()) return
+        scope.launch { again.forEach { id -> runCatching { timeline.retrySend(id, SendTarget.Event) } } }
     }
 
     /** False, and nothing shown, once [owner] has signed out (the backup may still be busy then). */
@@ -1179,15 +1229,23 @@ class MatrixChatService(
                     override fun onUpdate(status: EnableRecoveryProgress) = Unit
                 },
             )
+            val lost = keysAreLost(enc)
             // Not while signing out: that clears all of this, and must not be overtaken.
             lock.withLock {
                 if (store.matrixSession()?.userId != owner) return
-                store.setRecoveryKey(key, owner, unsaved = true)
-                keyToSave.value = key
-                backupState.value = BackupStatus.On
+                // Without the security keys in it this backup is of no use: its key isn't offered for saving.
+                store.setRecoveryKey(key, owner, unsaved = !lost)
+                if (!lost) keyToSave.value = key
+                backupState.value = if (lost) BackupStatus.NeedsNewStart else BackupStatus.On
             }
+            if (!lost) signThisPhone(enc)
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
+            // A backup from an earlier phone that never got its recovery key: nobody can open it.
+            if (runCatching { enc.backupExistsOnServer() }.getOrDefault(false) && unsigned(enc)) {
+                showBackup(BackupStatus.NeedsNewStart, owner)
+                return
+            }
             showBackup(BackupStatus.Failed("Couldn't turn on chat backup. It'll try again next time."), owner)
         }
     }
@@ -1201,12 +1259,14 @@ class MatrixChatService(
             throw WrongRecoveryKeyException()
         }
         val owner = c.userId()
+        val lost = keysAreLost(c.encryption())
         lock.withLock {
             // Someone else may have signed in while the server checked the key.
             if (store.matrixSession()?.userId != owner) return
             store.setRecoveryKey(key, owner)
-            backupState.value = BackupStatus.On
+            backupState.value = if (lost) BackupStatus.NeedsNewStart else BackupStatus.On
         }
+        if (!lost) scope.launch { signThisPhone(c.encryption()) }
     }
 
     // In this service's scope: the card asking for the key closes as soon as the new backup starts.
@@ -1410,18 +1470,22 @@ class MatrixChatService(
                     if (diff.any { it is TimelineDiff.Clear || it is TimelineDiff.Reset }) refill.trySend(Unit)
                     val held = mutableListOf<EventOrTransactionId>()
                     val own = mutableMapOf<String, EventOrTransactionId>()
+                    val parked = mutableListOf<EventOrTransactionId>()
                     val messages = items.mapNotNull { item ->
                         item.toMessage(allowed)?.also { m ->
                             if (m.failed) item.asEvent()?.let { failedSends[m.id] = it.eventOrTransactionId }
                             if (m.isOwn && !m.removed) item.asEvent()?.let { own[m.id] = it.eventOrTransactionId }
                             if (m.identityChanged) item.asEvent()?.let { held += it.eventOrTransactionId }
+                            if (m.failed) item.asEvent()?.takeIf { it.waitedForSigning() }?.let { parked += it.eventOrTransactionId }
                         }
                     }
                     shownIn[match.id] = messages.count { !it.removed }
                     trySend(messages)
                     heldSends[match.id] = held
                     ownSends[match.id] = own
+                    parkedSends[match.id] = parked
                 }
+                sendParked(match.id)
             }
         })
         // After an unmatch or block the server removes the room and kicks both of us out. If only
@@ -1645,6 +1709,9 @@ class MatrixChatService(
             roomIds.clear()
             heldSends.clear()
             ownSends.clear()
+            phoneSigned = false
+            parkedSends.clear()
+            parkedTried.clear()
             keyChangedIds.value = emptySet()
             identityChecked.value = emptySet()
             messageWatches.values.forEach { it.cancel() }
@@ -1822,6 +1889,9 @@ private fun TimelineItemContent.isShownMessage(): Boolean =
         is MsgLikeKind.Redacted -> true
         else -> false
     }
+
+private fun EventTimelineItem.waitedForSigning() =
+    (localSendState as? EventSendState.SendingFailed)?.error is QueueWedgeError.CrossVerificationRequired
 
 private fun TimelineItem.toMessage(allowedSenders: Set<String>): ChatMessage? {
     val event = asEvent() ?: return null

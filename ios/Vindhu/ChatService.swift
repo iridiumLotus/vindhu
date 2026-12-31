@@ -323,6 +323,8 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
     private var keyTasks: [Task<Void, Never>] = []
     /// Per open chat: knows which failed or held messages can be retried.
     private var collectors: [String: TimelineCollector] = [:]
+    /// This phone is known to be signed by its own account (see `signThisPhone`).
+    private var phoneSigned = false
     /// Rooms created and recorded this session, by match id: the caller's `Match` may still say nil.
     private var roomIds: [String: String] = [:]
     /// Set when the API session expired: sync stops, but the chat account stays on this phone.
@@ -1285,6 +1287,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
                Keychain.get(Self.recoveryKeyUnsavedName) != nil {
                 backup.offerToSave(Keychain.get(Self.recoveryKeyName))
             }
+            await signThisPhone(enc)
         case .disabled:
             await createBackup(enc, owner: owner)
         case .incomplete:
@@ -1296,12 +1299,61 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
                     restored = true
                 } catch {}
             }
-            showBackup(restored ? .on : .needsKey, owner: owner)
+            if !restored {
+                showBackup(.needsKey, owner: owner)
+            } else if await keysAreLost(enc) {
+                showBackup(.needsNewStart, owner: owner)
+            } else if showBackup(.on, owner: owner) {
+                await signThisPhone(enc)
+            }
         case .unknown:
             guard attempt < 10 else { return }
             do { try await Task.sleep(for: .seconds(2)) } catch { return }
             await ensureBackup(enc, owner: owner, attempt: attempt + 1)
         }
+    }
+
+    /// This phone isn't signed by its own account. Right after setting up, that can take a moment to be known.
+    private func unsigned(_ enc: Encryption) async -> Bool {
+        for _ in 0..<10 {
+            if enc.verificationState() == .verified { return false }
+            do { try await Task.sleep(for: .milliseconds(500)) } catch { return false }
+        }
+        // `.unknown` isn't an answer: looked at again the next time chat starts.
+        return enc.verificationState() == .unverified
+    }
+
+    /// To ask once the backup is made or restored: the account's security keys weren't in it, and this phone
+    /// doesn't have them either (see `BackupStatus.needsNewStart`).
+    private func keysAreLost(_ enc: Encryption) async -> Bool {
+        guard enc.recoveryState() != .enabled else { return false }
+        return await unsigned(enc)
+    }
+
+    /// With the security keys here: makes the signature again if it never reached the server.
+    private func signThisPhone(_ enc: Encryption) async {
+        if await unsigned(enc) {
+            guard let saved = Keychain.get(Self.recoveryKeyName) else { return }
+            // Restoring signs this phone too.
+            try? await enc.recover(recoveryKey: saved)
+            if await unsigned(enc) { return }
+        }
+        guard !Task.isCancelled else { return }
+        let signed = enc.verificationState() == .verified
+        let chats = clientLock.withLockUnchecked { () -> [String] in
+            phoneSigned = signed
+            return Array(collectors.keys)
+        }
+        chats.forEach(sendParked)
+    }
+
+    /// Sends what was written in this chat before the phone was signed. Like every message, not before the usual checks.
+    private func sendParked(_ matchId: String) {
+        let (collector, timeline, signed) = clientLock.withLockUnchecked { (collectors[matchId], timelines[matchId], phoneSigned) }
+        guard signed, let collector, let timeline else { return }
+        let again = collector.takeParked()
+        guard !again.isEmpty else { return }
+        Task { for id in again { _ = try? await timeline.retrySend(itemId: id, target: .event) } }
     }
 
     /// False, and nothing shown, once `owner` has signed out (the backup may still be busy then).
@@ -1320,14 +1372,22 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         do {
             let key = try await enc.enableRecovery(waitForBackupsToUpload: false, key: nil,
                                                    progressListener: IgnoreRecoveryProgress())
+            let lost = await keysAreLost(enc)
             // Not once signing out has removed the session: what's set here would outlive it.
             clientLock.withLockUnchecked {
                 guard !Task.isCancelled, Self.savedSession()?.userId == owner else { return }
-                Self.saveRecoveryKey(key, owner: owner, unsaved: true)
-                backup.offerToSave(key)
-                backup.set(.on)
+                // Without the security keys in it this backup is of no use: its key isn't offered for saving.
+                Self.saveRecoveryKey(key, owner: owner, unsaved: !lost)
+                if !lost { backup.offerToSave(key) }
+                backup.set(lost ? .needsNewStart : .on)
             }
+            if !lost { await signThisPhone(enc) }
         } catch {
+            // A backup from an earlier phone that never got its recovery key: nobody can open it.
+            if (try? await enc.backupExistsOnServer()) == true, await unsigned(enc) {
+                showBackup(.needsNewStart, owner: owner)
+                return
+            }
             showBackup(.failed("Couldn't turn on chat backup. It'll try again next time."), owner: owner)
         }
     }
@@ -1343,12 +1403,14 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
             throw error
         }
         let owner = try c.userId()
+        let lost = await keysAreLost(c.encryption())
         clientLock.withLockUnchecked {
             // Someone else may have signed in while the server checked the key.
             guard Self.savedSession()?.userId == owner else { return }
             Self.saveRecoveryKey(key, owner: owner)
-            backup.set(.on)
+            backup.set(lost ? .needsNewStart : .on)
         }
+        if !lost { Task { await signThisPhone(c.encryption()) } }
     }
 
     func startFresh() async throws {
@@ -1569,7 +1631,10 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
                     // the newest: what came before is loaded again.
                     let (refills, refill) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
                     refill.yield()
-                    let listener = TimelineCollector(allowedSenders: allowed, onStartedOver: { refill.yield() }) { continuation.yield($0) }
+                    let listener = TimelineCollector(allowedSenders: allowed, onStartedOver: { refill.yield() }) { [weak self] in
+                        continuation.yield($0)
+                        self?.sendParked(match.id)
+                    }
                     // Closed while this was waiting: the chat may be open again, with its own timeline.
                     try self.clientLock.withLockUnchecked {
                         try Task.checkCancellation()
@@ -1870,6 +1935,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
             clientTask = nil
             syncService = nil
             collectors.removeAll()
+            phoneSigned = false
             timelines.removeAll()
             roomIds.removeAll()
             keyChangedIds.removeAll()
@@ -2160,6 +2226,10 @@ private final class TimelineCollector: TimelineListener, @unchecked Sendable {
     private var failed: [String: EventOrTransactionId] = [:]
     /// Messages held because the match's security key changed, resent once the user accepts it.
     private var held: [EventOrTransactionId] = []
+    /// Written while this phone wasn't signed by its account. The first of them holds back everything after it.
+    private var parked: [EventOrTransactionId] = []
+    /// Each is tried again once, so one that keeps failing doesn't go round in circles.
+    private var parkedTried: [EventOrTransactionId] = []
     /// My messages, by message id, so they can be taken back.
     private var own: [String: EventOrTransactionId] = [:]
 
@@ -2168,15 +2238,18 @@ private final class TimelineCollector: TimelineListener, @unchecked Sendable {
         for d in diff { apply(d) }
         var messages: [ChatMessage] = []
         var nowHeld: [EventOrTransactionId] = []
+        var nowParked: [EventOrTransactionId] = []
         var nowOwn: [String: EventOrTransactionId] = [:]
         for item in items {
             guard let m = Self.message(from: item, allowedSenders: allowedSenders) else { continue }
             if m.failed, let event = item.asEvent() { failed[m.id] = event.eventOrTransactionId }
             if m.isOwn, !m.removed, let event = item.asEvent() { nowOwn[m.id] = event.eventOrTransactionId }
             if m.identityChanged, let event = item.asEvent() { nowHeld.append(event.eventOrTransactionId) }
+            if m.failed, let event = item.asEvent(), Self.waitedForSigning(event) { nowParked.append(event.eventOrTransactionId) }
             messages.append(m)
         }
         held = nowHeld
+        parked = nowParked
         own = nowOwn
         shown = messages.count(where: { !$0.removed })
         lock.unlock()
@@ -2203,6 +2276,20 @@ private final class TimelineCollector: TimelineListener, @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return held
+    }
+
+    /// The SDK's ids for messages written before this phone was signed, each only once.
+    func takeParked() -> [EventOrTransactionId] {
+        lock.lock()
+        defer { lock.unlock() }
+        let again = parked.filter { !parkedTried.contains($0) }
+        parkedTried += again
+        return again
+    }
+
+    private static func waitedForSigning(_ event: EventTimelineItem) -> Bool {
+        if case .sendingFailed(let error, _) = event.localSendState, case .crossVerificationRequired = error { return true }
+        return false
     }
 
     /// The SDK's id for one of my messages, to take it back.

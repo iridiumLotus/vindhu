@@ -17,6 +17,13 @@ sealed interface BackupStatus {
     /** This phone joined an account that has a backup; it needs the recovery key to read old chats. */
     data object NeedsKey : BackupStatus
 
+    /**
+     * Nobody has this account's security keys any more: the phone that made them was gone before its first
+     * backup. Matches' phones give message keys only to phones signed with them, so this one can't read
+     * anything new, and no recovery key can change that. Only starting over does.
+     */
+    data object NeedsNewStart : BackupStatus
+
     data class Failed(val message: String) : BackupStatus
 }
 

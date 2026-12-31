@@ -102,6 +102,13 @@ struct BackupPrompts: View {
                     backup.restoreDismissed = true
                 })
             }
+        } else if backup.status == .needsNewStart, backup.askRestore || (backup.chatOpen && !backup.newStartDismissed) {
+            PromptCard {
+                NewStartCard(chat: chat, onDismiss: {
+                    backup.askRestore = false
+                    backup.newStartDismissed = true
+                })
+            }
         }
     }
 }
@@ -196,6 +203,77 @@ private struct SaveKeyCard: View {
     }
 }
 
+/// Above the message box while this phone can't read what's sent to it (see `BackupStatus`).
+struct LockedNotice: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let backup = model.chat.backup
+        if backup.status == .needsKey || backup.status == .needsNewStart {
+            VStack(alignment: .leading, spacing: 6) {
+                Label("New messages stay locked", systemImage: "lock.fill")
+                    .labelStyle(.titleAndIcon)
+                    .font(.subheadline.weight(.semibold))
+                Text("This phone can't open messages sent to you until chat is fully set up.")
+                    .font(.footnote)
+                    .foregroundStyle(Palette.muted)
+                Button { backup.askRestore = true } label: {
+                    Text("Fix it").font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
+                .padding(.top, 4)
+            }
+            .padding(16)
+            .background(.red.opacity(0.08), in: .rect(cornerRadius: 16))
+            .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(.red.opacity(0.3)))
+        }
+    }
+}
+
+/// For `BackupStatus.needsNewStart`: no recovery key can help, so it isn't asked for.
+private struct NewStartCard: View {
+    var chat: ChatService
+    var onDismiss: () -> Void
+    @State private var busy = false
+    @State private var error: String?
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "lock.trianglebadge.exclamationmark")
+                .font(.system(size: 42, weight: .semibold))
+                .foregroundStyle(Palette.of(scheme).accent)
+            Text("Set up chat again").font(.title2.weight(.semibold))
+            Text("Chat wasn't fully set up before, so this phone can't open messages sent to you. Starting over fixes that.")
+                .font(.subheadline).foregroundStyle(Palette.muted)
+            Text("Messages that are locked now stay locked, so ask for them again. Your matches will see that your security key changed. Tell them it's you, by call or in person.")
+                .font(.subheadline).foregroundStyle(Palette.muted)
+            if let error { Text(error).font(.footnote).foregroundStyle(.red) }
+            if busy { ProgressView("Setting up…") }
+            PromptButton(title: "Start over", prominent: true) { startFresh() }
+                .disabled(busy)
+                .padding(.top, 8)
+            PromptButton(title: "Not now") { onDismiss() }.disabled(busy)
+        }
+        .multilineTextAlignment(.center)
+    }
+
+    private func startFresh() {
+        busy = true
+        error = nil
+        Task {
+            do {
+                try await chat.startFresh()
+                onDismiss()
+            } catch {
+                self.error = friendlyMessage(error, fallback: "Couldn't start over.")
+            }
+            busy = false
+        }
+    }
+}
+
 struct RestoreCard: View {
     var chat: ChatService
     var onDismiss: () -> Void
@@ -212,7 +290,7 @@ struct RestoreCard: View {
                 .font(.system(size: 42, weight: .semibold))
                 .foregroundStyle(Palette.of(scheme).accent)
             Text("Restore your chats").font(.title2.weight(.semibold))
-            Text("This phone needs your recovery key to read your earlier chats and to show your matches it's still you.")
+            Text("This phone needs your recovery key to read your chats and to show your matches it's still you. Until then, new messages stay locked too.")
                 .font(.subheadline).foregroundStyle(Palette.muted)
             if typing {
                 TextField("Recovery key", text: $typed, axis: .vertical)
@@ -294,7 +372,7 @@ struct BackupSection: View {
     var body: some View {
         let chat = model.chat
         let status = chat.backup.status
-        let showsKey = status == .on || hasKey && status != .needsKey
+        let showsKey = status == .on || hasKey && status != .needsKey && status != .needsNewStart
         VStack(alignment: .leading, spacing: 10) {
             Label("Chat backup", systemImage: "checkmark.icloud").font(.headline)
             Text(statusText(status)).font(.subheadline).foregroundStyle(Palette.muted)
@@ -341,6 +419,9 @@ struct BackupSection: View {
                 // Opens the same restore card that's shown over a chat.
                 Button { chat.backup.askRestore = true } label: { sectionLabel("Restore chats") }
                     .buttonStyle(.primary)
+            } else if status == .needsNewStart {
+                Button { chat.backup.askRestore = true } label: { sectionLabel("Start over") }
+                    .buttonStyle(.primary)
             }
         }
         .padding(20)
@@ -353,7 +434,8 @@ struct BackupSection: View {
         switch status {
         case .on: "On. Your chats are backed up, encrypted with a recovery key only you have, so a new phone can read them."
         case .settingUp: "Setting up…"
-        case .needsKey: "This phone needs your recovery key to read your earlier chats."
+        case .needsKey: "This phone needs your recovery key to read your chats. Until then, new messages stay locked too."
+        case .needsNewStart: "Chat isn't fully set up on this phone, so new messages stay locked. Start over to fix it."
         case .off where hasKey: "Your recovery key is saved on this phone."
         case .off: "Turns on once you have a match."
         case .failed(let message): message

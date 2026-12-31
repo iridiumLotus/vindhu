@@ -583,6 +583,9 @@ fun ChatScreen(match: Match, onBack: () -> Unit, autoVerify: Boolean = false, on
                     },
                 )
                 Spacer(Modifier.height(8.dp))
+            } else {
+                // One at a time: together they'd fill a small screen.
+                LockedNotice(container.chat)
             }
             if (theyHaveChat == false) {
                 Panel(Modifier.fillMaxWidth()) {

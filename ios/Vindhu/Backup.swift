@@ -12,6 +12,10 @@ enum BackupStatus: Equatable {
     case on
     /// This phone joined an account that has a backup; it needs the recovery key to read old chats.
     case needsKey
+    /// Nobody has this account's security keys any more: the phone that made them was gone before its first
+    /// backup. Matches' phones give message keys only to phones signed with them, so this one can't read
+    /// anything new, and no recovery key can change that. Only starting over does.
+    case needsNewStart
     case failed(String)
 }
 
@@ -28,10 +32,12 @@ final class BackupCenter {
     var keyToSave: String?
     /// The user closed the "Restore your chats" prompt; Privacy & security can open it again.
     var restoreDismissed = false
+    /// The same for "Set up chat again".
+    var newStartDismissed = false
     /// A chat is on screen. The prompts only show over a chat: chat may have been set up in the
     /// background, and over other screens the question would come from nowhere.
     var chatOpen = false
-    /// "Restore chats" was tapped on Privacy & security.
+    /// "Restore chats" or "Start over" was tapped on Privacy & security, or "Fix it" in a chat.
     var askRestore = false
 
     init(status: BackupStatus = .off) { self.status = status }
@@ -46,6 +52,7 @@ final class BackupCenter {
             self.status = .off
             self.keyToSave = nil
             self.restoreDismissed = false
+            self.newStartDismissed = false
             self.askRestore = false
         }
     }

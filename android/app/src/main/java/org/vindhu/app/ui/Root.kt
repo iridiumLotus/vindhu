@@ -310,6 +310,7 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
     val meScroll = rememberScrollState()
     // Asked once each time the app is opened, not in every chat.
     var restoreDismissed by rememberSaveable { mutableStateOf(false) }
+    var newStartDismissed by rememberSaveable { mutableStateOf(false) }
     // One thing at a time: when the app opens with the question about notifications, What's new waits for the next time.
     val askedFirst = rememberSaveable { vm.container.notifications.asking.value }
 
@@ -328,7 +329,13 @@ private fun MainScaffold(vm: AppViewModel, ready: AppState.Ready) {
                 onSignInAgain = vm::signInAgain,
             )
             // Offer to save a new recovery key, or ask for it on a new phone.
-            BackupPrompts(chat, restoreDismissed, onRestoreDismissed = { restoreDismissed = true })
+            BackupPrompts(
+                chat,
+                restoreDismissed,
+                onRestoreDismissed = { restoreDismissed = true },
+                newStartDismissed,
+                onNewStartDismissed = { newStartDismissed = true },
+            )
             return
         }
         Overlay.EditProfile, Overlay.AddMore -> {
