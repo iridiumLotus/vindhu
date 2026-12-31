@@ -26,6 +26,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -133,6 +134,8 @@ fun LockedNotice(chat: ChatService) {
     val palette = LocalPalette.current
     val status by chat.backup.collectAsState()
     var fixing by remember { mutableStateOf(false) }
+    // What it opened belongs to the status it was opened for.
+    LaunchedEffect(status) { fixing = false }
     if (status != BackupStatus.NeedsKey && status != BackupStatus.NeedsNewStart) return
     Panel(Modifier.fillMaxWidth(), tint = palette.danger.copy(alpha = 0.1f)) {
         Column(Modifier.padding(16.dp)) {

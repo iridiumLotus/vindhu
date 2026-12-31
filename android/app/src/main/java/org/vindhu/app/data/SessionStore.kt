@@ -89,11 +89,28 @@ class SessionStore(private val context: Context) {
     suspend fun recoveryKeyOwner(): String? = read(recoveryKeyOwnerKey)
 
     /** [unsaved]: a new key the user hasn't been able to save anywhere yet (see [recoveryKeyUnsaved]). */
-    suspend fun setRecoveryKey(key: String?, owner: String?, unsaved: Boolean = false) {
-        write(recoveryKeyKey, key)
-        write(recoveryKeyOwnerKey, key?.let { owner })
-        setRecoveryKeyUnsaved(unsaved && key != null)
+    suspend fun setRecoveryKey(key: String?, owner: String?, unsaved: Boolean = false, useless: Boolean = false) {
+        // All in one go: if the app is closed in between, a useless key must never look like a good one, or the other way round.
+        val values = mapOf(
+            recoveryKeyKey to key,
+            recoveryKeyOwnerKey to key?.let { owner },
+            recoveryKeyUnsavedKey to if (unsaved && key != null) "yes" else null,
+            recoveryKeyUselessKey to if (useless) "yes" else null,
+        )
+        context.dataStore.edit { prefs ->
+            for ((name, value) in values) if (value == null) prefs.remove(name) else prefs[name] = encrypt(value)
+        }
     }
+
+    private val recoveryKeyUselessKey = stringPreferencesKey("matrix_recovery_key_useless")
+
+    /**
+     * The saved key, if any, opens a backup without the account's security keys, or one that's being replaced: never
+     * to be shown. Also set while a new one is being made, until it's saved here.
+     */
+    suspend fun recoveryKeyUseless(): Boolean = read(recoveryKeyUselessKey) != null
+
+    suspend fun setRecoveryKeyUseless() = write(recoveryKeyUselessKey, "yes")
 
     private val recoveryKeyUnsavedKey = stringPreferencesKey("matrix_recovery_key_unsaved")
 

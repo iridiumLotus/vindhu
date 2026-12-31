@@ -112,6 +112,7 @@ import org.matrix.rustcomponents.sdk.CrossSigningResetAuthType
 import org.matrix.rustcomponents.sdk.EnableRecoveryProgress
 import org.matrix.rustcomponents.sdk.EnableRecoveryProgressListener
 import org.matrix.rustcomponents.sdk.Encryption
+import org.matrix.rustcomponents.sdk.RecoveryException
 import org.matrix.rustcomponents.sdk.RecoveryState
 import org.matrix.rustcomponents.sdk.VerificationState as DeviceVerificationState
 import java.io.File
@@ -428,6 +429,7 @@ class MatrixChatService(
     private var restartJob: Job? = null
     private var resumeJob: Job? = null
     private var backupJob: Job? = null
+    private var signJob: Job? = null
     @Volatile private var restartDelayMs = RESTART_MIN_MS
 
     init {
@@ -650,7 +652,7 @@ class MatrixChatService(
     }
     // Without a running backup, only a key known to be this account's (see forgetOtherAccount).
     override suspend fun recoveryKey(): String? =
-        store.recoveryKey()?.takeIf { backupState.value == BackupStatus.On || store.recoveryKeyOwner() != null }
+        store.recoveryKey()?.takeIf { !store.recoveryKeyUseless() }?.takeIf { backupState.value == BackupStatus.On || store.recoveryKeyOwner() != null }
     // The key's owner while chat is being moved here: the session is gone then.
     override suspend fun myUserId(): String? = store.matrixSession()?.userId ?: store.recoveryKeyOwner()
 
@@ -1148,23 +1150,41 @@ class MatrixChatService(
         runCatching { enc.waitForE2eeInitializationTasks() }
         when (enc.recoveryState()) {
             RecoveryState.ENABLED -> {
+                // Starting over was cut short: the backup on the server is still the old one, or its key is unknown.
+                if (store.recoveryKeyUseless()) return replaceRecoveryKey(enc, owner)
                 // The app was closed before the user saved the key: ask again.
                 if (showBackup(BackupStatus.On, owner) && System.currentTimeMillis() >= keyLaterUntil && store.recoveryKeyUnsaved()) {
                     keyToSave.value = store.recoveryKey()
                 }
-                signThisPhone(enc)
+                keepSigned(enc, owner)
             }
             RecoveryState.DISABLED -> createBackup(enc, owner)
             RecoveryState.INCOMPLETE -> {
                 // After moving chats, this phone still has the key it saved before.
                 val saved = store.recoveryKey()
-                val restored = saved != null && runCatching { enc.recover(saved) }.isSuccess
+                val restored = saved != null && restore(enc, saved)
+                val signed = enc.verificationState() == DeviceVerificationState.VERIFIED
                 val status = when {
+                    // Starting over was cut short: no key opens what's on the server.
+                    !restored && signed && store.recoveryKeyUseless() -> BackupStatus.NeedsNewStart
+                    // Signed, so messages can be read, and the key is here: only the backup didn't start.
+                    !restored && signed && saved != null -> BACKUP_FAILED
                     !restored -> BackupStatus.NeedsKey
                     keysAreLost(enc) -> BackupStatus.NeedsNewStart
                     else -> BackupStatus.On
                 }
-                if (showBackup(status, owner) && status == BackupStatus.On) signThisPhone(enc)
+                if (!showBackup(status, owner)) return
+                when (status) {
+                    BackupStatus.NeedsNewStart -> store.setRecoveryKeyUseless()
+                    BackupStatus.NeedsKey -> Unit
+                    else -> {
+                        // It did open the backup: starting over had failed before it changed anything.
+                        if (saved != null && enc.recoveryState() == RecoveryState.ENABLED && store.recoveryKeyUseless()) {
+                            store.setRecoveryKey(saved, owner, unsaved = store.recoveryKeyUnsaved())
+                        }
+                        keepSigned(enc, owner)
+                    }
+                }
             }
             RecoveryState.UNKNOWN -> if (attempt < 10) {
                 delay(2000)
@@ -1189,16 +1209,62 @@ class MatrixChatService(
      */
     private suspend fun keysAreLost(enc: Encryption) = enc.recoveryState() != RecoveryState.ENABLED && unsigned(enc)
 
-    /** With the security keys here: makes the signature again if it never reached the server. */
-    private suspend fun signThisPhone(enc: Encryption) {
-        if (unsigned(enc)) {
-            val saved = store.recoveryKey() ?: return
-            // Restoring signs this phone too.
-            runCatching { enc.recover(saved) }
-            if (unsigned(enc)) return
+    /** With the key saved on this phone. False when it's the wrong one, or there was no answer several times: the error doesn't say which. */
+    private suspend fun restore(enc: Encryption, key: String): Boolean {
+        for (wait in listOf(2000L, 5000L, 0L)) {
+            try {
+                enc.recover(key)
+                return true
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                delay(wait)
+            }
         }
-        phoneSigned = enc.verificationState() == DeviceVerificationState.VERIFIED
+        return false
+    }
+
+    /** On its own, since it can take a while. Signing out stops it. */
+    private suspend fun keepSigned(enc: Encryption, owner: String) = lock.withLock {
+        currentCoroutineContext().ensureActive()
+        if (client == null || store.matrixSession()?.userId != owner) return@withLock
+        signJob?.cancel()
+        signJob = scope.launch { signThisPhone(enc, owner) }
+    }
+
+    /** With the security keys here: makes the signature again if it never reached the server. */
+    private suspend fun signThisPhone(enc: Encryption, owner: String) {
+        for (wait in listOf(0L, 10_000L, 30_000L, 60_000L)) {
+            delay(wait)
+            if (unsigned(enc) && store.recoveryKeyOwner() == owner) {
+                // Restoring signs this phone too.
+                store.recoveryKey()?.let { runCatching { enc.recover(it) } }
+                unsigned(enc)
+            }
+            if (enc.verificationState() == DeviceVerificationState.VERIFIED) break
+        }
+        lock.withLock {
+            currentCoroutineContext().ensureActive()
+            phoneSigned = store.matrixSession()?.userId == owner && enc.verificationState() == DeviceVerificationState.VERIFIED
+        }
         parkedSends.keys.forEach(::sendParked)
+    }
+
+    /** This phone has the security keys and a backup, but no recovery key that opens them: makes a new one. */
+    private suspend fun replaceRecoveryKey(enc: Encryption, owner: String) {
+        if (!showBackup(BackupStatus.SettingUp, owner)) return
+        try {
+            val key = enc.resetRecoveryKey()
+            lock.withLock {
+                if (store.matrixSession()?.userId != owner) return
+                store.setRecoveryKey(key, owner, unsaved = true)
+                keyToSave.value = key
+                backupState.value = BackupStatus.On
+            }
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            showBackup(BACKUP_FAILED, owner)
+        }
+        keepSigned(enc, owner)
     }
 
     /** Sends what was written in this chat before the phone was signed. Like every message, not before the usual checks. */
@@ -1222,6 +1288,8 @@ class MatrixChatService(
     private suspend fun createBackup(enc: Encryption, owner: String) {
         if (!showBackup(BackupStatus.SettingUp, owner)) return
         try {
+            // Until the new key is saved here: if the app is closed first, the next start makes another one (see ensureBackup).
+            store.setRecoveryKeyUseless()
             val key = enc.enableRecovery(
                 false,
                 null,
@@ -1234,24 +1302,23 @@ class MatrixChatService(
             lock.withLock {
                 if (store.matrixSession()?.userId != owner) return
                 // Without the security keys in it this backup is of no use: its key isn't offered for saving.
-                store.setRecoveryKey(key, owner, unsaved = !lost)
+                store.setRecoveryKey(key, owner, unsaved = !lost, useless = lost)
                 if (!lost) keyToSave.value = key
                 backupState.value = if (lost) BackupStatus.NeedsNewStart else BackupStatus.On
             }
-            if (!lost) signThisPhone(enc)
+            if (!lost) keepSigned(enc, owner)
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
             // A backup from an earlier phone that never got its recovery key: nobody can open it.
-            if (runCatching { enc.backupExistsOnServer() }.getOrDefault(false) && unsigned(enc)) {
-                showBackup(BackupStatus.NeedsNewStart, owner)
-                return
-            }
-            showBackup(BackupStatus.Failed("Couldn't turn on chat backup. It'll try again next time."), owner)
+            if (e is RecoveryException.BackupExistsOnServer) showBackup(BackupStatus.NeedsNewStart, owner)
+            else showBackup(BACKUP_FAILED, owner)
         }
     }
 
-    override suspend fun restoreBackup(recoveryKey: String) {
-        val key = recoveryKey.trim()
+    // In this service's scope: closing the card can't leave a key that worked unsaved.
+    override suspend fun restoreBackup(recoveryKey: String) = scope.async { restoreBackupNow(recoveryKey.trim()) }.await()
+
+    private suspend fun restoreBackupNow(key: String) {
         val c = client()
         try {
             c.encryption().recover(key)
@@ -1263,10 +1330,10 @@ class MatrixChatService(
         lock.withLock {
             // Someone else may have signed in while the server checked the key.
             if (store.matrixSession()?.userId != owner) return
-            store.setRecoveryKey(key, owner)
+            store.setRecoveryKey(key, owner, useless = lost)
             backupState.value = if (lost) BackupStatus.NeedsNewStart else BackupStatus.On
         }
-        if (!lost) scope.launch { signThisPhone(c.encryption()) }
+        if (!lost) keepSigned(c.encryption(), owner)
     }
 
     // In this service's scope: the card asking for the key closes as soon as the new backup starts.
@@ -1276,6 +1343,8 @@ class MatrixChatService(
         val c = client()
         val enc = c.encryption()
         val password = store.matrixDevicePassword() ?: throw FriendlyException("Sign out and sign in again, then try again.")
+        // From here until there's a new one, no saved key opens the backup (see ensureBackup).
+        store.setRecoveryKeyUseless()
         val handle = enc.resetIdentity()
         if (handle != null) {
             // The server asks for the account password before it lets the identity be replaced.
@@ -1286,7 +1355,7 @@ class MatrixChatService(
         lock.withLock {
             // As above: the key of whoever signed in since then stays.
             if (store.matrixSession()?.userId != owner) return
-            store.setRecoveryKey(null, null)
+            store.setRecoveryKey(null, null, useless = true)
         }
         createBackup(enc, owner)
     }
@@ -1685,6 +1754,8 @@ class MatrixChatService(
             lostTouch()
             backupJob?.cancel()
             backupJob = null
+            signJob?.cancel()
+            signJob = null
             watched.values.forEach { it.info.cancel(); it.key.cancel() }
             watched.clear()
             syncStateHandle?.cancel()
@@ -1793,8 +1864,11 @@ class MatrixChatService(
         val owner = store.recoveryKeyOwner()
         val key = store.recoveryKey()
         if (key != null && owner == null && saved?.userId == matrixUserId) {
-            store.setRecoveryKey(key, matrixUserId, unsaved = store.recoveryKeyUnsaved())
+            store.setRecoveryKey(key, matrixUserId, unsaved = store.recoveryKeyUnsaved(), useless = store.recoveryKeyUseless())
         } else if (key != null && (if (owner != null) owner != matrixUserId else saved != null && saved.userId != matrixUserId)) {
+            store.setRecoveryKey(null, null)
+        } else if (key == null && saved?.userId != matrixUserId) {
+            // Nothing saved, and this phone starts anew: what was being replaced was another account's, or an old session's.
             store.setRecoveryKey(null, null)
         }
     }
@@ -1845,6 +1919,7 @@ class MatrixChatService(
         /** After a background setup failed, it isn't tried again by itself for this long. */
         const val SETUP_RETRY_MS = 5 * 60_000L
         const val KEY_LATER_MS = 24 * 60 * 60_000L
+        val BACKUP_FAILED = BackupStatus.Failed("Couldn't turn on chat backup. It'll try again next time.")
         /** In the seen times: everything sent before this counts as seen, in every chat. */
         const val ALL_CHATS = "*"
     }

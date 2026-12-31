@@ -73,6 +73,7 @@ So a new phone can read old chats, each account keeps an **encrypted backup** on
 - It offers to save the key to **Google Password Manager** (Android) or **iCloud Keychain** (iOS), so a new phone can find it. That's optional. Whoever can get into that Google or Apple account *and* the server's backup could read the backed-up chats, which is the trade-off for not having to write the key down.
 - On a new phone, the key unlocks the backup and lets the phone sign itself with the user's existing identity, so matches see **no** security-key warning.
 - Without the key, the user can *Start over*: a new identity and a new backup. Old messages stay unreadable, and matches see the security-key warning described below.
+- If the first phone is gone before its first backup was made, the account's cross-signing keys are lost. A new phone can't be signed then, so it gets no message keys and can't read new messages. The app says so and offers *Start over*; it never starts over by itself, because matches have to check a changed key.
 
 ## Why a reset can't quietly read your chats
 
