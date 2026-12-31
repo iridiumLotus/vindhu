@@ -91,7 +91,7 @@ android {
         minSdk = 26
         targetSdk = 36
         versionCode = (System.getenv("BUILD_NUMBER") ?: "1").toInt()
-        versionName = "1.0.6"
+        versionName = "1.0.7"
 
         // Emulator default reaches the host machine's docker compose stack.
         buildConfigField("String", "API_URL", "\"${System.getenv("VINDHU_API_URL") ?: "http://10.0.2.2:8080"}\"")

@@ -42,4 +42,21 @@ class ChatPinsTest {
         val pins = ChatPins(me).remember(match(), "!r1:chat.example")
         assertEquals(pins, pins.remember(match(), "!r2:chat.example"))
     }
+
+    @Test fun remembersTheKeyOfAKnownChatOnly() {
+        val pins = ChatPins(me).remember(match(), "!r1:chat.example")
+        assertEquals("key1", pins.rememberKey(match(), "key1").chats["m1"]?.key)
+        // Accepted later: the new one counts, and account and room stay.
+        val second = pins.rememberKey(match(), "key1").rememberKey(match(), "key2")
+        assertEquals(ChatPin(account(bob), "!r1:chat.example", "key2"), second.chats["m1"])
+        assertEquals(second, second.remember(match(), "!r1:chat.example"))
+        assertEquals(pins, pins.rememberKey(match(id = "m2"), "key1"))
+    }
+
+    @Test fun readsPinsSavedBeforeKeysWereKept() {
+        val old = kotlinx.serialization.json.Json.decodeFromString<ChatPins>(
+            """{"owner":"$me","chats":{"m1":{"userId":"${account(bob)}","roomId":"!r1:chat.example"}}}""",
+        )
+        assertEquals(ChatPins(me).remember(match(), "!r1:chat.example"), old)
+    }
 }

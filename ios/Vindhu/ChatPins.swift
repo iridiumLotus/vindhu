@@ -1,14 +1,18 @@
 import Foundation
 
-/// The chat account and room a match had the first time its chat was opened on this phone.
+/// The chat account and room a match had the first time its chat was opened on this phone, and the security
+/// key this phone last accepted for them (nil until it's known).
 struct ChatPin: Codable, Equatable {
     var userId: String
     var roomId: String
+    var key: String?
 }
 
-/// What this phone remembers about its chats. Neither ever changes for a match, so a match that
+/// What this phone remembers about its chats. Account and room never change for a match, so a match that
 /// suddenly points somewhere else is the server passing off another account as them. The SDK can't
 /// notice that by itself: it remembers security keys per chat account, and a new account has none.
+/// It also forgets those keys when chats are moved to this phone again; these stay, so a key swapped at
+/// that moment is noticed too.
 struct ChatPins: Codable {
     var owner: String
     var chats: [String: ChatPin] = [:]
@@ -24,6 +28,9 @@ struct ChatPins: Codable {
     mutating func remember(_ match: Match, roomId: String) {
         if chats[match.id] == nil { chats[match.id] = ChatPin(userId: match.matrixUserId, roomId: roomId) }
     }
+
+    /// Only for a chat that's remembered already.
+    mutating func rememberKey(_ match: Match, key: String) { chats[match.id]?.key = key }
 
     /// Chat accounts are named after the profile they belong to, on the same server as `me`. Never my own: that would look checked.
     static func isTheirAccount(_ match: Match, me: String) -> Bool {

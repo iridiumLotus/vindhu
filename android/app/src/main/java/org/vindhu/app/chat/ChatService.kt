@@ -13,6 +13,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -77,6 +78,7 @@ import org.matrix.rustcomponents.sdk.UploadParameters
 import org.matrix.rustcomponents.sdk.UploadSource
 import org.vindhu.app.data.DemoData
 import org.vindhu.app.data.Match
+import org.vindhu.app.data.MatrixCredentials
 import org.vindhu.app.data.SessionStore
 import org.vindhu.app.data.StoredMatrixSession
 import org.matrix.rustcomponents.sdk.Client
@@ -124,6 +126,7 @@ import org.matrix.rustcomponents.sdk.LatestEventValue
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.async
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.CompletableDeferred
 import org.vindhu.app.data.isConnectionProblem
 
@@ -387,6 +390,8 @@ class MatrixChatService(
     override val keyChanged: StateFlow<Set<String>> = keyChangedIds
     /** Open chats whose match's security key has been checked. Nothing is sent before that. */
     private val identityChecked = MutableStateFlow<Set<String>>(emptySet())
+    /** Matches whose key isn't the one this phone remembers (see [ChatPins]): the SDK doesn't know that, so it can't take the warning back. */
+    private val otherKeys: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     /**
      * A chat opened since the app started. It stays watched after it's closed, since messages may
@@ -438,6 +443,8 @@ class MatrixChatService(
     private var resumeJob: Job? = null
     private var backupJob: Job? = null
     private var signJob: Job? = null
+    private val freshLock = Any()
+    @Volatile private var freshJob: Deferred<Unit>? = null
     @Volatile private var restartDelayMs = RESTART_MIN_MS
 
     init {
@@ -580,6 +587,49 @@ class MatrixChatService(
         }
     }
 
+    private suspend fun rememberKey(match: Match, key: String, me: String) = pinLock.withLock {
+        val old = chatPins(me)
+        val new = old.rememberKey(match, key)
+        if (new != old) {
+            store.setChatPins(new)
+            pins = new
+        }
+    }
+
+    /**
+     * Compares the match's security key with the one this phone remembers. The SDK does that too, but it
+     * starts anew when chats are moved here: a key swapped at that moment would pass as the first one.
+     * False when there's no answer yet; nothing is sent then.
+     */
+    private suspend fun compareKey(match: Match): Boolean {
+        val c = client ?: return false
+        val me = c.userId()
+        val known = chatPins(me).chats[match.id]?.key
+        val identity = try {
+            c.encryption().userIdentity(match.matrixUserId, known != null)
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            return known == null
+        }
+        val key = identity?.masterKey() ?: return known == null
+        when {
+            key == known -> Unit
+            // Checked with the emoji: that's better than any memory.
+            identity.isVerified() -> {
+                otherKeys -= match.id
+                rememberKey(match, key, me)
+            }
+            known != null -> {
+                otherKeys += match.id
+                keyChangedIds.update { it + match.id }
+                watched[match.id]?.let { stopSending(it.room) }
+            }
+            // The first one. Not while the SDK says it changed: that one isn't accepted yet.
+            match.id !in keyChangedIds.value -> rememberKey(match, key, me)
+        }
+        return true
+    }
+
     /** Starts watching an open chat's members and security key, once (see [WatchedChat]). */
     private fun watch(room: Room, match: Match) {
         watched.computeIfAbsent(match.id) {
@@ -607,8 +657,10 @@ class MatrixChatService(
                 val change = identityStatusChange.lastOrNull { it.userId == match.matrixUserId } ?: return
                 val changed = change.changedTo == IdentityState.PIN_VIOLATION ||
                     change.changedTo == IdentityState.VERIFICATION_VIOLATION
+                // Checked with the emoji just now: this key is the one to remember.
+                if (change.changedTo == IdentityState.VERIFIED && otherKeys.remove(match.id)) scope.launch { compareKey(match) }
                 // Noted first, so sending can't be switched back on in between.
-                keyChangedIds.update { if (changed) it + match.id else it - match.id }
+                keyChangedIds.update { if (changed || match.id in otherKeys) it + match.id else it - match.id }
                 if (changed) stopSending(room)
             }
         }
@@ -619,6 +671,7 @@ class MatrixChatService(
                 if (handle == null) delay(5000)
             }
             delay(500)
+            while (!compareKey(match)) delay(5000)
             identityChecked.update { it + match.id }
             // Messages left from before the app was last closed go out now, if the chat is still fine.
             try {
@@ -1017,18 +1070,36 @@ class MatrixChatService(
 
     /**
      * The chat client, restored from this phone's saved session or, with [provision], set up with
-     * one-time credentials from the API. [reset] moves the chat account here from another phone.
+     * one-time credentials from the API. Moving the chat account here is [moveChatsToThisPhone].
      * Only while signed in: a check still running at sign-out must not start sync again.
      */
-    private suspend fun client(provision: Boolean = true, reset: Boolean = false): Client = lock.withLock {
+    private suspend fun client(provision: Boolean = true): Client = lock.withLock {
         // Once begun, a setup is finished even if whoever asked for it is gone (the phone was locked, or
         // the chat closed): stopped between telling the API and saving the session, this phone would
         // be locked out of its own chats.
-        withContext(NonCancellable) { openClient(provision, reset) }
+        withContext(NonCancellable) { openClient(provision) }
     }
 
-    /** Call with [lock] held. */
-    private suspend fun openClient(provision: Boolean, reset: Boolean): Client {
+    /** One-time credentials for the chat account. [reset] signs every other phone out of it. */
+    private suspend fun credentials(reset: Boolean, token: String): MatrixCredentials = try {
+        api.matrixCredentials(reset, token)
+    } catch (e: ApiException) {
+        throw when {
+            e.code == "chat_already_set_up" -> {
+                chatsElsewhere = true
+                ChatsOnAnotherPhoneException()
+            }
+            e.code == "fresh_sign_in_required" -> FreshSignInRequiredException()
+            e.status == 429 -> {
+                rateLimitedUntil = System.currentTimeMillis() + RATE_LIMIT_PAUSE_MS
+                ChatRateLimitedException()
+            }
+            else -> e
+        }
+    }
+
+    /** Call with [lock] held. [moved]: credentials that move the chat account here. */
+    private suspend fun openClient(provision: Boolean, moved: MatrixCredentials? = null): Client {
         // One sign-in from start to end: signing out meanwhile must not leave the setup half done.
         val token = store.apiToken() ?: throw SignedOutException()
         // Nothing is removed from this phone until the user taps "Move here".
@@ -1078,24 +1149,9 @@ class MatrixChatService(
         } else {
             if (!provision) throw NoChatYetException()
             // Known already: don't spend another request on the same answer.
-            if (chatsElsewhere && !reset) throw ChatsOnAnotherPhoneException()
-            if (System.currentTimeMillis() < rateLimitedUntil) throw ChatRateLimitedException()
-            val creds = try {
-                api.matrixCredentials(reset, token)
-            } catch (e: ApiException) {
-                throw when {
-                    e.code == "chat_already_set_up" -> {
-                        chatsElsewhere = true
-                        ChatsOnAnotherPhoneException()
-                    }
-                    e.code == "fresh_sign_in_required" -> FreshSignInRequiredException()
-                    e.status == 429 -> {
-                        rateLimitedUntil = System.currentTimeMillis() + RATE_LIMIT_PAUSE_MS
-                        ChatRateLimitedException()
-                    }
-                    else -> e
-                }
-            }
+            if (chatsElsewhere && moved == null) throw ChatsOnAnotherPhoneException()
+            if (moved == null && System.currentTimeMillis() < rateLimitedUntil) throw ChatRateLimitedException()
+            val creds = moved ?: credentials(reset = false, token)
             checkHomeserver(creds.homeserverUrl)
             // Files left by a setup that failed half way would make this new device's login fail.
             deleteChatStore()
@@ -1186,9 +1242,12 @@ class MatrixChatService(
                 val saved = store.recoveryKey()
                 val restored = saved != null && restore(enc, saved)
                 val signed = enc.verificationState() == DeviceVerificationState.VERIFIED
+                // The security keys are here, so only the backup is made again: starting over was cut short, and no
+                // key opens what's on the server, or the key was fine but there's no backup behind it any more.
+                if (signed && (if (restored) enc.recoveryState() == RecoveryState.INCOMPLETE else store.recoveryKeyUseless())) {
+                    return createBackup(enc, owner)
+                }
                 val status = when {
-                    // Starting over was cut short: no key opens what's on the server.
-                    !restored && signed && store.recoveryKeyUseless() -> BackupStatus.NeedsNewStart
                     // Signed, so messages can be read, and the key is here: only the backup didn't start.
                     !restored && signed && saved != null -> BACKUP_FAILED
                     !restored -> BackupStatus.NeedsKey
@@ -1197,12 +1256,12 @@ class MatrixChatService(
                 }
                 if (!showBackup(status, owner)) return
                 when (status) {
-                    BackupStatus.NeedsNewStart -> store.setRecoveryKeyUseless()
+                    BackupStatus.NeedsNewStart -> runCatching { store.setRecoveryKeyUseless() }
                     BackupStatus.NeedsKey -> Unit
                     else -> {
                         // It did open the backup: starting over had failed before it changed anything.
                         if (saved != null && enc.recoveryState() == RecoveryState.ENABLED && store.recoveryKeyUseless()) {
-                            store.setRecoveryKey(saved, owner, unsaved = store.recoveryKeyUnsaved())
+                            runCatching { store.setRecoveryKey(saved, owner, unsaved = store.recoveryKeyUnsaved()) }
                         }
                         keepSigned(enc, owner)
                     }
@@ -1310,15 +1369,32 @@ class MatrixChatService(
     private suspend fun createBackup(enc: Encryption, owner: String) {
         if (!showBackup(BackupStatus.SettingUp, owner)) return
         try {
+            val wasUseless = store.recoveryKeyUseless()
+            val hadKey = store.recoveryKey() != null && !wasUseless
             // Until the new key is saved here: if the app is closed first, the next start makes another one (see ensureBackup).
             store.setRecoveryKeyUseless()
-            val key = enc.enableRecovery(
-                false,
-                null,
-                object : EnableRecoveryProgressListener {
-                    override fun onUpdate(status: EnableRecoveryProgress) = Unit
-                },
-            )
+            val key = try {
+                newBackup(enc)
+            } catch (e: RecoveryException.BackupExistsOnServer) {
+                // Said before anything is changed.
+                store.setRecoveryKeyUseless(wasUseless)
+                // From an earlier phone that never got its recovery key: nobody can open it, and this phone hasn't got the security keys.
+                if (unsigned(enc)) {
+                    showBackup(BackupStatus.NeedsNewStart, owner)
+                    return
+                }
+                // With the security keys here, starting over would only alarm the matches: just the backup is replaced,
+                // and never one this phone has a good key for.
+                if (hadKey || enc.verificationState() != DeviceVerificationState.VERIFIED) throw e
+                store.setRecoveryKeyUseless()
+                deleteServerBackup(owner)
+                newBackup(enc)
+            }
+            // Kept at once: finding out whether the security keys are in the backup can take a few seconds.
+            lock.withLock {
+                if (store.matrixSession()?.userId != owner) return
+                store.setRecoveryKey(key, owner, useless = true)
+            }
             val lost = keysAreLost(enc)
             // Not while signing out: that clears all of this, and must not be overtaken.
             lock.withLock {
@@ -1331,15 +1407,19 @@ class MatrixChatService(
             if (!lost) keepSigned(enc, owner)
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
-            // A backup from an earlier phone that never got its recovery key: nobody can open it.
-            if (e is RecoveryException.BackupExistsOnServer) showBackup(BackupStatus.NeedsNewStart, owner)
-            else {
-                showBackup(BACKUP_FAILED, owner)
-                // Starting over may have signed this phone all the same: what waited for that can go out.
-                keepSigned(enc, owner)
-            }
+            showBackup(BACKUP_FAILED, owner)
+            // Starting over may have signed this phone all the same: what waited for that can go out.
+            keepSigned(enc, owner)
         }
     }
+
+    private suspend fun newBackup(enc: Encryption): String = enc.enableRecovery(
+        false,
+        null,
+        object : EnableRecoveryProgressListener {
+            override fun onUpdate(status: EnableRecoveryProgress) = Unit
+        },
+    )
 
     // In this service's scope: closing the card can't leave a key that worked unsaved.
     override suspend fun restoreBackup(recoveryKey: String) = scope.async { restoreBackupNow(recoveryKey.trim()) }.await()
@@ -1359,11 +1439,19 @@ class MatrixChatService(
             store.setRecoveryKey(key, owner, useless = lost)
             backupState.value = if (lost) BackupStatus.NeedsNewStart else BackupStatus.On
         }
+        // The key was right, but there's no backup behind it any more.
+        if (!lost && c.encryption().recoveryState() == RecoveryState.INCOMPLETE) return createBackup(c.encryption(), owner)
         if (!lost) keepSigned(c.encryption(), owner)
     }
 
     // In this service's scope: the card asking for the key closes as soon as the new backup starts.
-    override suspend fun startFresh() = scope.async { startFreshNow() }.await()
+    // Never twice at once: the second would replace the identity again, and the key offered by the first.
+    override suspend fun startFresh() {
+        val job = synchronized(freshLock) {
+            freshJob?.takeIf { it.isActive } ?: scope.async { startFreshNow() }.also { freshJob = it }
+        }
+        job.await()
+    }
 
     private suspend fun startFreshNow() {
         val c = client()
@@ -1547,7 +1635,7 @@ class MatrixChatService(
         val room = roomFor(match)
         // The chats were moved away while this one is open: the screen asks whether to move them here.
         launch {
-            endedDevice.first { it != null }
+            endedDevice.first { it != null && it == store.matrixSession()?.deviceId }
             close(ChatsOnAnotherPhoneException())
         }
         watch(room, match)
@@ -1654,6 +1742,8 @@ class MatrixChatService(
     private suspend fun checkKey(match: Match) {
         withTimeoutOrNull(5000) { identityChecked.first { match.id in it } }
             ?: throw FriendlyException("This chat isn't ready yet. Try again in a moment.")
+        // Their key may only have come up after the chat was opened: they set up chat later.
+        client?.let { if (chatPins(it.userId()).chats[match.id]?.key == null) compareKey(match) }
         if (match.id in keyChangedIds.value) throw KeyChangedException()
     }
 
@@ -1751,7 +1841,9 @@ class MatrixChatService(
             // For a match we had verified, the warning only clears once that verification is withdrawn.
             if (identity.wasPreviouslyVerified()) identity.withdrawVerification()
             identity.pin()
+            identity.masterKey()?.let { rememberKey(match, it, client().userId()) }
         }
+        otherKeys -= match.id
         keyChangedIds.update { it - match.id }
         // The held messages go out below, so the room is checked like on every send.
         val since = checkMark(match)
@@ -1761,11 +1853,16 @@ class MatrixChatService(
     }
 
     /** One request with reset: the "Move here" tap is the only thing that asks for it. */
-    override suspend fun moveChatsToThisPhone() {
-        lock.withLock { tearDown() }
-        // The chats come along with their old messages: those aren't new.
-        seenLock.withLock { startSeenTimes(existingChats = true) }
-        client(reset = true)
+    override suspend fun moveChatsToThisPhone(): Unit = lock.withLock {
+        withContext(NonCancellable) {
+            val token = store.apiToken() ?: throw SignedOutException()
+            // Asked first: if the server says no, or can't be reached, everything on this phone stays.
+            val creds = credentials(reset = true, token)
+            tearDown()
+            // The chats come along with their old messages: those aren't new.
+            seenLock.withLock { startSeenTimes(existingChats = true) }
+            openClient(provision = true, moved = creds)
+        }
     }
 
     override suspend fun signOut() {
@@ -1819,6 +1916,8 @@ class MatrixChatService(
             parkedTried.clear()
             keyChangedIds.value = emptySet()
             identityChecked.value = emptySet()
+            otherKeys.clear()
+            freshJob = null
             messageWatches.values.forEach { it.cancel() }
             messageWatches.clear()
             haveChat.clear()
@@ -1916,6 +2015,25 @@ class MatrixChatService(
             .post("{}".toRequestBody("application/json".toMediaType()))
             .build()
         http.newCall(req).execute().close()
+    }
+
+    /** Matrix client-server API: removes the chat backup. The SDK only does that for a backup this phone can open, or with a new identity. */
+    private suspend fun deleteServerBackup(owner: String) = withContext(Dispatchers.IO) {
+        val saved = store.matrixSession()?.takeIf { it.userId == owner } ?: throw SignedOutException()
+        checkHomeserver(saved.homeserverUrl)
+        val url = saved.homeserverUrl.trimEnd('/') + "/_matrix/client/v3/room_keys/version"
+        fun request(url: String) = Request.Builder().url(url).header("Authorization", "Bearer ${saved.accessToken}")
+        // Behind the newest there can be older ones.
+        repeat(10) {
+            val version = http.newCall(request(url).build()).execute().use { res ->
+                if (res.code == 404) return@withContext
+                if (!res.isSuccessful) throw IOException("No answer from the chat server")
+                Json.parseToJsonElement(res.body.string()).jsonObject.getValue("version").jsonPrimitive.content
+            }
+            http.newCall(request("$url/${android.net.Uri.encode(version)}").delete().build()).execute().use { res ->
+                if (!res.isSuccessful && res.code != 404) throw IOException("No answer from the chat server")
+            }
+        }
     }
 
     /** Matrix client-server API: change password, authenticating with the current one. */

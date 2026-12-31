@@ -314,6 +314,9 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
     let keyChanges = KeyChangeCenter()
     /// Open chats whose match's security key has been checked. Nothing is sent before that.
     private var identityChecked: Set<String> = []
+    /// Matches whose key isn't the one this phone remembers (see `ChatPins`): the SDK doesn't know that, so it
+    /// can't take the warning back.
+    private var otherKeys: Set<String> = []
     /// Chats opened since the app started, by match id. They stay watched after they're closed, since
     /// messages may still be waiting to go out. Sending is off in every room until its members and the
     /// match's security key were checked, and goes off again when someone else turns up, the key changes
@@ -642,6 +645,45 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         }
     }
 
+    private func rememberKey(_ match: Match, key: String, me: String) {
+        guard chatPins(of: me).chats[match.id]?.key != key else { return }
+        clientLock.withLockUnchecked {
+            guard var all = pins, all.owner == me else { return }
+            all.rememberKey(match, key: key)
+            pins = all
+            ChatPins.save(all)
+        }
+    }
+
+    /// Compares the match's security key with the one this phone remembers. The SDK does that too, but it
+    /// starts anew when chats are moved here: a key swapped at that moment would pass as the first one.
+    /// False when there's no answer yet; nothing is sent then.
+    private func compareKey(_ match: Match) async -> Bool {
+        guard let c = clientLock.withLockUnchecked({ client }), let me = try? c.userId() else { return false }
+        let known = chatPins(of: me).chats[match.id]?.key
+        guard let identity = try? await c.encryption().userIdentity(userId: match.matrixUserId, fallbackToServer: known != nil),
+              let key = identity.masterKey() else { return known == nil }
+        // Signing out meanwhile: what's noted here must not outlive it.
+        guard !Task.isCancelled else { return false }
+        if key == known { return true }
+        if identity.isVerified() {
+            // Checked with the emoji: that's better than any memory.
+            clientLock.withLockUnchecked { _ = otherKeys.remove(match.id) }
+            rememberKey(match, key: key, me: me)
+        } else if known != nil {
+            let room = clientLock.withLockUnchecked { () -> Room? in
+                otherKeys.insert(match.id)
+                return watched[match.id]?.room
+            }
+            markKeyChanged(match.id, true)
+            if let room { stopSending(in: room) }
+        } else if !clientLock.withLockUnchecked({ keyChangedIds.contains(match.id) }) {
+            // The first one. Not while the SDK says it changed: that one isn't accepted yet.
+            rememberKey(match, key: key, me: me)
+        }
+        return true
+    }
+
     /// Starts watching an open chat's members and security key, once (see `watched`).
     private func watch(_ room: Room, match: Match) {
         let isNew = clientLock.withLockUnchecked { () -> Bool in
@@ -681,8 +723,13 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         let listener = IdentityWatcher { [weak self] changes in
             guard let self, let change = changes.last(where: { $0.userId == userId }) else { return }
             let changed = change.changedTo == .pinViolation || change.changedTo == .verificationViolation
+            // Checked with the emoji just now: this key is the one to remember.
+            if change.changedTo == .verified, self.clientLock.withLockUnchecked({ self.otherKeys.remove(match.id) }) != nil {
+                Task { _ = await self.compareKey(match) }
+            }
             // Noted first, so sending can't be switched back on in between.
-            self.markKeyChanged(match.id, changed)
+            let other = self.clientLock.withLockUnchecked { self.otherKeys.contains(match.id) }
+            self.markKeyChanged(match.id, changed || other)
             if changed { self.stopSending(in: room) }
         }
         do {
@@ -698,6 +745,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
                 try await Task.sleep(for: .seconds(5))
             }
             try await Task.sleep(for: .milliseconds(500))
+            while !(await compareKey(match)) { try await Task.sleep(for: .seconds(5)) }
             clientLock.withLockUnchecked { _ = identityChecked.insert(match.id) }
             // Messages left from before the app was last closed go out now, if the chat is still fine.
             let since = checkMark(match)
@@ -1131,7 +1179,8 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         case fail(ChatSetupError)
     }
 
-    private func getClient(provision: Bool = true, reset: Bool = false) async throws -> Client {
+    /// `moved`: credentials that move the chat account here (see `moveChatsToThisPhone`).
+    private func getClient(provision: Bool = true, moved: MatrixCredentials? = nil) async throws -> Client {
         let step: ClientStep = clientLock.withLockUnchecked {
             if sessionEnded { return .fail(.onAnotherPhone) }
             if let client { return .reuse(client) }
@@ -1139,13 +1188,13 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
             if Self.savedSession() == nil {
                 // Known already: don't spend another request on the same answer.
                 if !provision { return .fail(.notSetUp) }
-                if chatsElsewhere && !reset { return .fail(.onAnotherPhone) }
-                if Date() < rateLimitedUntil { return .fail(.rateLimited) }
+                if chatsElsewhere && moved == nil { return .fail(.onAnotherPhone) }
+                if moved == nil, Date() < rateLimitedUntil { return .fail(.rateLimited) }
             }
             // Only while signed in: a check still running at sign-out must not start chat again.
             guard Keychain.get("api_token") != nil else { return .fail(.notSetUp) }
             paused = false
-            let task = Task { try await self.makeClient(reset: reset) }
+            let task = Task { try await self.makeClient(moved: moved) }
             clientTask = task
             return .build(task)
         }
@@ -1185,7 +1234,22 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         }
     }
 
-    private func makeClient(reset: Bool) async throws -> Client {
+    /// One-time credentials for the chat account. `reset` signs every other phone out of it.
+    private func credentials(reset: Bool, token: String?) async throws -> MatrixCredentials {
+        do {
+            return try await api.matrixCredentials(reset: reset, token: token)
+        } catch let e as APIError where e.code == "chat_already_set_up" {
+            chatsElsewhere = true
+            throw ChatSetupError.onAnotherPhone
+        } catch let e as APIError where e.code == "fresh_sign_in_required" {
+            throw ChatSetupError.freshSignInRequired
+        } catch let e as APIError where e.status == 429 {
+            rateLimitedUntil = Date().addingTimeInterval(5 * 60)
+            throw ChatSetupError.rateLimited
+        }
+    }
+
+    private func makeClient(moved: MatrixCredentials?) async throws -> Client {
         // One sign-in from start to end: if someone else signs in meanwhile, this setup must not speak for them.
         let token = Keychain.get("api_token")
         let c: Client
@@ -1205,17 +1269,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
             clientLock.withLockUnchecked { startSeenTimes(existingChats: true) }
         } else {
             let creds: MatrixCredentials
-            do {
-                creds = try await api.matrixCredentials(reset: reset, token: token)
-            } catch let e as APIError where e.code == "chat_already_set_up" {
-                chatsElsewhere = true
-                throw ChatSetupError.onAnotherPhone
-            } catch let e as APIError where e.code == "fresh_sign_in_required" {
-                throw ChatSetupError.freshSignInRequired
-            } catch let e as APIError where e.status == 429 {
-                rateLimitedUntil = Date().addingTimeInterval(5 * 60)
-                throw ChatSetupError.rateLimited
-            }
+            if let moved { creds = moved } else { creds = try await credentials(reset: false, token: token) }
             try checkHomeserver(creds.homeserverUrl)
             // Start from an empty store. Files left by a setup that failed half way, or a store
             // restored from a backup without its this-device-only Keychain passphrase, can't be
@@ -1340,7 +1394,9 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
             guard let saved = key, await unlock(enc, with: saved) else {
                 let signed = enc.verificationState() == .verified
                 if signed, Self.keyIsUseless(for: owner) {
-                    showBackup(.needsNewStart, owner: owner)
+                    // Starting over was cut off: no key opens what's on the server. The new security keys are
+                    // here, so only the backup is made again.
+                    await createBackup(enc, owner: owner)
                 } else if signed, key != nil {
                     // The key was right: only the last step didn't get through.
                     showBackup(.failed(Self.backupFailed), owner: owner)
@@ -1349,6 +1405,12 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
                 }
                 // Messages can be read and sent, also without the backup.
                 if signed { await signThisPhone(enc, owner: owner) }
+                return
+            }
+            if enc.verificationState() == .verified, enc.recoveryState() == .incomplete {
+                // The key was fine, but there's no backup behind it any more.
+                await createBackup(enc, owner: owner)
+                await signThisPhone(enc, owner: owner)
                 return
             }
             let lost = await keysAreLost(enc)
@@ -1478,10 +1540,38 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
 
     /// `owner` is the chat account being backed up: its key must never end up with another one.
     private func createBackup(_ enc: Encryption, owner: String) async {
+        let wasUseless = Self.keyIsUseless(for: owner)
+        let hadKey = Keychain.get(Self.recoveryKeyName) != nil && !wasUseless
         guard showBackup(.settingUp, owner: owner), expectNewKey(owner: owner) else { return }
         do {
-            let key = try await enc.enableRecovery(waitForBackupsToUpload: false, key: nil,
-                                                   progressListener: IgnoreRecoveryProgress())
+            let key: String
+            do {
+                key = try await newBackup(enc)
+            } catch RecoveryError.BackupExistsOnServer {
+                // Said before anything is changed.
+                clientLock.withLockUnchecked {
+                    if !wasUseless, Self.savedSession()?.userId == owner { Keychain.set(Self.recoveryKeyUselessName, nil) }
+                }
+                // From an earlier phone that never got its recovery key: nobody can open it, and this phone
+                // hasn't got the security keys.
+                if await unsigned(enc) {
+                    showBackup(.needsNewStart, owner: owner)
+                    return
+                }
+                // With the security keys here, starting over would only alarm the matches: just the backup is
+                // replaced, and never one this phone has a good key for.
+                guard !hadKey, enc.verificationState() == .verified, expectNewKey(owner: owner) else {
+                    showBackup(.failed(Self.backupFailed), owner: owner)
+                    return
+                }
+                try await deleteServerBackup(owner: owner)
+                key = try await newBackup(enc)
+            }
+            // Kept at once: finding out whether the security keys are in the backup can take a few seconds.
+            clientLock.withLockUnchecked {
+                guard !Task.isCancelled, Self.savedSession()?.userId == owner else { return }
+                Self.saveRecoveryKey(key, owner: owner, useless: true)
+            }
             let lost = await keysAreLost(enc)
             // Not once signing out has removed the session: what's set here would outlive it.
             clientLock.withLockUnchecked {
@@ -1492,13 +1582,12 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
                 backup.set(lost ? .needsNewStart : .on)
             }
         } catch {
-            // A backup from an earlier phone that never got its recovery key: nobody can open it.
-            if case RecoveryError.BackupExistsOnServer = error {
-                showBackup(.needsNewStart, owner: owner)
-            } else {
-                showBackup(.failed(Self.backupFailed), owner: owner)
-            }
+            showBackup(.failed(Self.backupFailed), owner: owner)
         }
+    }
+
+    private func newBackup(_ enc: Encryption) async throws -> String {
+        try await enc.enableRecovery(waitForBackupsToUpload: false, key: nil, progressListener: IgnoreRecoveryProgress())
     }
 
     func restoreBackup(_ recoveryKey: String) async throws {
@@ -1519,6 +1608,8 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
             Self.saveRecoveryKey(key, owner: owner, useless: lost)
             backup.set(lost ? .needsNewStart : .on)
         }
+        // The key was right, but there's no backup behind it any more.
+        if !lost, c.encryption().recoveryState() == .incomplete { await createBackup(c.encryption(), owner: owner) }
         if !lost { signInBackground(c.encryption(), owner: owner) }
     }
 
@@ -1908,6 +1999,10 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
             try await Task.sleep(for: .milliseconds(500))
         }
         guard clientLock.withLockUnchecked({ identityChecked.contains(match.id) }) else { throw ChatRoomError.notReady }
+        // Their key may only have come up after the chat was opened: they set up chat later.
+        if let me = try? clientLock.withLockUnchecked({ client })?.userId(), chatPins(of: me).chats[match.id]?.key == nil {
+            _ = await compareKey(match)
+        }
         if clientLock.withLockUnchecked({ keyChangedIds.contains(match.id) }) { throw ChatRoomError.keyChanged }
     }
 
@@ -1966,7 +2061,9 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
             // For a match we had verified, the warning only clears once that verification is withdrawn.
             if identity.wasPreviouslyVerified() { try await identity.withdrawVerification() }
             try await identity.pin()
+            if let key = identity.masterKey() { rememberKey(match, key: key, me: try c.userId()) }
         }
+        clientLock.withLockUnchecked { _ = otherKeys.remove(match.id) }
         markKeyChanged(match.id, false)
         // The held messages go out below, so the room is checked like on every send.
         let since = checkMark(match)
@@ -1982,10 +2079,13 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
 
     /// One request with reset: the "Move here" tap is the only thing that asks for it.
     func moveChatsToThisPhone() async throws {
+        guard let token = Keychain.get("api_token") else { throw ChatSetupError.freshSignInRequired }
+        // Asked first: if the server says no, or can't be reached, everything on this phone stays.
+        let creds = try await credentials(reset: true, token: token)
         await tearDown()
         // The chats come along with their old messages: those aren't new.
         clientLock.withLockUnchecked { startSeenTimes(existingChats: true) }
-        _ = try await getClient(reset: true)
+        _ = try await getClient(moved: creds)
     }
 
     func signOut() async {
@@ -2054,6 +2154,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
             roomIds.removeAll()
             keyChangedIds.removeAll()
             identityChecked.removeAll()
+            otherKeys.removeAll()
             // A last answer from the old session may have come in after `lostTouch`.
             caughtUp = false
             syncEpoch += 1
@@ -2157,6 +2258,31 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         config.timeoutIntervalForRequest = 30
         return URLSession(configuration: config)
     }()
+
+    /// Matrix client-server API: removes the chat backup. The SDK only does that for a backup this phone can
+    /// open, or with a new identity.
+    private func deleteServerBackup(owner: String) async throws {
+        guard let saved = Self.savedSession(), saved.userId == owner else { throw ChatSetupError.notSetUp }
+        try checkHomeserver(saved.homeserverUrl)
+        guard let base = URL(string: saved.homeserverUrl)?.appendingPathComponent("_matrix/client/v3/room_keys/version") else { return }
+        func call(_ url: URL, _ method: String) async throws -> (Data, Int) {
+            var req = URLRequest(url: url)
+            req.httpMethod = method
+            req.setValue("Bearer \(saved.accessToken)", forHTTPHeaderField: "Authorization")
+            let (data, response) = try await Self.http.data(for: req)
+            return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
+        }
+        struct Newest: Decodable { let version: String }
+        // Behind the newest there can be older ones.
+        for _ in 0..<10 {
+            let (data, status) = try await call(base, "GET")
+            if status == 404 { return }
+            guard status == 200 else { throw URLError(.badServerResponse) }
+            let version = try JSONDecoder().decode(Newest.self, from: data).version
+            let (_, gone) = try await call(base.appendingPathComponent(version), "DELETE")
+            guard gone == 200 || gone == 404 else { throw URLError(.badServerResponse) }
+        }
+    }
 
     /// Matrix client-server API: change password, authenticating with the current one.
     private func changePassword(homeserver: String, accessToken: String, userId: String, current: String, new: String) async throws {

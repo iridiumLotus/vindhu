@@ -31,6 +31,8 @@ struct ChatView: View {
     /// The report form is up, until it has gone completely.
     @State private var reportOpen = false
     @State private var askMove = false
+    /// A photo or the note about the ID check is up, over the chat.
+    @State private var coverOpen = false
     @State private var moving = false
     @State private var needsSignIn = false
     @State private var ended = false
@@ -282,7 +284,9 @@ struct ChatView: View {
             pickedPhoto = nil
             sendPhoto(item)
         }
-        .fullScreenCover(item: $viewing) { PhotoViewer(photo: $0).environment(model) }
+        .fullScreenCover(item: $viewing, onDismiss: { coverOpen = false }) { photo in
+            PhotoViewer(photo: photo).environment(model).onAppear { coverOpen = true }
+        }
     }
 
     private var words: ContactWords { ContactWords(match.profile, viewer: viewer?.wrappedValue) }
@@ -496,6 +500,11 @@ struct ChatView: View {
         Binding(get: { showEnded && !reportOpen && reportThanks == nil && !reportBlocked }, set: { if !$0 { showEnded = false } })
     }
 
+    /// The session can end in the middle of a chat. iOS can lose a question that comes up under a sheet.
+    private var moveShown: Binding<Bool> {
+        Binding(get: { askMove && !reportOpen && !coverOpen }, set: { askMove = $0 })
+    }
+
     private var unsendShown: Binding<Bool> {
         Binding(get: { unsending != nil }, set: { if !$0 { unsending = nil } })
     }
@@ -539,7 +548,7 @@ struct ChatView: View {
     /// Questions before an action: moving chats, signing in again, unmatching, blocking.
     private func actionDialogs<V: View>(_ content: V) -> some View {
         content
-        .alert("Move chats to this phone?", isPresented: afterProfile($askMove)) {
+        .alert("Move chats to this phone?", isPresented: afterProfile(moveShown)) {
             Button("Move here") { moveHere() }
             Button("Not now", role: .cancel) { dismiss() }
         } message: {
@@ -639,8 +648,8 @@ struct ChatView: View {
             reportOpen = true
         }
         .onChange(of: messages) { if reportOpen { addToReport() } }
-        .sheet(isPresented: $aboutCheck) {
-            VerifyInfoSheet().presentationDetents([.medium, .large])
+        .sheet(isPresented: $aboutCheck, onDismiss: { coverOpen = false }) {
+            VerifyInfoSheet().presentationDetents([.medium, .large]).onAppear { coverOpen = true }
         }
     }
 

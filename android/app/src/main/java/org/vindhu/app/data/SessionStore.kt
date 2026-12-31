@@ -110,7 +110,7 @@ class SessionStore(private val context: Context) {
      */
     suspend fun recoveryKeyUseless(): Boolean = read(recoveryKeyUselessKey) != null
 
-    suspend fun setRecoveryKeyUseless() = write(recoveryKeyUselessKey, "yes")
+    suspend fun setRecoveryKeyUseless(useless: Boolean = true) = write(recoveryKeyUselessKey, if (useless) "yes" else null)
 
     private val recoveryKeyUnsavedKey = stringPreferencesKey("matrix_recovery_key_unsaved")
 
