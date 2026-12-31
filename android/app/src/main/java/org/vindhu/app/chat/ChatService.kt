@@ -1425,15 +1425,17 @@ class MatrixChatService(
                     showBackup(BackupStatus.NeedsNewStart, owner)
                     return
                 }
-                // Starting over throws the old key away before a new backup is made. With one still here, the backup may
-                // be a good one, made on another phone: its key has to be typed.
-                if (hadKey && wasUseless) {
+                if (hadKey && !wasUseless) throw e
+                // With a recovery key set up for the account, or an old one still here, the backup may be a good one,
+                // made on another phone: its key has to be typed.
+                if (hadKey || enc.recoveryState() != RecoveryState.DISABLED) {
                     showBackup(BackupStatus.NeedsKey, owner)
                     keepSigned(enc, owner)
                     return
                 }
-                if (hadKey || enc.verificationState() != DeviceVerificationState.VERIFIED) throw e
-                // With the security keys here, starting over would only alarm the matches: just the backup is replaced.
+                if (enc.verificationState() != DeviceVerificationState.VERIFIED) throw e
+                // No recovery key exists, so nobody can open this backup. With the security keys here, starting over would
+                // only alarm the matches: just the backup is replaced.
                 store.setRecoveryKeyUseless()
                 deleteServerBackup(owner)
                 newBackup(enc)

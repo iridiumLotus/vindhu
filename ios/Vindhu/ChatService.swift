@@ -1597,14 +1597,19 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
                     showBackup(.needsNewStart, owner: owner)
                     return
                 }
-                // Starting over throws the old key away before a new backup is made. With one still here, the
-                // backup may be a good one, made on another phone: its key has to be typed.
-                if hadKey, wasUseless {
+                if hadKey, !wasUseless {
+                    showBackup(.failed(Self.backupFailed), owner: owner)
+                    return
+                }
+                // With a recovery key set up for the account, or an old one still here, the backup may be a good
+                // one, made on another phone: its key has to be typed.
+                if hadKey || enc.recoveryState() != .disabled {
                     showBackup(.needsKey, owner: owner)
                     return
                 }
-                // With the security keys here, starting over would only alarm the matches: just the backup is replaced.
-                guard !hadKey, enc.verificationState() == .verified, expectNewKey(owner: owner) else {
+                // No recovery key exists, so nobody can open this backup. With the security keys here, starting over
+                // would only alarm the matches: just the backup is replaced.
+                guard enc.verificationState() == .verified, expectNewKey(owner: owner) else {
                     showBackup(.failed(Self.backupFailed), owner: owner)
                     return
                 }
