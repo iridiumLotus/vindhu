@@ -326,6 +326,8 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
     private var keyTasks: [Task<Void, Never>] = []
     /// Per open chat: knows which failed or held messages can be retried.
     private var collectors: [String: TimelineCollector] = [:]
+    /// "Start over" while it runs. Only touch it inside `clientLock`.
+    private var freshTask: Task<Void, Error>?
     /// This phone is known to be signed by its own account (see `signThisPhone`).
     private var phoneSigned = false
     /// Rooms created and recorded this session, by match id: the caller's `Match` may still say nil.
@@ -1613,7 +1615,19 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
         if !lost { signInBackground(c.encryption(), owner: owner) }
     }
 
+    /// Never twice at once: the second would replace the security keys again, and the recovery key offered by the first.
     func startFresh() async throws {
+        let task = clientLock.withLockUnchecked { () -> Task<Void, Error> in
+            if let freshTask { return freshTask }
+            let task = Task { try await self.startFreshNow() }
+            freshTask = task
+            return task
+        }
+        defer { clientLock.withLockUnchecked { if freshTask == task { freshTask = nil } } }
+        try await task.value
+    }
+
+    private func startFreshNow() async throws {
         let c = try await getClient()
         let enc = c.encryption()
         guard let password = Keychain.get("matrix_device_password") else { throw ChatSetupError.freshSignInRequired }
@@ -2155,6 +2169,7 @@ final class MatrixChatService: ChatService, @unchecked Sendable {
             keyChangedIds.removeAll()
             identityChecked.removeAll()
             otherKeys.removeAll()
+            freshTask = nil
             // A last answer from the old session may have come in after `lostTouch`.
             caughtUp = false
             syncEpoch += 1
