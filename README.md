@@ -109,4 +109,8 @@ GitHub Actions cover the backend (typecheck, tests, the full Docker stack plus `
 
 ## License
 
-AGPL-3.0-or-later. If you run a modified Vindhu as a service, you must publish your changes.
+Copyright © 2026 IridiumLotus
+
+Vindhu is free software under the [GNU Affero General Public License](LICENSE), version 3 or any later version. You may use, study, change and share it, also commercially. If you publish an app made from this code, or run a changed version as a service for others, you must offer its users your full source code under the same license and say that you changed it.
+
+The license doesn't cover the Vindhu name and logo. Please give your own app or service its own name and icon. See [NOTICE.md](NOTICE.md).
